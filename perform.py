@@ -9,6 +9,8 @@
 - 共鳴弦: 弾いていない弦(既定は 88 鍵の 12 平均律)が駒を通じて鳴る。ペダルを踏むと全部のダンパーが上がり、
   押さえている鍵の弦も上がる。強さは resonance で調整(物理どおり = 1)。
 - ソフトペダル(una corda): soft=[(時刻, 0〜1)] か Note.una_corda。打つ弦が減り、フェルトの柔らかい面で打つ。
+- ソステヌートペダル: sostenuto=[(時刻, 0〜1)](0.5 以上で踏んでいる。MIDI の CC66)。踏んだ瞬間に押さえている鍵の
+  ダンパーだけを上げたまま保持する(くわしくは _sostenuto_holds)。
 - 微分音: Note.f0 は自由。共鳴弦の並び(string_f0s)も自由に渡せる(例: 19 平均律のピアノ)。
 """
 from __future__ import annotations
@@ -41,22 +43,72 @@ def _pedal_array(pedal, n, fs):
     return P
 
 
-def _damper_time(t_off, P, fs, n):
-    """鍵を離したあと、ペダルが上がっている最初の時刻(なければ None)。"""
+def _damper_time(t_off, P, fs, n, holds=()):
+    """鍵を離したあと、ペダルが上がっている最初の時刻(なければ None)。
+    holds: ソステヌートペダルがこの鍵のダンパーを保持している区間 [(開始, 終わり) [サンプル], ...]。
+           その間はペダルが上がっていても降りない(区間の終わりから先を探し直す)。"""
     i = int(t_off * fs)
-    if i >= n:
-        return None
-    up = np.nonzero(P[i:] < 0.5)[0]
-    return None if len(up) == 0 else (i + up[0]) / fs
+    while i < n:
+        up = np.nonzero(P[i:] < 0.5)[0]
+        if len(up) == 0:
+            return None
+        j = i + up[0]
+        for a, b in holds:
+            if a <= j < b:
+                i = b
+                break
+        else:
+            return j / fs
+    return None
+
+
+def _key_of(f0, string_f0s):
+    """音 → 鍵。いちばん近い共鳴弦(5 セント以内)の番号 g、なければ f0 そのもの(微分音で弦の並びにない音)。"""
+    cents = 1200 * np.abs(np.log2(string_f0s / f0))
+    g = int(np.argmin(cents))
+    return ("g", g) if cents[g] < 5.0 else ("f", round(float(f0), 6))
+
+
+def _sostenuto_holds(notes, S, fs, n, string_f0s):
+    """ソステヌートペダルが保持する鍵と区間 {鍵: [(開始, 終わり) [サンプル], ...]}。
+
+    実物のグランドピアノのとおり、ペダルを踏んだ瞬間(値が 0.5 以上になった瞬間)に押さえている鍵
+    (打鍵の時刻 <= 踏んだ時刻 < 離した時刻)のダンパーだけをつかみ、ペダルを離すまで上げたままにする。
+    - 踏んだあとに弾いた別の鍵はつかまない(ふつうどおり、離せばダンパーが降りる)。
+    - つかんだ鍵を、踏んでいる間に弾き直しても、ダンパーはつかまれたまま(機構は鍵ごとなので)。
+    - 踏んだ瞬間にサスティンペダルでだけダンパーが上がっていて、鍵は押さえていない弦は、実物では
+      つかまる場合とつかまらない場合がある(ダンパーの上がり方と踏む速さによる)。ここでは「鍵を
+      押さえているものだけつかむ」と決める。
+    - ペダルを離すと、つかんでいた鍵のうち、もう押さえていない(かつサスティンも上がっている)ものは
+      ダンパーが降りる(_damper_time が区間の終わりから先を探し直す)。
+    """
+    if len(S) == 0:
+        return {}
+    down = (S >= 0.5).astype(np.int8)
+    edges = np.diff(np.concatenate(([0], down, [0])))
+    starts = np.nonzero(edges == 1)[0]
+    ends = np.nonzero(edges == -1)[0]
+    holds: dict = {}
+    for a, b in zip(starts, ends):
+        caught = set()
+        for nt in notes:
+            if int(nt.t * fs) <= a < int((nt.t + nt.dur) * fs):
+                caught.add(_key_of(nt.f0, string_f0s))
+        for key in caught:
+            holds.setdefault(key, []).append((int(a), int(b)))
+    return holds
 
 
 _BANK_CACHE: dict = {}
 
 
 def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonance=1.0,
-                       string_f0s=None, tail=3.0, return_parts=False, soft=(), **audio_kw):
+                       string_f0s=None, tail=3.0, return_parts=False, soft=(), sostenuto=(), **audio_kw):
     """notes と pedal から音を書き出す(ステレオ)。audio_kw は body.to_audio にそのまま渡す。
-    soft: ソフトペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC67)。打鍵した瞬間の値で効く。"""
+    soft: ソフトペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC67)。打鍵した瞬間の値で効く。
+    sostenuto: ソステヌートペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC66。0.5 以上で踏んでいる)。
+               踏んだ瞬間に押さえている鍵だけダンパーを上げたまま保持する(_sostenuto_holds)。
+               弾いた音のダンパーの時刻と、共鳴弦のダンパー(engage)の両方に効く。"""
     if length is None:
         length = max(n.t + n.dur for n in notes) + tail
     n = int(length * fs)
@@ -72,6 +124,7 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
     bank = _BANK_CACHE[key]
     G = len(string_f0s)
     nb = (n + BLOCK - 1) // BLOCK
+    sos = _sostenuto_holds(notes, _pedal_array(sostenuto, n, fs), fs, n, string_f0s) if len(sostenuto) else {}
 
     # 押さえている鍵(ダンパーが上がっている)と、差分法で鳴らしている鍵(共鳴弦の入力を止める)
     held = np.zeros((G, nb))
@@ -83,7 +136,7 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
         i0 = int(nt.t * fs)
         if i0 >= n:
             continue
-        td = _damper_time(nt.t + nt.dur, P, fs, n)
+        td = _damper_time(nt.t + nt.dur, P, fs, n, sos.get(_key_of(nt.f0, string_f0s), ()))
         hold = None if td is None else td - nt.t
         p = NoteParams(nt.f0, voicing=voicing)
         # ダンパーが降りたら 1 秒で十分消える(T60_release 0.25 s)ので、そこで計算を打ち切る
@@ -102,6 +155,11 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
             held[g, b0:b_off] = 1.0
             active[g, b0:b_damp] = 1.0
 
+    # ソステヌートペダルがつかんでいる鍵の弦も、ダンパーが上がっている
+    for (kind, g), iv in sos.items():
+        if kind == "g":
+            for a, b in iv:
+                held[g, a // BLOCK:(b + BLOCK - 1) // BLOCK] = 1.0
     Pb = P[::BLOCK][:nb]
     engage = (1.0 - np.maximum(Pb[None, :], held)).clip(0.0, 1.0)  # ダンパーのかかり具合
     gate = 1.0 - active

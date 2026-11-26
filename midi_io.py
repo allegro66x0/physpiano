@@ -6,6 +6,7 @@ mido では読めない、少し崩れたファイル(トラック先頭のラ�
     notes : [(開始 [s], MIDI ノート番号, ベロシティ 1〜127, 長さ [s]), ...]
     pedal : [(時刻 [s], 値 0〜1), ...]   CC64(サスティンペダル)
     read_midi(..., with_soft=True) なら CC67(ソフトペダル)も返す
+    read_midi(..., with_sostenuto=True) なら CC66(ソステヌートペダル)も返す(並びは notes, pedal, [soft,] [sostenuto])
 """
 from __future__ import annotations
 
@@ -66,19 +67,23 @@ def _events(d):
                 ev.append((tick, "pedal", data[1] / 127.0))
             elif hi == 0xB0 and data[0] == 67:
                 ev.append((tick, "soft", data[1] / 127.0))
+            elif hi == 0xB0 and data[0] == 66:
+                ev.append((tick, "sostenuto", data[1] / 127.0))
         i = end
     return div, sorted(ev, key=lambda e: (e[0], e[1] != "tempo", e[1] == "on"))
 
 
-def read_midi(path, start=0.0, end=None, with_soft=False):
-    """with_soft=True なら (notes, pedal, soft) を返す(soft は CC67 ソフトペダル)。"""
+def read_midi(path, start=0.0, end=None, with_soft=False, with_sostenuto=False):
+    """with_soft=True なら (notes, pedal, soft) を返す(soft は CC67 ソフトペダル)。
+    with_sostenuto=True なら最後に sostenuto(CC66 ソステヌートペダル)を足す。
+    両方なら (notes, pedal, soft, sostenuto)。"""
     d = open(path, "rb").read()
     div, ev = _events(d)
     tempo = 500000  # μs / 拍
     t = 0.0
     last = 0
     on = {}
-    notes, pedal, soft = [], [], []
+    notes, pedal, soft, sostenuto = [], [], [], []
     for tick, kind, data in ev:
         t += (tick - last) * tempo / 1e6 / div
         last = tick
@@ -96,6 +101,8 @@ def read_midi(path, start=0.0, end=None, with_soft=False):
             pedal.append((t, data))
         elif kind == "soft":
             soft.append((t, data))
+        elif kind == "sostenuto":
+            sostenuto.append((t, data))
     notes.sort()
     if end is None:
         end = max(s + du for s, _, _, du in notes)
@@ -108,9 +115,12 @@ def read_midi(path, start=0.0, end=None, with_soft=False):
                 v0 = v
         return [(0.0, v0)] + [(tp - start, v) for tp, v in evs if start < tp < end]
 
+    out = (notes, clip(pedal))
     if with_soft:
-        return notes, clip(pedal), clip(soft)
-    return notes, clip(pedal)
+        out += (clip(soft),)
+    if with_sostenuto:
+        out += (clip(sostenuto),)
+    return out
 
 
 def velocity_to_speed(vel, lo=0.6, hi=5.5):

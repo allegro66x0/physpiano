@@ -42,6 +42,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | `to_audio(..., brightness=, wet=, room_size=, lid=, width=)` | 響板・部屋 | 1 kHz より上の傾き、残響の量、部屋の大きさ、蓋、ステレオ幅 |
 | `render_performance(..., resonance=1.0)` | 共鳴弦 | ペダルを踏んだときの共鳴の強さ(物理どおり = 1、0 で共鳴なし) |
 | `render_performance(..., soft=[(t, 0〜1)])` / `Note(una_corda=)` | ソフトペダル | 打つ弦が減り(3本→2本、2本弦は1本を浅く)、フェルトの柔らかい面で打つ。MIDI の CC67。`render_midi.py --soft 1` で固定 |
+| `render_performance(..., sostenuto=[(t, 0〜1)])` | ソステヌートペダル | 踏んだ瞬間に押さえている鍵だけダンパーを上げたまま保持(0.5 以上で踏んでいる)。あとから弾いた鍵はふつうに止まる。離すと、もう押さえていない(かつサスティンも上がっている)鍵のダンパーが降りる。サスティンだけで上がっていた弦はつかまない。MIDI の CC66(`render_midi.py --no-sostenuto` で無効)。確認と例の wav は `python tests_sostenuto.py [--wav]`(`out/sostenuto/`) |
 
 ## ファイル
 
@@ -54,7 +55,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | listen.py | 聴き比べ(`out/ab/index.html`)。legacy/piano_v1.py は凍結した v1 |
 | sympathetic.py | 共鳴弦(弾いていない弦を倍音ごとの共振器で表し、駒と双方向に結合)。出力はペダルで増えた分だけ |
 | perform.py | 演奏(音の並び + サスティンペダル)を書き出す。`Note(t, f0, vel, dur)`、ペダルは (時刻, 0〜1) |
-| midi_io.py / render_midi.py | MIDI(ノート + CC64)を読んで書き出す。`python render_midi.py song.mid out.wav --start 0 --end 20` |
+| midi_io.py / render_midi.py | MIDI(ノート + CC64・CC66・CC67)を読んで書き出す。`python render_midi.py song.mid out.wav --start 0 --end 20` |
 | tuning.py | Scala の音律(.scl)と鍵盤の割り当て(.kbm)→ 鍵ごとの周波数。`scales/` に例(12・19 平均律、1/4 コンマ・ミーントーン、5 限界の純正律、A4 = 440 Hz の .kbm)。確認は `python tests_tuning.py` |
 
 ## 音律(Scala)
@@ -81,7 +82,7 @@ python render_midi.py song.mid out.wav --scl scales/ji_5limit.scl --kbm scales/a
 - [x] 響板をちゃんと作る(モード合成)+ 筐体・蓋・部屋・ステレオ — body.py
 - [x] サスティンペダル・共鳴弦 — sympathetic.py / perform.py
 - [x] ソフトペダル(una corda)— strings.render_note(una_corda=)
-- [ ] ソステヌートペダル
+- [x] ソステヌートペダル — perform.render_performance(sostenuto=) / MIDI の CC66
 - [ ] 弦の材質・長さ・張力を直接いじれる「ありえないピアノ」パラメータ
 - [x] Scala(.scl / .kbm)で音律を読み込む(共鳴弦の並びも音律に合わせる)— tuning.py
 - [ ] リアルタイム化(C++/JUCE で VST3、または AudioWorklet)
