@@ -29,6 +29,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | `NoteParams(f0, voicing=0.0)` | 整音 | 範囲 −1.5〜+1.5、既定 0(文献どおり)。+ で明るく(+1 で中高音のフェルト ×10、高い倍音の T60 ×1.6)、− で柔らかく(−1 でフェルト ×1/10、高い倍音の T60 ×0.5)。低音ほど控えめに効く |
 | `body.WARMTH_DB` | 低音のふくらみ | 100〜300 Hz を持ち上げる量 [dB](既定 3) |
 | `to_audio(..., brightness=, wet=, room_size=, lid=, width=)` | 響板・部屋 | 1 kHz より上の傾き、残響の量、部屋の大きさ、蓋、ステレオ幅 |
+| `render_performance(..., resonance=1.0)` | 共鳴弦 | ペダルを踏んだときの共鳴の強さ(物理どおり = 1、0 で共鳴なし) |
 
 ## ファイル
 
@@ -39,6 +40,9 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | body.py | 響板(モード合成)・筐体・蓋・部屋。to_audio はステレオを返す |
 | analyze.py | 音色の数値チェック(`--tag v2 --ref v1` で比較図) |
 | listen.py | 聴き比べ(`out/ab/index.html`)。legacy/piano_v1.py は凍結した v1 |
+| sympathetic.py | 共鳴弦(弾いていない弦を倍音ごとの共振器で表し、駒と双方向に結合)。出力はペダルで増えた分だけ |
+| perform.py | 演奏(音の並び + サスティンペダル)を書き出す。`Note(t, f0, vel, dur)`、ペダルは (時刻, 0〜1) |
+| midi_io.py / render_midi.py | MIDI(ノート + CC64)を読んで書き出す。`python render_midi.py song.mid out.wav --start 0 --end 20` |
 
 ## 次にやること(候補)
 
@@ -49,7 +53,8 @@ python check.py  # 音程・倍音・減衰の数値チェック
 
 - [x] 1音を2〜3本の弦にして、わずかにずらす(うなり・二段階の減衰)— strings.py
 - [x] 響板をちゃんと作る(モード合成)+ 筐体・蓋・部屋・ステレオ — body.py
-- [ ] ダンパーペダル・共鳴弦(弦どうしを駒で結ぶ)
+- [x] サスティンペダル・共鳴弦 — sympathetic.py / perform.py
+- [ ] ソフトペダル(una corda)・ソステヌートペダル
 - [ ] 弦の材質・長さ・張力を直接いじれる「ありえないピアノ」パラメータ
 - [ ] Scala(.scl)ファイルで音律を読み込む
 - [ ] リアルタイム化(C++/JUCE で VST3、または AudioWorklet)
