@@ -153,7 +153,9 @@ class Scheme:
     f1_discrete: float
 
 
-def _tune_at(p: NoteParams, fs, os, f_target=None) -> Scheme:
+def _tune_at(p: NoteParams, fs, os, f_target=None, top=None) -> Scheme:
+    """top: None なら安定条件ぎりぎりの格子(以前どおり)。0〜1 の値なら、格子のいちばん高いモードが
+    ナイキスト周波数(fs·os/2)の top 倍以下になるまで N を減らす(非線形のとき。_nl_top を参照)。"""
     f_target = p.f0 if f_target is None else f_target
     k = 1.0 / (fs * os)
     gamma = 2 * f_target
@@ -168,6 +170,14 @@ def _tune_at(p: NoteParams, fs, os, f_target=None) -> Scheme:
         hmin = math.sqrt((a + math.sqrt(a * a + 16 * kappa**2 * k**2)) / 2)
         N = max(int(math.floor(1.0 / hmin)), 2)
         h = 1.0 / N
+        if top is not None:
+            while N > 2:
+                lt = (4 / h**2) * math.sin(math.pi * (N - 1) * h / 2) ** 2   # いちばん高いモード
+                at = (k / 2) * math.sqrt(gamma**2 * lt + kappa**2 * lt**2)
+                if 2 * math.asin(min(at, 1.0)) / math.pi <= top:
+                    break
+                N -= 1
+                h = 1.0 / N
         lam = (4 / h**2) * math.sin(math.pi * h / 2) ** 2  # 離散ラプラシアンの第1固有値
         arg = (k / 2) * math.sqrt(gamma**2 * lam + kappa**2 * lam**2)
         f1 = 2 * math.asin(min(arg, 1.0)) / k / (2 * math.pi)
@@ -241,11 +251,23 @@ def _solve_contact(dfree, dm, M, K, a, gap, R, k, onesided, beta=0.0):
     return _phi(r, dm, K, a, gap, R, k, onesided, beta)
 
 
+@njit(cache=True, nogil=True, fastmath=True)
+def _dot(a, b, i0, i1):
+    """Σ_{i0 ≤ l < i1} a[l] b[l](非線形の計算だけで使う)。fastmath で和の順番を入れ替えてベクトル化する。
+    同じ入力なら毎回同じ結果(決定的)。既定(非線形なし)の計算には使わないので、以前の音は変わらない。"""
+    s = 0.0
+    for l in range(i0, i1):
+        s += a[l] * b[l]
+    return s
+
+
 @njit(cache=True, nogil=True)  # nogil: perform.py で音ごとに別スレッドで回せるように
 def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
               ga, gb,
               c_str, c_idx, c_w, c_m, c_K, c_a, c_gap, c_R, c_one, c_beta, c_y, c_y1, n_hammer,
-              Mb, Kb, Rb, os, exact_div=True):
+              Mb, Kb, Rb, os, exact_div=True,
+              nl=False, nl_beta=None, nl_nk=None, nl_cos=None, nl_c1=None, nl_c2=None, nl_zs=None,
+              nl_kc=None, diag=None):
     """S 本の弦(長さの違う格子 Ns[s]、配列は最大長でとる)+ 共有の駒。
 
     ga, gb : (S, Nmax+1) 各格子点の地面ばね・ダンパーの係数(半陰的)
@@ -255,6 +277,17 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
     exact_div : True なら半陰的な係数で割る(以前と同じ丸め)。False なら逆数を掛ける(約2倍速いが、
              丸めが 1e-16 ほど変わる。ボルトのビビりのように当たったり離れたりする物体があると、
              このずれが育って波形が変わるので、そのときは True にする)
+    nl     : 幾何学的な非線形(張力の揺れ・縦振動)を入れるか。False なら nl_* と diag は読まず、
+             計算は以前とビット単位で同じ(非線形の計算は別のループに分けてある)。式は NONLINEAR_DOC
+    nl_beta: (S,) Kirchhoff–Carrier の係数 β = EA/(2 m_s L³)(u_tt = (γ² + β∫u_x'²) u_x'x')
+    nl_nk  : (S,) 縦のモードの数 K(0 なら縦振動なし)
+    nl_cos : (S, Kmax, Nmax+1) cos(kπ x_{l+1/2})(縦のモード k への射影)
+    nl_c1, nl_c2 : (S, Kmax) 縦のモードの2次の共振器の係数 2r·cos(ω_d k)、r²
+    nl_zs  : (S,) 縦のモードの静的な応答の係数 −EA/L²(z_k^s = nl_zs·ĉ_k)
+    nl_kc  : (S,) 一様な張力の増え ΔT = nl_kc · ∫u_x'²(= EA/(2L²))
+    diag   : (行, 出力の長さ) 書き出す中身。行0 = 縦の力(全弦、駒の位置の張力の揺れ)[N]、
+             行1 = 1本目の弦の一様な張力の増え ΔT [N]、行2(あれば)= 1本目の弦の離散エネルギー [J]
+             (駒が動かず損失がなければ、ハンマーが離れたあと一定になる)
     戻り値 : 駒に加わる力 [N](全弦の合計)、ハンマー1つあたりの平均の力 [N]
     """
     Nmax = 0
@@ -299,6 +332,29 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
     for s in range(S):
         T[s] = m_s * g2s[s]
 
+    # 幾何学的な非線形の状態(nl のときだけ使う)
+    nb_ = np.zeros(S)        # b = ⟨D u^n, D μt· u⟩ ≈ ∫u_x'² dx'(一様な張力の増えに比例)
+    nden = np.ones(S)        # 1 + (h k² β / 2) Σ wu²/D(b を陰的に解くときの分母)
+    Teff = np.zeros(S)       # 張力の揺れを入れた T/L
+    Kmax = 1
+    if nl:
+        Kmax = max(nl_cos.shape[1], 1)
+    zL = np.zeros((S, Kmax))   # 縦のモード k の「ひずみ × EA」[N]
+    zL1 = np.zeros((S, Kmax))
+    cacc = np.zeros(Kmax)      # 縦のモードへの射影 Σ (Δu)² cos(kπx)
+    dsq = np.zeros(Nmax + 1)   # 区間ごとの (Δu)²(全弦の和)
+    vD = np.zeros((S, Nmax + 1) if nl else (1, 1))   # wu / D(張力の揺れが弦を動かす向き)
+    share = False              # 全弦で格子と縦のモードがそろっている → 1組の共振器で解く
+    if nl:
+        share = True
+        for s in range(1, S):
+            if Ns[s] != Ns[0] or nl_nk[s] != nl_nk[0]:
+                share = False
+    nrow = diag.shape[0] if nl else 0
+    FL = 0.0
+    dT0 = 0.0
+    H0 = 0.0
+
     oi = 0
     for n in range(nsteps):
         released = n >= rel_step
@@ -329,6 +385,44 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
                     ww = (wu[s, l + 1] - 2 * wu[s, l] + wu[s, l - 1]) * ih2
                     A = 2 * u[s, l] + gk2 * wu[s, l] - kk2 * ww + 2 * s1 * k * (wu[s, l] - wu1[s, l])
                     un[s, l] = (A - P[s, l] * u1[s, l]) * iD[s, l]
+            if nl:
+                # 1') 張力の揺れ(Kirchhoff–Carrier)。δtt u = … + β b δxx u^n、b = ⟨D u^n, D (u^{n+1}+u^{n-1})/2⟩。
+                #     b は u^{n+1} に線形なので、u^{n+1} = u_free + b v(v = k²β wu/D)を代入して閉じた形で解く
+                #     (階数1の陰解法。分母は 1 以上なので必ず解ける)。離散エネルギー
+                #     H = H_線形 + β/4 ⟨D u^n, D u^{n+1}⟩² が保存する(損失があれば減る)。
+                be = nl_beta[s]
+                for l in range(1, N):
+                    vD[s, l] = wu[s, l] * iD[s, l]
+                ws = wu[s]
+                sb0 = _dot(ws, un[s], 1, N) + _dot(ws, u1[s], 1, N)
+                sww = _dot(ws, vD[s], 1, N)
+                den = 1.0 + 0.5 * h * k * k * be * sww
+                bb = -0.5 * h * sb0 / den
+                cb = bb * k * k * be
+                for l in range(1, N):
+                    un[s, l] += cb * vD[s, l]
+                nb_[s] = bb
+                nden[s] = den
+                if s == 0 and nrow >= 3:
+                    # 1本目の弦の離散エネルギー H^{n-1/2}(駒が動かないとき厳密)[J]
+                    # (σ1 を後退差分で入れているので、増えないのは Bilbao の修正エネルギー
+                    #  H − (σ1 k/2)‖δx+ δt− u‖²。安定条件の 4σ1k の項がこれを非負にする)
+                    ek = 0.0
+                    ep = 0.0
+                    es = 0.0
+                    ed = 0.0
+                    for l in range(N):
+                        dv = u[s, l + 1] - u1[s, l + 1]
+                        ek += dv * dv
+                        ep += (u[s, l + 1] - u[s, l]) * (u1[s, l + 1] - u1[s, l])
+                        dd = dv - (u[s, l] - u1[s, l])
+                        ed += dd * dd
+                    for l in range(1, N):
+                        es += wu[s, l] * wu1[s, l]
+                    r = ep / h
+                    H0 = m_s * h * (0.5 * ek / (k * k) + 0.5 * g2s[s] * ep / (h * h)
+                                    + 0.5 * kap2s[s] * es - 0.5 * s1s[s] * k * ed / (h * h * k * k)) \
+                        + m_s * 0.25 * be * r * r
 
         # 2) 接触する物体(ハンマー・ボルト・重り)の力を陰的に解いて補正
         F_hammer = 0.0
@@ -342,28 +436,94 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
             dfree = yfree - (cw0 * un[s, j] + cw1 * un[s, j + 1])
             dm = y1[i] - (cw0 * u1[s, j] + cw1 * u1[s, j + 1])
             M = k * k * (cw0 * cw0 / (cell * D[s, j]) + cw1 * cw1 / (cell * D[s, j + 1]) + 1 / c_m[i])
+            X = 0.0
+            if nl:
+                # 接触の力も b を変える(張力が増えて押し返す)。その分を弦の柔らかさから引いて
+                # 接触と張力の揺れを同時に解く(1本の弦に同時に触れている物体が1つなら厳密)
+                X = cw0 * vD[s, j] + cw1 * vD[s, j + 1]
+                M -= 0.5 * hs[s] * k * k * k * k * nl_beta[s] * X * X / (cell * nden[s])
             F = _solve_contact(dfree, dm, M, c_K[i], c_a[i], c_gap[i], c_R[i], k, c_one[i], c_beta[i])
             un[s, j] += k * k * F * cw0 / (cell * D[s, j])
             un[s, j + 1] += k * k * F * cw1 / (cell * D[s, j + 1])
+            if nl and F != 0.0:
+                db = -0.5 * hs[s] * (k * k * F / cell) * X / nden[s]
+                nb_[s] += db
+                cb = db * k * k * nl_beta[s]
+                for l in range(1, Ns[s]):
+                    un[s, l] += cb * vD[s, l]
             y1[i] = y[i]
             y[i] = yfree - k * k * F / c_m[i]
             if i < n_hammer:
                 F_hammer += F / n_hammer
 
         # 3) 駒: M w'' = −K w − R w' + Σ T (u[N−1] − w)/h
+        #    張力の揺れがあるときは、弦が駒を引く力も T0 + ΔT で(同じ b を使う)
         Fs = 0.0
-        for s in range(S):
-            Fs += T[s] * (u[s, Ns[s] - 1] - w) / hs[s]
+        if nl:
+            for s in range(S):
+                Teff[s] = m_s * (g2s[s] + nl_beta[s] * nb_[s])
+                Fs += Teff[s] * (u[s, Ns[s] - 1] - w) / hs[s]
+        else:
+            for s in range(S):
+                Fs += T[s] * (u[s, Ns[s] - 1] - w) / hs[s]
         wn = (Mb * (2 * w - w1) / (k * k) - 0.5 * Kb * w1 + 0.5 * Rb * w1 / k + Fs) / bA
         w1 = w
         w = wn
         for s in range(S):
             un[s, Ns[s]] = w
 
+        if nl:
+            # 4) 縦振動(Bank & Sujbert 2005 の一方向の結合、Bank 2010 の「一様な張力 + 動的な応答」の形)。
+            #    駒の位置の張力の揺れ F_L = ΔT_一様 + Σ_k (−1)^k (z_k − z_k^s)
+            #      z_k   : 縦のモード k(ひずみ × EA)。z̈ + 2σ ż + ω² z = ω² z^s
+            #      z_k^s : その静的な応答 = −(EA/L²) ĉ_k、ĉ_k = ∫ u_x'² cos(kπx') dx'
+            #    K より上のモードは準静的(z = z^s)として和から落ちる。縦から横へは戻さない
+            #    複弦の弦は物性が同じなので縦のモードも同じ(デチューンは張力の差で、縦の周波数にはほぼ効かない)。
+            #    格子もそろっていれば(ふつうそう)、u_x² を全弦で足してから1回だけ射影して、1組の共振器で解く
+            #    (線形なので和の応答 = 応答の和)
+            FL = 0.0
+            for s in range(S):
+                dTs = nl_kc[s] * nb_[s]
+                if s == 0:
+                    dT0 = dTs
+                FL += dTs
+            for g in range(S if not share else 1):
+                nk = nl_nk[g]
+                if nk == 0:
+                    continue
+                Ng = Ns[g]
+                for l in range(Ng):
+                    dsq[l] = 0.0
+                for s in range(S):
+                    if share or s == g:
+                        for l in range(Ng):
+                            d = u[s, l + 1] - u[s, l]
+                            dsq[l] += d * d
+                for kk in range(nk):
+                    cacc[kk] = _dot(dsq, nl_cos[g, kk], 0, Ng)
+                ih = 1.0 / hs[g]
+                for kk in range(nk):
+                    zs = nl_zs[g] * cacc[kk] * ih
+                    zn = nl_c1[g, kk] * zL[g, kk] - nl_c2[g, kk] * zL1[g, kk]                         + (1.0 - nl_c1[g, kk] + nl_c2[g, kk]) * zs
+                    zL1[g, kk] = zL[g, kk]
+                    zL[g, kk] = zn
+                    if kk % 2 == 0:   # k = kk + 1 が奇数 → (−1)^k = −1
+                        FL -= zn - zs
+                    else:
+                        FL += zn - zs
+
         if n % os == 0:
             Fo = 0.0
-            for s in range(S):
-                Fo += T[s] * (un[s, Ns[s] - 1] - w) / hs[s]
+            if nl:
+                for s in range(S):
+                    Fo += Teff[s] * (un[s, Ns[s] - 1] - w) / hs[s]
+                diag[0, oi] = FL
+                diag[1, oi] = dT0
+                if nrow >= 3:
+                    diag[2, oi] = H0
+            else:
+                for s in range(S):
+                    Fo += T[s] * (un[s, Ns[s] - 1] - w) / hs[s]
             out[oi] = Fo
             hf[oi] = F_hammer
             oi += 1
@@ -380,10 +540,163 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
 SOFT_FELT = 0.5  # ソフトペダルを踏み切ったときに柔らかくなる量(整音 −0.5 相当)
 
 
+# ----------------------------------------------------------------------------
+# 幾何学的な非線形(張力の揺れ・縦振動・ファントム倍音)
+# ----------------------------------------------------------------------------
+NONLINEAR_DOC = """
+方式: (c) 両方 = Kirchhoff–Carrier の一様な張力の揺れ(横に戻す)+ Bank & Sujbert の縦のモード(駒の力に足す)。
+
+理由:
+  - ファントム倍音(横の倍音の和・差の周波数 f_m ± f_n)は、横の振れの2乗 u_x² が縦振動を駆動し、
+    その縦の力が駒に伝わって生まれる(Conklin 1999、Bank & Sujbert 2005)。一様な張力(Kirchhoff–Carrier)
+    だけだと、u_x² を弦全体で平均するので倍音どうしの積が直交性で消え、駒の力には直流と 2 f_n しか残らない
+    (Bank & Sujbert 2005 の付録)。和・差の成分には縦のモードの慣性が要る → (b) が本体。
+  - ピッチグライド(強く弾いた直後の上ずり)は、横の波が感じる張力の増えなので、横の式に戻す (a) が要る。
+    縦の速さは横の約 15 倍なので、横から見た張力は弦全体でほぼ一様 → Kirchhoff–Carrier の近似で足りる。
+  - 縦 → 横の戻り(ξ_x u_x の項)は Bank & Sujbert が「影響は小さい」とした一方向の近似どおり落とす。
+    一様な部分(∫ξ_x dx = 0 なので平均すると消える)は (a) がすでに持っている。
+
+式(x' = x/L、u [m]、γ² = T0/(m_s L)):
+  横:  u_tt = (γ² + β ∫₀¹ u_x'² dx') u_x'x' − κ² u_x'x'x'x' − 損失、 β = EA / (2 m_s L³)
+       (ΔT = EA/(2L²) ∫u_x'² が一様な張力の増え。駒を引く力も (T0 + ΔT) u_x)
+  縦:  ξ = Σ_k ξ_k sin(kπx')、z_k = EA (kπ/L) ξ_k [N] とおくと
+       z̈_k + 2σ_k ż_k + ω_k² z_k = ω_k² z_k^s,  z_k^s = −(EA/L²) ∫₀¹ u_x'² cos(kπx') dx'
+       ω_k = kπ √(EA/(m_s L))(巻線弦も芯線の EA。f_L1/f0 = √(EA/T0) ≈ 12〜17)
+  駒の位置の張力の揺れ(Bank 2010 の「一様な張力 + 動的な応答」の形。K より上のモードは準静的):
+       F_L = ΔT + Σ_{k≤K} (−1)^k (z_k − z_k^s)
+  響板へは F_long = g · H_l(F_L) を横の力に足す(Bank & Sujbert: 縦の力は響板への入り方が違うので
+  簡単なハイパス H_l を通して足す)。g = long_gain、H_l は long_hp [Hz] の2次のハイパス。
+
+離散化と安定性:
+  横の項は δtt u = … + β b δxx u^n、b = ⟨D u^n, D (u^{n+1} + u^{n−1})/2⟩(D = 前進差分)。
+  b は u^{n+1} について線形なので、階数1の陰解法(Sherman–Morrison と同じ形)で O(N) で閉じて解ける。
+  このとき離散エネルギー H = H_線形 + β/4 ⟨D u^n, D u^{n+1}⟩² が厳密に保存(損失があれば減る)し、
+  H_線形 ≥ 0 は今の安定条件のままなので、振幅によらず発散しない(格子は今のまま、安定条件ぎりぎりでよい)。
+  ハンマー・物体との接触も、b の変化を弦の柔らかさに入れて同時に解く(1本の弦に同時に触れている物体が
+  1つなら厳密)。駒の結合はもとから陽的で、これは変えていない。
+  縦のモードは横から一方向に駆動される減衰のある2次の共振器(z の更新は無条件に安定)で、
+  その力は出力に足すだけ(駒・横には戻さない)なので、全体の安定性に影響しない。
+
+  ただし張力の揺れを入れると、ナイキストのすぐ下のモードがパラメトリックに励振されてカオス的になる
+  (発散はしないが丸めのずれが育つ)ので、格子のいちばん高いモードを 0.85 × ナイキスト以下にする(_nl_top)。
+
+切り替え(nonlinear_config): "long" = 縦振動だけ(横の弦はオフとビット単位で同じ → ピッチグライドなし)、
+  "tension" = 張力の揺れだけ(ピッチグライド。駒の力には一様な張力の 2 f_n だけ)、True / "both" = 両方。
+
+音程: 線形の部分の補正(±1 セント)はそのまま。張力の揺れは振幅とともに消えるので、減衰したあとの音程は
+  オフと同じ。強く弾いた直後だけ上ずる(これが物理のピッチグライド)。
+"""
+
+
+@dataclass
+class Nonlinear:
+    """幾何学的な非線形の設定(render_note(nonlinear=Nonlinear(...)))。くわしくは NONLINEAR_DOC。
+
+    tension      : 一様な張力の揺れ(Kirchhoff–Carrier)を横の式に入れる(ピッチグライド)
+    longitudinal : 縦のモードを解いて駒の力に足す(ファントム倍音・縦の共振)
+    long_gain    : 縦の力を響板に入れる重み(Bank & Sujbert は横の力と同じ重みで足し、ハイパスで形を変える)
+    long_hp      : 縦の力のハイパス [Hz](2次)。駒を縦に押す力は低い周波数で響板をほとんど鳴らさない
+    long_f_max   : 解く縦のモードの上限 [Hz](これより上は準静的として一様な張力に含まれる)
+    long_k_max   : 解く縦のモードの数の上限
+    long_T60     : 縦のモードの T60 [s](1 kHz での値。f^−1/2 で短くなる)
+    """
+
+    tension: bool = True
+    longitudinal: bool = True
+    long_gain: float = 1.0
+    long_hp: float = 250.0
+    long_f_max: float = 10000.0
+    long_k_max: int = 16
+    long_T60: float = 0.4
+    grid_top: float = 0.85  # 格子のいちばん高いモード / ナイキストの上限(_nl_top)
+    energy: bool = False   # 診断用: 1本目の弦の離散エネルギーも書き出す(遅くなる)
+
+
+def nonlinear_config(x):
+    """render_note(nonlinear=x) の x → Nonlinear か None(オフ)。
+    False / None / "off" … オフ(以前とビット単位で同じ)
+    True / "both"        … 両方(張力の揺れ + 縦振動)
+    "long"               … 縦振動だけ(Bank & Sujbert。横の弦はオフとビット単位で同じ → ピッチグライドなし)
+    "tension"            … 張力の揺れだけ(Kirchhoff–Carrier。ピッチグライドと 2 f_n、ファントム倍音はほぼなし)
+    Nonlinear(...)       … そのまま"""
+    if x is None or x is False or x == "off":
+        return None
+    if x is True or x == "both":
+        return Nonlinear()
+    if x in ("long", "longitudinal"):
+        return Nonlinear(tension=False)
+    if x == "tension":
+        return Nonlinear(longitudinal=False)
+    if isinstance(x, Nonlinear):
+        return x   # 両方 False でも診断(energy)に使える
+    raise ValueError(f"nonlinear: {x!r}(False / True / 'both' / 'long' / 'tension' / Nonlinear(...))")
+
+
+def _nl_top(cfg):
+    """張力の揺れを入れるときの格子の上限(いちばん高いモード / ナイキスト)。
+
+    張力 b(t) が低い周波数 f_m で揺れると、離散時間ではナイキストのすぐ下(fs/2 − f_m/2)のモードが
+    パラメトリックに励振される(ωk ≈ π のモードは、2ωk ≡ 2π − 2δ なので低い周波数の揺れと共鳴する)。
+    エネルギーは保存するので発散はしないが、丸めのずれが指数的に育って音がカオス的になる
+    (安定条件ぎりぎりの格子で、高めにデチューンした弦ほど上のモードがナイキストに近く、起きやすかった)。
+    いちばん高いモードを 0.85 × ナイキスト以下にすると、共鳴に要る揺れが 6 kHz 以上になって消える。
+    N が数 % 減るだけ(G2: 158 → 152)で、音程は γ の補正でそのまま合う。"""
+    if cfg is None or not cfg.tension:
+        return None
+    return cfg.grid_top
+
+
+def _long_path(FL, fc, fs):
+    from scipy.signal import butter, sosfilt
+    if fc <= 0:
+        return FL - FL[0]
+    return sosfilt(butter(2, fc, "highpass", fs=fs, output="sos"), FL)
+
+
+def _nl_setup(nonlinear, p, schemes, k, os, fs, Nmax, nsteps):
+    """_simulate の非線形の引数を作る。オフのときは型だけそろえた空の配列(nl=False なら読まれない)。"""
+    from params import string_phys
+    S = len(schemes)
+    if not nonlinear:
+        z1 = np.zeros(1)
+        args = (False, z1, np.zeros(1, dtype=np.int64), np.zeros((1, 1, 1)), np.zeros((1, 1)),
+                np.zeros((1, 1)), z1, z1, np.zeros((2, 1)))
+        return dict(on=False, args=args)
+    cfg = nonlinear
+    ph = string_phys(p.f0)
+    L, EA, m_s = ph.L, ph.EA, p.m_s
+    beta = np.full(S, EA / (2 * m_s * L**3) if cfg.tension else 0.0)
+    gL = math.sqrt(EA / (m_s * L))                       # 縦の γ_L(正規化座標)
+    fL = [kk * gL / 2 for kk in range(1, 200)]
+    f_max = min(cfg.long_f_max, 0.45 * fs * os)
+    K = 0
+    if cfg.longitudinal:
+        K = min(sum(1 for f in fL if f < f_max), int(cfg.long_k_max))
+    Km = max(K, 1)
+    nk = np.full(S, K, dtype=np.int64)
+    cos_t = np.zeros((S, Km, Nmax + 1))
+    c1 = np.zeros((S, Km))
+    c2 = np.zeros((S, Km))
+    for s, sc in enumerate(schemes):
+        x = (np.arange(sc.N) + 0.5) * sc.h
+        for kk in range(K):
+            cos_t[s, kk, :sc.N] = np.cos((kk + 1) * math.pi * x)
+            w = 2 * math.pi * fL[kk]
+            T60 = float(np.clip(cfg.long_T60 * (1000.0 / fL[kk]) ** 0.5, 0.03, 2.0))
+            r = math.exp(-3 * math.log(10) / T60 * k)
+            c1[s, kk] = 2 * r * math.cos(w * k)
+            c2[s, kk] = r * r
+    zs = np.full(S, -EA / L**2)
+    kc = np.full(S, EA / (2 * L**2))
+    diag = np.zeros((3 if cfg.energy else 2, nsteps // os + 1))
+    return dict(on=True, cfg=cfg, phys=ph, f_long=fL[:K], diag=diag,
+                args=(True, beta, nk, cos_t, c1, c2, zs, kc, diag))
+
+
 def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
                 params: NoteParams | None = None, return_info=False,
                 detune_cents=None, bridge: Bridge | None = None, hammer_spread=0.01,
-                hammer_beta=None, una_corda=0.0):
+                hammer_beta=None, una_corda=0.0, nonlinear=False):
     """1音を合成して、弦が駒に加える力 [N](全弦の合計)を返す(body.to_audio に渡す)。
 
     f0       : 音高 [Hz](微分音なら好きな値)
@@ -408,6 +721,10 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
                   - ハンマー全体の質量は同じなので、打つ弦が減った分 1本あたりの質量が増える
                   - 普段弦が当たらない溝のない柔らかい面で打つ → フェルト ×10^(−SOFT_FELT·u)
                 打たれない弦も駒を通じて共鳴して鳴る(una corda 独特の響き)。
+    nonlinear : 幾何学的な非線形(張力の揺れ・縦振動・ファントム倍音)。False(既定)なら以前と
+                ビット単位で同じ。True / "both" で両方、"long" で縦振動だけ(ピッチグライドなし)、
+                "tension" で張力の揺れだけ、Nonlinear(...) で細かく(nonlinear_config、NONLINEAR_DOC)。
+                return_info=True のときは (out, p, sc, hf, nl) を返し、nl は縦の力などの dict
 
     ハンマー・物体・ゴムの位置は、隣り合う2つの格子点に線形補間で配る(格子が粗い高音でも
     打弦位置が連続的に変わる)。
@@ -430,7 +747,9 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
 
     # 全弦で共通の時間刻み(os は一番細かいものに合わせる)
     os = max(tune_scheme(replace(pi, f0=p.f0 * 2 ** (c / 1200))).os for c in cents)
-    schemes = [_tune_at(pi, fs, os, p.f0 * 2 ** (c / 1200)) for c in cents]
+    nl_cfg = nonlinear_config(nonlinear)
+    top = _nl_top(nl_cfg)
+    schemes = [_tune_at(pi, fs, os, p.f0 * 2 ** (c / 1200), top) for c in cents]
     k = schemes[0].k
     nsteps = int(duration * fs) * os
     rel_step = nsteps + 1 if hold is None else int(hold * fs) * os
@@ -488,13 +807,25 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     c_beta, c_y, c_y1 = (np.array(c, dtype=np.float64) for c in cols[9:12])
 
     f64 = lambda xs: np.array(xs, dtype=np.float64)
+    nlp = _nl_setup(nl_cfg, p, schemes, k, os, fs, Nmax, nsteps)
     out, hf = _simulate(S, np.array([sc.N for sc in schemes], dtype=np.int64), nsteps, k,
                         f64([sc.h for sc in schemes]), f64([sc.gamma**2 for sc in schemes]),
                         f64([sc.kappa**2 for sc in schemes]), f64([sc.s0 for sc in schemes]),
                         f64([sc.s1 for sc in schemes]), f64(s0rels), rel_step, p.m_s,
                         ga, gb, c_str, c_idx, c_w, c_m, c_K, c_a, c_gap, c_R, c_one, c_beta, c_y, c_y1, len(hammers),
-                        br.M, br.K, br.R, os, len(others) > 0)
-    out = out[: int(duration * fs)]
+                        br.M, br.K, br.R, os, len(others) > 0, *nlp["args"])
+    n_out = int(duration * fs)
+    out = out[:n_out]
+    if nlp["on"]:
+        nlc = nlp["cfg"]
+        FL = nlp["diag"][0, :n_out]
+        F_long = nlc.long_gain * _long_path(FL, nlc.long_hp, fs) if nlc.longitudinal else np.zeros(n_out)
+        F_trans = out
+        out = out + F_long
+        if return_info:
+            info = dict(F_long=F_long, F_trans=F_trans, F_L=FL, dT=nlp["diag"][1, :n_out], f_long=nlp["f_long"],
+                        phys=nlp["phys"], energy=nlp["diag"][2, :n_out] if nlp["diag"].shape[0] > 2 else None)
+            return out, p, schemes[0], hf[:n_out], info
     if return_info:
-        return out, p, schemes[0], hf[: int(duration * fs)]
+        return out, p, schemes[0], hf[:n_out]
     return out

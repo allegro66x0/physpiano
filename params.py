@@ -168,3 +168,42 @@ class NoteParams:
             self.x_hammer = _XH(f0) * self.strike
         if self.n_strings is None:
             self.n_strings = n_strings_for(f0)
+
+
+# ----------------------------------------------------------------------------
+# 弦の物性(幾何学的な非線形 = 張力の揺れ・縦振動 に使う。strings.render_note(nonlinear=...))
+#
+# 既存の曲線(_Z など)から張力 T0 = Z·c = 2 Z L f0 が決まるので、足すのは「長さ」と「芯線の太さ」だけ。
+#   Conklin 1996 III … 弦長(コンサートグランド: A0 ~2.0 m、C4 ~0.64 m、C8 ~5 cm)、芯線の径
+#   Bank & Sujbert 2005 … 縦の固有振動数 f_L1 = (1/2L)√(EA/μ)。巻線弦は巻線が質量だけ増やして
+#                         硬さはほぼ芯線だけなので、横との比は f_L1/f0 = √(EA_芯/T0)(≈ 12〜17)
+# ヤング率はピアノ線(鋼)の E = 2.0e11 Pa。
+# ----------------------------------------------------------------------------
+E_STEEL = 2.0e11  # [Pa]
+#                      A0     A1     A2     C4      C5      C6      C7      C8
+# 振動する部分の弦長 [m]
+_LEN = _curve([2.00, 1.65, 1.20, 0.64, 0.37, 0.19, 0.098, 0.052])
+# 芯線の径 [mm](巻線弦は芯線。中高音は裸のピアノ線の径そのもの)
+_DCORE = _curve([1.60, 1.45, 1.20, 1.00, 0.95, 0.90, 0.85, 0.80])
+
+
+@dataclass
+class StringPhys:
+    """弦の物性(f0 の連続関数)。L [m]、EA [N](芯線)、T0 [N](既存の Z と L から)。"""
+
+    L: float
+    EA: float
+    T0: float
+
+    @property
+    def long_ratio(self):
+        """縦の第1モードの周波数 / 横の基音 = √(EA/T0)。"""
+        return math.sqrt(self.EA / self.T0)
+
+
+def string_phys(f0) -> StringPhys:
+    L = _LEN(f0)
+    d = _DCORE(f0) * 1e-3
+    EA = E_STEEL * math.pi * d * d / 4
+    T0 = 2.0 * _Z(f0) * L * f0
+    return StringPhys(L=L, EA=EA, T0=T0)
