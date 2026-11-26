@@ -90,6 +90,43 @@ _T60L = _curve([28.0, 24.0, 18.0, 12.0, 7.0, 4.0, 2.2, 1.0])
 _T60H = _curve([1.6, 1.7, 1.8, 2.0, 1.6, 1.1, 0.6, 0.3])
 
 
+# ----------------------------------------------------------------------------
+# 音色の版(低音の「弦の音そのまま・三味線のベンベン」感の見直し。あとで聴き比べて採用を決める)
+# 4 つの直しを別々に入れ替えられる:
+#   loss2   : 弦の減衰。strings.py の「駒のコンダクタンスの周波数特性」(END_FC)を足して、低音の
+#             中くらいの倍音(150 Hz〜1.5 kHz)が基音より長く残らないようにする(f0 と f_high の T60 は同じ)
+#   hammer2 : ハンマー。質量を「ハンマー全体 / 打つ弦の本数」で決める(以前は弦1本あたりの曲線で、
+#             2本 → 3本に変わる 90 Hz でハンマー全体が 1.5 倍に跳んでいた)。A1〜A2 のフェルトを硬めに
+#             (Chaigne & Askenfelt 1994 の C2 ≈ 50 N/mm に近づける)、非線形指数を少し大きく、
+#             打弦位置を 1/8.2 → 1/8.6 へ(8 番目の倍音だけが深く消えないように)
+#   beta_H  : フェルトのヒステリシス β [s](Stulov 1995 の近似 F = K[c^α + β d(c^α)/dt])。0 なら完全弾性
+#   strike_spread : 複弦を打つ時刻のずれ [s](1本目から最後の弦まで。0 なら同時)
+# TONE_VERSION はその組み合わせの名前(TONE_PRESETS)。NoteParams(tone=) で音ごとにも選べ、
+# NoteParams(loss2=…, hammer2=…, beta_H=…, strike_spread=…) で1つずつ上書きできる。
+#   1 : 今までの音(既定。ビット単位で以前と同じ)
+#   2 : 損失 + ハンマー
+#   3 : 損失 + ハンマー + 打つ時刻のずれ 0.15 ms(ヒステリシスは G2 のアタックの 2〜5 kHz を減らさず、
+#       持続音を暗くするだけだったので入れない。bass_strings.py の report.md)
+# ----------------------------------------------------------------------------
+TONE_VERSION = 1
+TONE_PRESETS = {
+    1: dict(loss2=False, hammer2=False, beta_H=0.0, strike_spread=0.0),
+    2: dict(loss2=True, hammer2=True, beta_H=0.0, strike_spread=0.0),
+    3: dict(loss2=True, hammer2=True, beta_H=0.0, strike_spread=0.15e-3),
+}
+
+# 版 2 のハンマー(hammer2。A0〜C4 を見直し、C5 から上は版 1 と同じ値。C4 はフェルトだけ 50 → 55 N で、
+# A2 → C4 で硬さが単調に増えるようにした)
+#                          A0      A1      A2      C4      C5      C6      C7      C8
+# ハンマー全体の質量 [kg](Conklin 1996: 低音 ~11 g → C4 ~8.7 g)。弦1本あたり = これ / 弦の本数
+_MH_TOTAL2 = _curve([11.0e-3, 10.4e-3, 9.7e-3, 8.7e-3, 7.5e-3, 6.0e-3, 5.1e-3, 4.2e-3])
+_ALPHA2 = _curve([2.3, 2.5, 2.7, 3.0, 3.1, 3.2, 3.3, 3.5])
+_F1MM2 = _curve([5.0, 32.0, 50.0, 55.0, 70.0, 110.0, 200.0, 400.0])
+# 打弦位置 1/8.6: 消える倍音(1/x_h の倍数)が 8.6、17.2、25.8 番目と整数から離れる
+# (1/8.5 だと 17 番目がちょうど消える。版 1 の 0.122 ≈ 1/8.2 では 8 番目が −18 dB)
+_XH2 = _curve([1 / 8.6, 1 / 8.6, 1 / 8.6, 0.115, 0.10, 0.08, 0.07, 0.06])
+
+
 def n_strings_for(f0):
     """1音あたりの弦の本数の目安(低音 1、中低音 2、それより上 3)。strings.py 用のヒント。"""
     return 1 if f0 < 40.0 else (2 if f0 < 90.0 else 3)
@@ -137,9 +174,23 @@ class NoteParams:
     # hammer_mass : ハンマーの質量(M_H)にかける倍率。重いと接触が長く、弦に渡すエネルギーが増える
     #               (同じ速さで音が大きく、接触が長い分だけ高い倍音は丸くなる)
     hammer_mass: float = 1.0
+    # ---- 音色の版(TONE_PRESETS)。None なら版の値 ----
+    tone: int = None  # type: ignore[assignment]          # 音色の版(None なら TONE_VERSION)
+    loss2: bool = None  # type: ignore[assignment]        # 弦の減衰の直し(strings.end_loss_layer)
+    hammer2: bool = None  # type: ignore[assignment]      # ハンマーの直し(_MH_TOTAL2 など)
+    beta_H: float = None  # type: ignore[assignment]      # フェルトのヒステリシス β [s]
+    strike_spread: float = None  # type: ignore[assignment]  # 複弦を打つ時刻のずれ [s]
 
     def __post_init__(self):
         f0 = self.f0
+        if self.tone is None:
+            self.tone = TONE_VERSION
+        for key, val in TONE_PRESETS[self.tone].items():
+            if getattr(self, key) is None:
+                setattr(self, key, val)
+        v2 = bool(self.hammer2)
+        if self.n_strings is None:
+            self.n_strings = n_strings_for(f0)
         if self.B is None:
             self.B = _B(f0) * self.inharm
         if self.T60_low is None:
@@ -158,16 +209,14 @@ class NoteParams:
             # Z = ρc、c = 2 L f0 より 弦の質量 m_s = ρL = Z / (2 f0)
             self.m_s = _Z(f0) / (2.0 * f0)
         if self.M_H is None:
-            self.M_H = _MH(f0) * self.hammer_mass
+            self.M_H = (_MH_TOTAL2(f0) / max(int(self.n_strings), 1) if v2 else _MH(f0)) * self.hammer_mass
         if self.alpha_H is None:
-            self.alpha_H = _ALPHA(f0)
+            self.alpha_H = (_ALPHA2 if v2 else _ALPHA)(f0)
         if self.K_H is None:
             # 整音: voicing=+1 で中高音のフェルト ×10、-1 で ×1/10(低音は控えめ)
-            self.K_H = _F1MM(f0) * 10 ** v / (1e-3) ** self.alpha_H
+            self.K_H = (_F1MM2 if v2 else _F1MM)(f0) * 10 ** v / (1e-3) ** self.alpha_H
         if self.x_hammer is None:
-            self.x_hammer = _XH(f0) * self.strike
-        if self.n_strings is None:
-            self.n_strings = n_strings_for(f0)
+            self.x_hammer = (_XH2 if v2 else _XH)(f0) * self.strike
 
 
 # ----------------------------------------------------------------------------

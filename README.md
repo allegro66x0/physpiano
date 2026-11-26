@@ -41,6 +41,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | `to_audio(..., warmth_db=)`(省くと `body.WARMTH_DB`) | 低音のふくらみ | 100〜300 Hz を持ち上げる量 [dB](既定 3) |
 | `to_audio(..., brightness=, wet=, room_size=, lid=, width=)` | 響板・部屋 | 1 kHz より上の傾き、残響の量、部屋の大きさ、蓋、ステレオ幅 |
 | `NoteParams(f0, sustain=, detune=, prompt=, strike=, inharm=, hammer_mass=, T60_release=)` / `render_performance(..., tone={...})` | 候補(聴き比べ中) | 余韻の長さ・ユニゾンのずれ・二段減衰の初期の速さ・打弦位置・弦の硬さ(B)・ハンマーの重さの倍率と、ダンパーの T60。既定値なら出力は前とビット単位で同じ(`python tests_tone_knobs.py`)。共鳴弦には効かない |
+| `params.TONE_VERSION`(1 / 2 / 3)/ `NoteParams(f0, tone=, loss2=, hammer2=, beta_H=, strike_spread=)` / `render_performance(..., tone={"tone": 3})` | 低音の音色の版(聴き比べ中) | 1 = 今の音(既定、ビット単位で同じ)、2 = 弦の減衰(駒のコンダクタンスの周波数特性で中くらいの倍音が基音より長く残らない)+ ハンマー(全体の質量 / 弦の本数、A1〜A2 のフェルト、打弦位置 1/8.6)、3 = 2 + 複弦を打つ時刻のずれ 0.15 ms(アタックの 2〜5 kHz の一瞬の山を消す)。1つずつ上書きもできる。測定と聴き比べは `python bass_strings.py`(`out/bass_strings/report.md`)、確認は `python tests_tone_version.py`。共鳴弦には効かない |
 | `velocity_to_speed(vel, lo=0.6, hi=5.5)` | タッチの幅 | pp と ff のハンマーの速さ [m/s] |
 | `render_performance(..., resonance=1.0)` | 共鳴弦 | ペダルを踏んだときの共鳴の強さ(物理どおり = 1、0 で共鳴なし) |
 | `render_performance(..., soft=[(t, 0〜1)])` / `Note(una_corda=)` | ソフトペダル | 打つ弦が減り(3本→2本、2本弦は1本を浅く)、フェルトの柔らかい面で打つ。MIDI の CC67。`render_midi.py --soft 1` で固定 |
@@ -62,6 +63,8 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | tuning.py | Scala の音律(.scl)と鍵盤の割り当て(.kbm)→ 鍵ごとの周波数。`scales/` に例(12・19 平均律、1/4 コンマ・ミーントーン、5 限界の純正律、A4 = 440 Hz の .kbm)。確認は `python tests_tuning.py` |
 | prep_table.py | プリペアドピアノの仕込み表(TOML)→ 鍵ごとの `Prep`。`preps/` に例。確認は `python tests_prep_table.py` |
 | tests_speed.py | 高速化の前後で音が変わっていないことの確認と、前後の時間 |
+| bass_measure.py / bass_strings.py | 低音の倍音ごとの T60・倍音レベル・アタックの帯域の測り方 / 音色の版の聴き比べ(`out/bass_strings/`)と report.md |
+| tests_tone_version.py | 音色の版: 既定が版を足す前(3fe7ce3)とビット単位で同じこと、切り替え、版 2・3 の音程・単調な減衰・アタック |
 
 ## 音律(Scala)
 

@@ -98,6 +98,96 @@ def default_bridge(f0: float, p: NoteParams | None = None, n_strings: int = 3,
     return Bridge(M=M, K=K, R=float(R))
 
 
+# ----------------------------------------------------------------------------
+# 版 2(params.TONE_VERSION = 2)の損失: 駒のコンダクタンスの周波数特性
+# ----------------------------------------------------------------------------
+# 版 1 の駒は抵抗 R(f0 で二段減衰が合うように決めた値)で、弦1本あたりの駒の損失 σ_b は
+# 倍音によらずほぼ一定。ところが低音では
+#   - 基音・2倍音は複弦が長く同位相のまま(うなりが 0.1 Hz 程度とゆっくり)で、駒の損失を n 倍受ける
+#     (初期 T60 = PROMPT·T60_low)
+#   - 5〜9 番目の倍音は数百 ms で位相がずれる(倍音のずれは n 倍になる)ので駒の損失は1本ぶんだけ、
+#     内部損失(σ0 + σ1 ξ ∝ f² で、f0 と 3 kHz の2点で合わせている)も 500〜900 Hz ではまだ小さい
+# ため、最初の数秒は中くらいの倍音のほうが基音より長く残る(減り方が逆になる)。
+# σ0 + σ1 ξ の形のままで中音域を短くすると 2〜3 kHz の倍音まで短くなりすぎる(文献の範囲を外れる)。
+#
+# 実物の響板の駒の駆動点は、低い周波数ではばね的(コンダクタンスが小さい)で、ある周波数 f_c より上で
+# 抵抗的になる(Conklin 1996 II、Giordano 1998 の駆動点インピーダンスは低い周波数ほど大きい)。
+# ばね K と抵抗 R の駒なら Re Y(f) = (1/R)·s(f)、s(f) = (f/f_c)² / (1 + (f/f_c)²)、f_c = K / (2πR)。
+# R は f0 での値(版 1 の R)のまま、f0 より上で増える分
+#     Δσ(f) = σ_b0 · E · (s(f) − s(f0)) / (1 − s(f0)),   σ_b0 = 2 f0 Z0 / R(弦1本あたり)
+#     E = min((f_c / f0)², END_E_MAX)(f ≫ f_c での増え方。f0 ≥ f_c の中高音では小さい)
+# を弦ごとの損失として足す(複弦の共有の駒には入れない: 駒のリアクタンスを足すと音程とうなりが
+# 変わってしまうので、損失の周波数特性だけを入れる)。
+# 実装は駒の端に置いた指数の減衰層(_simulate の地面ダンパー gb。式の形は変えない):
+#     σ(x) = A·exp(−(1 − x)/w),  w = f0 / (2π f_c)
+# の倍音ごとの損失は連続の極限で A·w·s(f_n)(Lorentz 形で、単調に増えて f_c より上で一定)。
+# 基音の分 A·w·s(f0) は σ0 から引くので、基音の減衰(と二段減衰)は版 1 と同じ。
+END_FC = 120.0          # 駒のコンダクタンスが抵抗的になる周波数 f_c [Hz]
+# 増え方 E の上限。f0 が f_c より低い音(G2 ≈ 98 Hz で E = 1.5)では、中くらいの倍音の
+# 「弦1本ぶんの駒 + 内部」の T60 が、基音の初期の T60(PROMPT·T60_low)と同じくらいまで短くなる。
+# 最低音域で E をそのまま大きくすると中音域の T60 が文献(Chaigne & Askenfelt 1994 の C2 で
+# 300〜900 Hz が 10〜13 s、Bensa ら 2003 ではもっと長い)より短くなりすぎるので、ここで止める
+END_E_MAX = 1.5
+
+
+def end_loss_target(f0, Z0, R, freqs):
+    """版 2 で足す損失 Δσ(f) [1/s](上の式)。"""
+    sb0 = 2.0 * f0 * Z0 / R
+    E = min((END_FC / f0) ** 2, END_E_MAX)
+    s = lambda f: (f / END_FC) ** 2 / (1 + (f / END_FC) ** 2)
+    f = np.asarray(freqs, dtype=float)
+    return sb0 * E * (s(f) - s(f0)) / (1 - s(f0))
+
+
+def _xi(gamma, kappa, f):
+    """周波数 f の固有モードの ξ(_loss_coeffs と同じ式)。"""
+    w = 2 * math.pi * f
+    return (-gamma**2 + math.sqrt(gamma**4 + 4 * kappa**2 * w**2)) / (2 * kappa**2)
+
+
+def end_loss_layer(p: NoteParams, sc: "Scheme", br: Bridge):
+    """版 2: 駒の端の減衰層 σ_l [1/s](格子点 0..N)と、σ0・σ1 の直した値 (prof, s0, s1)。
+
+    層の強さ A は、格子のモード sin(nπ l/N) で計算した倍音ごとの損失が end_loss_target に
+    合うように(f_high までの倍音で最小二乗)決める。足した分を σ0 と σ1 から引いて、
+    基音(f0)と f_high の2点での弦1本の減衰は版 1 と同じにする(合わせる点は版 1 と同じ2点で、
+    そのあいだの 150 Hz〜1.5 kHz あたりの倍音だけが短くなる)。"""
+    N = sc.N
+    x = np.arange(N + 1) / N
+    w = p.f0 / (2 * math.pi * END_FC)
+    prof = np.exp(-(1.0 - x) / w)
+    prof[0] = prof[N] = 0.0
+    f_high = max(p.f_high, 2 * p.f0)
+    nmax = max(2, int(f_high / p.f0))
+    n = np.arange(1, nmax + 1)
+    lgrid = np.arange(N + 1)
+
+    def u_of(nn):  # 単位の強さの層の、倍音 nn(実数でよい)の損失
+        return (2.0 / N) * (np.sin(np.pi * np.outer(np.atleast_1d(nn), lgrid) / N) ** 2) @ prof
+
+    u = u_of(n)
+    fn = n * p.f0 * np.sqrt(1 + p.B * n * n)
+    Z0 = 2.0 * p.m_s * p.f0
+    e = end_loss_target(p.f0, Z0, br.R, fn)
+    du = u - u[0]
+    A = float(np.dot(du, e) / np.dot(du, du)) if np.dot(du, du) > 0 else 0.0
+    A = max(A, 0.0)
+    # f_high に当たる倍音の番号(インハーモニシティ込み)
+    nh = float(n[-1])
+    for _ in range(20):
+        nh = (f_high / p.f0) / math.sqrt(1 + p.B * nh * nh)
+    uh = float(u_of(nh)[0])
+    x1, xh = _xi(sc.gamma, sc.kappa, p.f0), _xi(sc.gamma, sc.kappa, f_high)
+    # σ0' + σ1' ξ + A u = σ0 + σ1 ξ を f0 と f_high で満たす(σ0'・σ1' は A の1次式)
+    a1 = (uh - u[0]) / (xh - x1)          # σ1' = σ1 − A a1
+    a0 = a1 * x1 - u[0]                   # σ0' = σ0 + A a0
+    if a1 > 0:                            # σ1' ≥ 0(足す損失が f_high での内部損失を超えない)
+        A = min(A, sc.s1 / a1)
+    if a0 < 0:                            # σ0' ≥ 0
+        A = min(A, sc.s0 / -a0)
+    return A * prof, max(sc.s0 + A * a0, 0.0), max(sc.s1 - A * a1, 0.0)
+
+
 def unison_layout(f0: float, n: int | None = None, detune: float = 1.0) -> list[float]:
     """各弦のデチューン [セント]。本数 n を省くとグランドピアノの張り方に合わせて
     E1(41 Hz)未満は1本、G2(約 100 Hz)未満は2本、それより上は3本。
@@ -229,6 +319,10 @@ def _phi(r, dm, K, a, gap, R, k, onesided, beta=0.0):
             if cm > 0:
                 Rt += beta * K * a * cm ** (a - 1)
         F += Rt * dd / (2 * k)
+        # フェルトは弦を引っぱれない: 離れぎわに減衰の項で力が負になったら 0 にする
+        # (r について単調非減少のままなので二分法はそのまま。0 にした分はエネルギーが減る向き)
+        if beta > 0.0 and onesided and F < 0.0:
+            F = 0.0
     return F
 
 
@@ -713,6 +807,10 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
                    完全に同時には当たらない)。1% 程度
     hammer_beta : フェルトのヒステリシス β [s](Stulov の近似。1e-5〜1e-4 程度で効く)。
                    None なら p.beta_H(なければ 0)
+    音色の版(params.TONE_PRESETS)は params から効く:
+      p.loss2         … 駒のコンダクタンスの周波数特性(end_loss_layer。弦ごとの端の減衰層)
+      p.strike_spread … 複弦を打つ時刻のずれ [s](1本目 0 〜 最後の弦 spread、等間隔)。高い倍音が
+                        最初から同位相にそろわなくなり、アタックの 2〜5 kHz の一瞬の山が減る
     una_corda : ソフトペダルの深さ 0〜1(打鍵した瞬間の値。MIDI の CC67/127)。
                 アクションが横にずれて
                   - 3本弦: 1本目(いちばん低くずらした弦)を打たなくなる(u に比例して浅く)
@@ -742,6 +840,14 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     # フェルトのヒステリシス係数 β [s](params に beta_H があれば使う。既定 0 = 従来どおり)
     beta_H = float(getattr(p, "beta_H", 0.0) or 0.0) if hammer_beta is None else float(hammer_beta)
     S = len(cents)
+    # 複弦を打つ時刻のずれ [s](NoteParams.strike_spread)。1本目を 0、最後の弦を spread として等間隔に
+    # (ハンマーの傾き・弦の高さの不揃い。実物は 0.1〜0.5 ms 程度)
+    # 中高音では基音どうしの位相まで最初からずれて二段減衰の初期の段そのものが変わるので、ここ(低音の直し)では
+    # C4 まで全量、C5 で 0 になるように弱める
+    spread = float(getattr(p, "strike_spread", 0.0) or 0.0)
+    if spread > 0:
+        spread *= float(np.clip(math.log2(523.25 / p.f0), 0.0, 1.0))
+    t_strike = [spread * s / (S - 1) if S > 1 else 0.0 for s in range(S)]
     br = bridge or default_bridge(p.f0, p, S)
     pi = internal_params(p)  # 弦の内部損失(余韻)
 
@@ -773,12 +879,19 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     Nmax = max(sc.N for sc in schemes)
     ga = np.zeros((S, Nmax + 1))
     gb = np.zeros((S, Nmax + 1))
+    s0s = [sc.s0 for sc in schemes]
+    s1s = [sc.s1 for sc in schemes]
+    if getattr(p, "loss2", False):
+        # 版 2: 駒のコンダクタンスの周波数特性(弦ごとの端の減衰層)。f0 と f_high では版 1 と同じ減衰
+        for s, sc in enumerate(schemes):
+            prof, s0s[s], s1s[s] = end_loss_layer(p, sc, br)
+            gb[s, :sc.N + 1] += k * prof
     s0rels = []
     hammers, others = [], []
     for s, sc in enumerate(schemes):
         s0_rel, _ = _loss_coeffs(sc.gamma, sc.kappa, p.T60_release, p.f0, p.T60_release * 0.5,
                                  max(p.f_high, 2 * p.f0))
-        s0rels.append(max(s0_rel, sc.s0))
+        s0rels.append(max(s0_rel, s0s[s]))
 
         def loc(x, N=sc.N):
             """位置 x → (格子点 j, j の重み)。j と j+1 に線形補間で配る。"""
@@ -790,8 +903,10 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
         v = float(velocity) * (1 + hammer_spread * (((s * 7) % 3) - 1))  # 決まったばらつき
         jh, wh = loc(p.x_hammer)
         if depth[s] > 0.02:
+            # 打つ時刻のずれ: 弦 s のハンマーを v·t_s だけ下から出発させる(t_s 遅れて当たる)
+            y0 = -v * t_strike[s] if t_strike[s] > 0 else 0.0
             hammers.append((s, jh, wh, M_strike, K_soft * depth[s], p.alpha_H, 0.0, 0.0, True, beta_H,
-                            0.0, -v * k))
+                            y0, y0 - v * k))
         for q in preps:
             j, wq = loc(q.pos)
             for jj, ww in ((j, wq), (j + 1, 1.0 - wq)):
@@ -810,8 +925,8 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     nlp = _nl_setup(nl_cfg, p, schemes, k, os, fs, Nmax, nsteps)
     out, hf = _simulate(S, np.array([sc.N for sc in schemes], dtype=np.int64), nsteps, k,
                         f64([sc.h for sc in schemes]), f64([sc.gamma**2 for sc in schemes]),
-                        f64([sc.kappa**2 for sc in schemes]), f64([sc.s0 for sc in schemes]),
-                        f64([sc.s1 for sc in schemes]), f64(s0rels), rel_step, p.m_s,
+                        f64([sc.kappa**2 for sc in schemes]), f64(s0s),
+                        f64(s1s), f64(s0rels), rel_step, p.m_s,
                         ga, gb, c_str, c_idx, c_w, c_m, c_K, c_a, c_gap, c_R, c_one, c_beta, c_y, c_y1, len(hammers),
                         br.M, br.K, br.R, os, len(others) > 0, *nlp["args"])
     n_out = int(duration * fs)
