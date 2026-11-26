@@ -22,15 +22,17 @@
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
-from numba import njit
+from numba import get_num_threads, njit, prange
 
 from params import FS, NoteParams
 from strings import default_bridge, internal_params, unison_layout, _loss_coeffs
 
 BLOCK = 64  # ダンパーの状態を更新する間隔 [サンプル]
+PAR_MIN_THREADS = 4  # numba のスレッドがこれ以上あれば _run_coupled_par(モードを組に分けて並列)を使う
 
 # 共鳴の励振に使う駒(響板の駆動点インピーダンスの代表値)
 BRIDGE_M = 0.2          # [kg]
@@ -86,7 +88,7 @@ def build_bank(f0s, fs=FS, voicing=0.0, fmax=10000.0, kmax=40) -> StringBank:
                       np.array(sig_d), np.array(gn))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True, fastmath=True)
 def _run_coupled(F_played, k, M, R, K, group, cos_th, r_free, gain, sig_damp, engage, gate, block):
     """駒と共鳴弦を双方向に結合して解く。
 
@@ -97,39 +99,74 @@ def _run_coupled(F_played, k, M, R, K, group, cos_th, r_free, gain, sig_damp, en
     engage[g, b] : ダンパーのかかり具合 0〜1(ブロックごと)。ダンパーが降りた弦も駒からの入力は受け、
                    強い減衰(T60_release)で鳴る(= 普段から駒にぶら下がっている負荷)
     gate[g, b]   : 入力を通すか(弾いている最中の鍵は 0。差分法の弦と二重にならないように)
+
+    速さのための工夫(式は同じ):
+      - ブロックの頭で、計算するモードの状態と係数を連続した配列に詰め直す(番号の引き直しがなくなり、
+        内側のループが SIMD で回る。fastmath で F_sym の和の順番が変わるので丸めが 1e-16 程度ずれる)
+      - 状態は2本の配列 X, Y を1サンプルごとに役を入れ替えて使う(「1つ前」をコピーしない)
+      - 詰めた状態は出力係数 gain をかけた値で持つ(F_sym = −Σ x になり、掛け算と読み込みが1つ減る)
+      - ダンパーの減衰 exp(−e σ_d k) は、かかり具合 e が変わったモードだけ計算し直す
+      - nogil なので、スレッドが少ないときは render_sympathetic で「実際」と「全部降りた状態」を
+        別スレッドで同時に回す(スレッドが多いときは _run_coupled_par)
     """
     n = F_played.shape[0]
     Mn = group.shape[0]
-    G = engage.shape[0]
-    s = np.zeros(Mn)
+    s = np.zeros(Mn)      # 状態(詰める前の並び)
     s1 = np.zeros(Mn)
+    # 詰めた配列(ブロックの中だけ使う)
+    pX = np.zeros(Mn)
+    pY = np.zeros(Mn)
+    pc1 = np.zeros(Mn)
+    pc2 = np.zeros(Mn)
+    pgi = np.zeros(Mn)
+    act = np.zeros(Mn, dtype=np.int64)
+    # 係数の控え(e が同じなら計算し直さない)
     c1 = np.zeros(Mn)
     c2 = np.zeros(Mn)
-    gi = np.zeros(Mn)
-    act = np.zeros(Mn, dtype=np.int64)
+    e_m = np.full(Mn, -1.0)
     out = np.zeros(n)
     k2 = k * k
     y = 0.0
     v = 0.0
     Fs = 0.0
+    na = 0
+    flip = False          # True なら「いま」が pY、「1つ前」が pX
     nb = (n + block - 1) // block
     for b in range(nb):
+        # 前のブロックで詰めた状態を元の並びに戻す
+        for j in range(na):
+            m = act[j]
+            ig = 1.0 / gain[m]
+            if flip:
+                s[m] = pY[j] * ig
+                s1[m] = pX[j] * ig
+            else:
+                s[m] = pX[j] * ig
+                s1[m] = pY[j] * ig
         # ブロックごとに係数を更新し、計算するモードの一覧を作る
         na = 0
         for m in range(Mn):
             g = group[m]
-            e = engage[g, b]
             gin = gate[g, b] * k2
             if gin == 0.0 and abs(s[m]) + abs(s1[m]) < 1e-15:
                 s[m] = 0.0
                 s1[m] = 0.0
                 continue
-            r = r_free[m] * math.exp(-e * sig_damp[g] * k)
-            c1[m] = 2 * r * cos_th[m]
-            c2[m] = r * r
-            gi[m] = gin
+            e = engage[g, b]
+            if e != e_m[m]:
+                r = r_free[m] * math.exp(-e * sig_damp[g] * k)
+                c1[m] = 2 * r * cos_th[m]
+                c2[m] = r * r
+                e_m[m] = e
             act[na] = m
+            gm = gain[m]
+            pX[na] = s[m] * gm
+            pY[na] = s1[m] * gm
+            pc1[na] = c1[m]
+            pc2[na] = c2[m]
+            pgi[na] = gin * gm
             na += 1
+        flip = False
         i0 = b * block
         i1 = min(n, i0 + block)
         for i in range(i0, i1):
@@ -138,15 +175,204 @@ def _run_coupled(F_played, k, M, R, K, group, cos_th, r_free, gain, sig_damp, en
             a = (vn - v) / k
             v = vn
             y += k * v
-            # 共鳴弦
-            Fs = 0.0
-            for j in range(na):
-                m = act[j]
-                xn = c1[m] * s[m] - c2[m] * s1[m] + gi[m] * a
-                s1[m] = s[m]
-                s[m] = xn
-                Fs -= gain[m] * xn
+            # 共鳴弦(新しい値は「1つ前」の配列に上書きする)
+            acc = 0.0
+            if flip:
+                for j in range(na):
+                    xn = pc1[j] * pY[j] - pc2[j] * pX[j] + pgi[j] * a
+                    pX[j] = xn
+                    acc += xn
+            else:
+                for j in range(na):
+                    xn = pc1[j] * pX[j] - pc2[j] * pY[j] + pgi[j] * a
+                    pY[j] = xn
+                    acc += xn
+            flip = not flip
+            Fs = -acc
             out[i] = Fs
+    return out
+
+
+@njit(cache=True, parallel=True, fastmath=True)
+def _run_coupled_par(F_played, k, M, R, K, group, cos_th, r_free, gain, sig_damp, engages, gate, block, nq):
+    """_run_coupled と同じ式を、モードを nq 個の組に分けて複数のスレッドで解く。
+    engages[r] ごとに別の計算(駒も別)を同時に行い、out[r] を返す。
+
+    駒の加速度 a は前のサンプルの F_sym で決まるので、時間方向には1サンプルずつしか進めない。
+    そこでブロック(係数が一定の block サンプル)ごとに、各モードの応答を
+        x[i0+t] = (入力なしで進めた分 free[t]) + Σ_{j≤t} h[t−j] a[i0+j]
+    に分ける(線形なので厳密に成り立つ)。h はモードのインパルス応答。
+      1. 各組が、ブロックの頭の状態から free の和 FREE[t] と h の和 H[t] を並列に計算(H は係数が
+         変わったときだけ)
+      2. 駒を1サンプルずつ解く: F_sym[t] = −(FREE[t] + Σ H[t−j] a[j])。モードの数によらず block² 程度
+      3. 決まった a でモードの状態をブロックの終わりまで並列に進める
+    2回ぶんの計算(1, 3)が要るが、スレッドの数だけ速くなる。"""
+    n = F_played.shape[0]
+    Mn = group.shape[0]
+    Rn = engages.shape[0]
+    B = block
+    nb = (n + B - 1) // B
+    NC = Rn * nq
+    lo = np.zeros(nq + 1, dtype=np.int64)
+    for q in range(nq + 1):
+        lo[q] = (q * Mn) // nq
+    W = 1
+    for q in range(nq):
+        W = max(W, lo[q + 1] - lo[q])
+    k2 = k * k
+    S = np.zeros((NC, W))     # 状態(詰める前の並び、組の中の番号)
+    S1 = np.zeros((NC, W))
+    C1 = np.zeros((NC, W))
+    C2 = np.zeros((NC, W))
+    EM = np.full((NC, W), -1.0)
+    act = np.zeros((NC, W), dtype=np.int64)
+    na = np.zeros(NC, dtype=np.int64)
+    pX = np.zeros((NC, W))    # 詰めた状態(出力係数 gain をかけた値)
+    pY = np.zeros((NC, W))
+    pc1 = np.zeros((NC, W))
+    pc2 = np.zeros((NC, W))
+    pgi = np.zeros((NC, W))
+    tX = np.zeros((NC, W))    # 作業用
+    tY = np.zeros((NC, W))
+    FREEc = np.zeros((NC, B))
+    Hc = np.zeros((NC, B))
+    FREE = np.zeros((Rn, B))
+    H = np.zeros((Rn, B))
+    ab = np.zeros((Rn, B))
+    out = np.zeros((Rn, n))
+    yb = np.zeros(Rn)
+    vb = np.zeros(Rn)
+    Fb = np.zeros(Rn)
+    for b in range(-1, nb):   # b = −1 は最初のブロックの準備だけ
+        if b >= 0:
+            # 2. 駒を1サンプルずつ解く
+            i0 = b * B
+            L = min(B, n - i0)
+            for r in range(Rn):
+                y = yb[r]
+                v = vb[r]
+                Fs = Fb[r]
+                for t in range(L):
+                    vn = (v + k * (F_played[i0 + t] + Fs - K * y) / M) / (1 + k * R / M)
+                    a = (vn - v) / k
+                    v = vn
+                    y += k * v
+                    ab[r, t] = a
+                    acc = FREE[r, t]
+                    for j in range(t + 1):
+                        acc += H[r, t - j] * ab[r, j]
+                    Fs = -acc
+                    out[r, i0 + t] = Fs
+                yb[r] = y
+                vb[r] = v
+                Fb[r] = Fs
+        for c in prange(NC):
+            r = c // nq
+            q = c % nq
+            m0 = lo[q]
+            m1 = lo[q + 1]
+            nac = na[c]
+            if b >= 0:
+                # 3. 決まった a で状態を進める
+                L = min(B, n - b * B)
+                for t in range(L):
+                    a = ab[r, t]
+                    if t % 2 == 0:
+                        for j in range(nac):
+                            pY[c, j] = pc1[c, j] * pX[c, j] - pc2[c, j] * pY[c, j] + pgi[c, j] * a
+                    else:
+                        for j in range(nac):
+                            pX[c, j] = pc1[c, j] * pY[c, j] - pc2[c, j] * pX[c, j] + pgi[c, j] * a
+                odd = L % 2 == 1
+                for j in range(nac):
+                    l = act[c, j] - m0
+                    ig = 1.0 / gain[act[c, j]]
+                    if odd:
+                        S[c, l] = pY[c, j] * ig
+                        S1[c, l] = pX[c, j] * ig
+                    else:
+                        S[c, l] = pX[c, j] * ig
+                        S1[c, l] = pY[c, j] * ig
+            bn = b + 1
+            if bn < nb:
+                # 次のブロックの係数で詰め直す(係数・顔ぶれが変わったら H を計算し直す)
+                chg = b < 0
+                cnt = 0
+                for m in range(m0, m1):
+                    l = m - m0
+                    g = group[m]
+                    gin = gate[g, bn] * k2
+                    if gin == 0.0 and abs(S[c, l]) + abs(S1[c, l]) < 1e-15:
+                        S[c, l] = 0.0
+                        S1[c, l] = 0.0
+                        continue
+                    e = engages[r, g, bn]
+                    if e != EM[c, l]:
+                        rr = r_free[m] * math.exp(-e * sig_damp[g] * k)
+                        C1[c, l] = 2 * rr * cos_th[m]
+                        C2[c, l] = rr * rr
+                        EM[c, l] = e
+                        chg = True
+                    gm = gain[m]
+                    gg = gin * gm
+                    if cnt >= nac or act[c, cnt] != m or pgi[c, cnt] != gg:
+                        chg = True
+                    act[c, cnt] = m
+                    pX[c, cnt] = S[c, l] * gm
+                    pY[c, cnt] = S1[c, l] * gm
+                    pc1[c, cnt] = C1[c, l]
+                    pc2[c, cnt] = C2[c, l]
+                    pgi[c, cnt] = gg
+                    cnt += 1
+                if cnt != nac:
+                    chg = True
+                na[c] = cnt
+                # 1. 入力なしで進めた分の和
+                Lb = min(B, n - bn * B)
+                for j in range(cnt):
+                    tX[c, j] = pX[c, j]
+                    tY[c, j] = pY[c, j]
+                for t in range(Lb):
+                    acc = 0.0
+                    if t % 2 == 0:
+                        for j in range(cnt):
+                            xn = pc1[c, j] * tX[c, j] - pc2[c, j] * tY[c, j]
+                            tY[c, j] = xn
+                            acc += xn
+                    else:
+                        for j in range(cnt):
+                            xn = pc1[c, j] * tY[c, j] - pc2[c, j] * tX[c, j]
+                            tX[c, j] = xn
+                            acc += xn
+                    FREEc[c, t] = acc
+                # インパルス応答の和
+                if chg:
+                    for j in range(cnt):
+                        tX[c, j] = 0.0
+                        tY[c, j] = 0.0
+                    for t in range(B):
+                        acc = 0.0
+                        imp = 1.0 if t == 0 else 0.0
+                        if t % 2 == 0:
+                            for j in range(cnt):
+                                xn = pc1[c, j] * tX[c, j] - pc2[c, j] * tY[c, j] + pgi[c, j] * imp
+                                tY[c, j] = xn
+                                acc += xn
+                        else:
+                            for j in range(cnt):
+                                xn = pc1[c, j] * tY[c, j] - pc2[c, j] * tX[c, j]
+                                tX[c, j] = xn
+                                acc += xn
+                        Hc[c, t] = acc
+        for r in range(Rn):
+            for t in range(B):
+                f = 0.0
+                h = 0.0
+                for q in range(nq):
+                    f += FREEc[r * nq + q, t]
+                    h += Hc[r * nq + q, t]
+                FREE[r, t] = f
+                H[r, t] = h
     return out
 
 
@@ -165,8 +391,17 @@ def render_sympathetic(F_played, bank: StringBank, engage, gate, fs=FS, resonanc
     gt = np.ascontiguousarray(gate, dtype=np.float64)
     eg = np.ascontiguousarray(engage, dtype=np.float64)
     args = (k, BRIDGE_M, BRIDGE_R, K, bank.group, bank.cos_th, bank.r_free, resonance * bank.gain, bank.sig_damp)
-    real = _run_coupled(F, *args, eg, gt, BLOCK)
-    if np.all(eg >= 1.0):
-        return np.zeros_like(real)
-    base = _run_coupled(F, *args, np.ones_like(eg), gt, BLOCK)
+    if np.all(eg >= 1.0) or resonance == 0:   # (状態を gain で割り戻すので gain = 0 は先に除く)
+        return np.zeros(F.shape[0])
+    nt = get_num_threads()
+    if nt >= PAR_MIN_THREADS:
+        # 2回ぶんを1つの関数で、モードを組に分けて全スレッドで解く
+        egs = np.ascontiguousarray(np.stack([eg, np.ones_like(eg)]))
+        out = _run_coupled_par(F, *args, egs, gt, BLOCK, nt)
+        return out[0] - out[1]
+    # スレッドが少ないときは、2回の計算を別スレッドで同時に回す(_run_coupled は nogil)
+    with ThreadPoolExecutor(2) as ex:
+        f_base = ex.submit(_run_coupled, F, *args, np.ones_like(eg), gt, BLOCK)
+        real = _run_coupled(F, *args, eg, gt, BLOCK)
+        base = f_base.result()
     return real - base

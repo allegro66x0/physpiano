@@ -232,17 +232,20 @@ def _solve_contact(dfree, dm, M, K, a, gap, R, k, onesided, beta=0.0):
     return _phi(r, dm, K, a, gap, R, k, onesided, beta)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)  # nogil: perform.py で音ごとに別スレッドで回せるように
 def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
               ga, gb,
               c_str, c_idx, c_w, c_m, c_K, c_a, c_gap, c_R, c_one, c_beta, c_y, c_y1, n_hammer,
-              Mb, Kb, Rb, os):
+              Mb, Kb, Rb, os, exact_div=True):
     """S 本の弦(長さの違う格子 Ns[s]、配列は最大長でとる)+ 共有の駒。
 
     ga, gb : (S, Nmax+1) 各格子点の地面ばね・ダンパーの係数(半陰的)
     c_*    : 接触する物体。c_str = どの弦か。先頭 n_hammer 個がハンマー(各弦に1つ)。
              位置は格子点 c_idx と c_idx+1 の線形補間(重み c_w と 1−c_w)。力の配り方と
              変位の読み方を同じ重みにしているのでエネルギー的に整合する
+    exact_div : True なら半陰的な係数で割る(以前と同じ丸め)。False なら逆数を掛ける(約2倍速いが、
+             丸めが 1e-16 ほど変わる。ボルトのビビりのように当たったり離れたりする物体があると、
+             このずれが育って波形が変わるので、そのときは True にする)
     戻り値 : 駒に加わる力 [N](全弦の合計)、ハンマー1つあたりの平均の力 [N]
     """
     Nmax = 0
@@ -254,7 +257,24 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
     un = np.zeros((S, Nmax + 1))
     wu = np.zeros((S, Nmax + 1))
     wu1 = np.zeros((S, Nmax + 1))
-    D = np.ones((S, Nmax + 1))
+    # 半陰的な減衰・地面ばねの係数は時間によらないので、離す前と後の2組を先に作っておく
+    # (毎ステップ計算していたのと同じ式・同じ順番なので、exact_div なら結果はビット単位で以前と同じ)
+    Dh = np.ones((S, Nmax + 1))
+    Ph = np.zeros((S, Nmax + 1))
+    Dr = np.ones((S, Nmax + 1))
+    Pr = np.zeros((S, Nmax + 1))
+    iDh = np.ones((S, Nmax + 1))
+    iDr = np.ones((S, Nmax + 1))
+    for s in range(S):
+        s0kh = s0s[s] * k
+        s0kr = s0rels[s] * k
+        for l in range(1, Ns[s]):
+            Dh[s, l] = 1 + s0kh + ga[s, l] + gb[s, l]
+            Ph[s, l] = 1 - s0kh + ga[s, l] - gb[s, l]
+            Dr[s, l] = 1 + s0kr + ga[s, l] + gb[s, l]
+            Pr[s, l] = 1 - s0kr + ga[s, l] - gb[s, l]
+            iDh[s, l] = 1.0 / Dh[s, l]
+            iDr[s, l] = 1.0 / Dr[s, l]
     out = np.zeros(nsteps // os + 1)
     hf = np.zeros(nsteps // os + 1)
 
@@ -273,6 +293,9 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
     oi = 0
     for n in range(nsteps):
         released = n >= rel_step
+        D = Dr if released else Dh
+        P = Pr if released else Ph
+        iD = iDr if released else iDh
 
         # 1) 各弦を、物体がないとして進める(端 u[N] = w)
         for s in range(S):
@@ -282,17 +305,21 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
             gk2 = g2s[s] * k * k
             kk2 = kap2s[s] * k * k
             s1 = s1s[s]
-            s0k = (s0rels[s] if released else s0s[s]) * k
             u[s, N] = w
             for l in range(1, N):
                 wu[s, l] = (u[s, l + 1] - 2 * u[s, l] + u[s, l - 1]) * ih2
             wu[s, 0] = 0.0
             wu[s, N] = 0.0
-            for l in range(1, N):
-                ww = (wu[s, l + 1] - 2 * wu[s, l] + wu[s, l - 1]) * ih2
-                A = 2 * u[s, l] + gk2 * wu[s, l] - kk2 * ww + 2 * s1 * k * (wu[s, l] - wu1[s, l])
-                D[s, l] = 1 + s0k + ga[s, l] + gb[s, l]
-                un[s, l] = (A - (1 - s0k + ga[s, l] - gb[s, l]) * u1[s, l]) / D[s, l]
+            if exact_div:
+                for l in range(1, N):
+                    ww = (wu[s, l + 1] - 2 * wu[s, l] + wu[s, l - 1]) * ih2
+                    A = 2 * u[s, l] + gk2 * wu[s, l] - kk2 * ww + 2 * s1 * k * (wu[s, l] - wu1[s, l])
+                    un[s, l] = (A - P[s, l] * u1[s, l]) / D[s, l]
+            else:
+                for l in range(1, N):
+                    ww = (wu[s, l + 1] - 2 * wu[s, l] + wu[s, l - 1]) * ih2
+                    A = 2 * u[s, l] + gk2 * wu[s, l] - kk2 * ww + 2 * s1 * k * (wu[s, l] - wu1[s, l])
+                    un[s, l] = (A - P[s, l] * u1[s, l]) * iD[s, l]
 
         # 2) 接触する物体(ハンマー・ボルト・重り)の力を陰的に解いて補正
         F_hammer = 0.0
@@ -332,11 +359,9 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
             hf[oi] = F_hammer
             oi += 1
 
-        for s in range(S):
-            for l in range(Ns[s] + 1):
-                u1[s, l] = u[s, l]
-                u[s, l] = un[s, l]
-                wu1[s, l] = wu[s, l]
+        # 時刻を1つ進める(コピーせず配列を入れ替える。un は次のステップで全部書き直される)
+        u1, u, un = u, un, u1
+        wu1, wu = wu, wu1
     return out, hf
 
 
@@ -456,7 +481,7 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
                         f64([sc.kappa**2 for sc in schemes]), f64([sc.s0 for sc in schemes]),
                         f64([sc.s1 for sc in schemes]), f64(s0rels), rel_step, p.m_s,
                         ga, gb, c_str, c_idx, c_w, c_m, c_K, c_a, c_gap, c_R, c_one, c_beta, c_y, c_y1, len(hammers),
-                        br.M, br.K, br.R, os)
+                        br.M, br.K, br.R, os, len(others) > 0)
     out = out[: int(duration * fs)]
     if return_info:
         return out, p, schemes[0], hf[: int(duration * fs)]

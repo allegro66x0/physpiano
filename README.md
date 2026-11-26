@@ -56,6 +56,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | perform.py | 演奏(音の並び + サスティンペダル)を書き出す。`Note(t, f0, vel, dur)`、ペダルは (時刻, 0〜1) |
 | midi_io.py / render_midi.py | MIDI(ノート + CC64)を読んで書き出す。`python render_midi.py song.mid out.wav --start 0 --end 20` |
 | tuning.py | Scala の音律(.scl)と鍵盤の割り当て(.kbm)→ 鍵ごとの周波数。`scales/` に例(12・19 平均律、1/4 コンマ・ミーントーン、5 限界の純正律、A4 = 440 Hz の .kbm)。確認は `python tests_tuning.py` |
+| tests_speed.py | 高速化の前後で音が変わっていないことの確認と、前後の時間 |
 
 ## 音律(Scala)
 
@@ -69,6 +70,24 @@ python render_midi.py song.mid out.wav --scl scales/ji_5limit.scl --kbm scales/a
   12 音の音律を A4 = 440 Hz に合わせたいときは `scales/a440.kbm`。
 - `.kbm` で 'x' にした鍵と、16〜5000 Hz の外になる鍵は鳴らさない(とばした数を表示する)。
 - Python から: `tu = load_tuning("x.scl", "y.kbm")` → `tu.hz(69)`、共鳴弦は `render_performance(..., string_f0s=render_midi.string_f0s_for(tu))`。
+
+## 書き出しの速さ
+
+和音の進行 + 旋律 + 踏み替えのサスティンペダル(37 音・14.8 s)を 16 スレッドの PC で書き出した時間(numba のコンパイルは除く):
+
+| | 弦(37 音) | 共鳴弦 | 響板・部屋 | 合計 |
+|---|---|---|---|---|
+| 前 | 3.3 s | 9.3 s | 0.2 s | 12.9 s |
+| 後 | 0.2 s | 0.7 s | 0.2 s | 1.2 s(約 11 倍) |
+
+- 共鳴弦(`sympathetic.py`): ブロックの頭で計算するモードを連続した配列に詰め直して SIMD で回す(fastmath)。
+  さらに 64 サンプルのブロックごとに「入力なしの応答 + インパルス応答のたたみ込み」に分け、
+  モードを組に分けて全スレッドで解く(`_run_coupled_par`。「実際」と「全部ダンパーが降りた状態」の2回ぶんを同時に)
+- 弦(`strings.py`): 時間によらない係数を先に作り、配列はコピーせず入れ替える。割り算を逆数の掛け算にする
+  (ボルトのビビりのように当たったり離れたりする物体があるときは、丸めのずれが育つので割り算のまま)
+- 音ごとの弦の計算はスレッドで並べる(`perform.WORKERS`、既定は CPU の数。足す順番は変えない)
+- 音は変わらない: `python tests_speed.py` が、高速化する前の関数で計算したものと比べる
+  (相対 RMS 誤差 約 2e-11。丸めの順番が変わるだけで、間引きなどの近似は入れていない)
 
 ## 次にやること(候補)
 
