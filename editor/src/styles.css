@@ -1,0 +1,253 @@
+:root {
+  color-scheme: dark;
+  --bg: #15181e;
+  --panel: #1d222b;
+  --panel2: #252b36;
+  --line: #313948;
+  --text: #d3dae6;
+  --dim: #7d8799;
+  --accent: #5b8def;
+  --warn: #e0a84a;
+  --err: #ef6b62;
+  --ok: #3db37c;
+  font-family: "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  font-size: 13px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 6px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.group.right {
+  margin-left: auto;
+}
+
+label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--dim);
+}
+
+button,
+select,
+input[type="number"] {
+  background: var(--panel2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font: inherit;
+}
+
+input[type="number"] {
+  padding: 3px 4px;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+button.on {
+  background: #3a2626;
+  border-color: var(--err);
+}
+
+button.small {
+  padding: 1px 6px;
+  font-size: 12px;
+}
+
+input[type="range"] {
+  width: 110px;
+  accent-color: var(--accent);
+}
+
+.num {
+  display: inline-block;
+  width: 2.2em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.pos {
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  min-width: 140px;
+  color: var(--text);
+}
+
+.pos small {
+  color: var(--dim);
+}
+
+.dim {
+  color: var(--dim);
+}
+
+.warn {
+  color: var(--warn);
+  font-size: 12px;
+}
+
+.conn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--panel2);
+}
+
+.conn .dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+
+.conn-connected .dot {
+  background: var(--ok);
+}
+
+.conn-mock .dot {
+  background: var(--warn);
+}
+
+.conn-disconnected .dot {
+  background: var(--err);
+}
+
+.conn-disconnected {
+  color: var(--err);
+}
+
+.conn .eta {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+  margin-left: 4px;
+}
+
+.roll {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+.roll canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+
+.statusbar {
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.legend,
+.info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.info {
+  margin-top: 3px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chip i {
+  display: inline-block;
+  width: 12px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.sep {
+  margin-left: 10px;
+}
+
+.log {
+  max-width: 50vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log.error {
+  color: var(--err);
+}
+
+.info button.small {
+  margin-left: auto;
+}
+
+.help {
+  margin-top: 6px;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.help th {
+  text-align: left;
+  font-weight: normal;
+  color: var(--text);
+  padding: 1px 14px 1px 0;
+  white-space: nowrap;
+}
+
+.help td {
+  color: var(--dim);
+}
