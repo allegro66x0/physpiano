@@ -1,0 +1,533 @@
+"""エディタ用のエンジン(engine/)の確認。  python tests_engine.py [名前の一部 ...] [--bench]
+
+- プロジェクトの検査(JSON Pointer の path)、拍 → 秒(docs/schema/examples/tempo_cases.json の全ケース)、
+  ペダルの規則、同じ鍵の重なり、整音の折れ線、拍子
+- perform.py の直し: 44.1 kHz では直す前(49693a5)とビット単位で同じ、48 kHz で C4 の基音が 261.6 Hz ± 1 セント
+- 音ごとの弦のキャッシュ(音を動かしただけ・つまみを変えただけでは弦を計算し直さない)、音量の較正
+- サーバー: WebSocket で hello → hello.ok、project.set → tuning.keys と status(最後に全音符が strings_done、
+  coverage が final)、token・Origin、エラー、wav の書き出し
+--bench: project_full.json 程度と、100 音ほどの曲で、project.set から全部 final になるまでの時間
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from engine import threads  # noqa: E402
+
+threads.configure(lower_priority=False)
+
+import numpy as np  # noqa: E402
+
+from engine import render  # noqa: E402
+from engine.draft import DraftBank, bracket  # noqa: E402
+from engine.project import (ProjectError, TempoMap, bar_start_beats, compile_project, cut_overlaps,  # noqa: E402
+                            pedal_value, sample_of, validate, voicing_at)
+
+EX = HERE / "docs" / "schema" / "examples"
+
+
+def load(name):
+    return json.loads((EX / name).read_text(encoding="utf-8"))
+
+
+def expect_error(doc, code, path):
+    try:
+        compile_project(doc)
+    except ProjectError as e:
+        assert e.code == code, (e.code, e.message, e.path)
+        assert e.path == path, (e.path, e.message)
+        return e
+    raise AssertionError(f"エラーにならなかった({code} {path})")
+
+
+# ----------------------------------------------------------------------------
+# プロジェクト
+# ----------------------------------------------------------------------------
+def test_validate_examples():
+    validate(load("project_min.json"))
+    validate(load("project_full.json"))   # 知らない項目(x_future_field)があってもよい
+
+
+def test_validate_errors():
+    full = load("project_full.json")
+    d = copy.deepcopy(full); d["notes"][3]["key"] = 5
+    expect_error(d, "invalid_project", "/notes/3/key")
+    d = copy.deepcopy(full); del d["tempo"]
+    expect_error(d, "invalid_project", "/tempo")
+    d = copy.deepcopy(full); d["format"] = "physpiano/2"
+    expect_error(d, "unsupported_format", "/format")
+    d = copy.deepcopy(full); d["tempo"][0]["beat"] = 2
+    expect_error(d, "invalid_project", "/tempo/0/beat")
+    d = copy.deepcopy(full); d["notes"][1]["id"] = "n1"
+    expect_error(d, "invalid_project", "/notes/1/id")
+    d = copy.deepcopy(full); d["notes"][0]["vel"] = 80.5
+    expect_error(d, "invalid_project", "/notes/0/vel")
+    d = copy.deepcopy(full); d["notes"][0]["len"] = 0
+    expect_error(d, "invalid_project", "/notes/0/len")
+    d = copy.deepcopy(full); d["pedals"]["sustain"][1] = [3.9, 1.5]
+    expect_error(d, "invalid_project", "/pedals/sustain/1/1")
+    d = copy.deepcopy(full); d["instrument"]["room"]["lid"] = "open"
+    expect_error(d, "invalid_project", "/instrument/room/lid")
+    d = copy.deepcopy(full); d["instrument"]["voicing"][0] = [21]
+    expect_error(d, "invalid_project", "/instrument/voicing/0")
+    d = copy.deepcopy(full); d["tuning"] = {"scl": "x"}
+    expect_error(d, "invalid_project", "/tuning/kbm")
+    d = copy.deepcopy(full); d["tuning"] = 3
+    expect_error(d, "invalid_project", "/tuning")
+    d = copy.deepcopy(full); d["tuning"]["scl"] = "説明だけ\n"
+    expect_error(d, "tuning_error", "/tuning/scl")
+    d = copy.deepcopy(full); d["preparations"]["toml"] = "prep = [ { keys = \"D3\", object = \"nail\" } ]"
+    expect_error(d, "prep_error", "/preparations/toml")
+    d = copy.deepcopy(full); d["notes"][0]["beat"] = True
+    expect_error(d, "invalid_project", "/notes/0/beat")
+
+
+def test_tempo_cases():
+    tc = load("tempo_cases.json")
+    for case in tc["cases"]:
+        tm = TempoMap(case["tempo"])
+        for b, s in case["points"]:
+            assert abs(tm.sec(b) - s) < 1e-9, (case, b, tm.sec(b), s)
+            assert abs(tm.beat(s) - b) < 1e-9, (case, s, tm.beat(s), b)
+    for c in tc["samples"]:
+        assert sample_of(c["seconds"], c["fs"]) == c["sample"], c
+
+
+def test_pedal_cases():
+    import perform
+    tc = load("tempo_cases.json")
+    for case in tc["pedal_cases"]:
+        for b, v in case["values"]:
+            assert pedal_value(case["pedal"], b) == v, (b, pedal_value(case["pedal"], b), v)
+        # perform._pedal_array も同じ規則(安定ソート: 同じ時刻は並びの後が勝つ)。拍 = 秒、fs = 100 として比べる
+        P = perform._pedal_array([tuple(p) for p in case["pedal"]], 10001, 100)
+        for b, v in case["values"]:
+            assert P[min(int(b * 100), 10000)] == v, (b, v)
+    # 並びが逆でも、同じ時刻なら後の点
+    P = perform._pedal_array([(1.0, 0.0), (1.0, 1.0)], 300, 100)
+    assert P[150] == 1.0
+    P = perform._pedal_array([(1.0, 1.0), (1.0, 0.0)], 300, 100)
+    assert P[150] == 0.0
+
+
+def test_meter_cases():
+    for case in load("tempo_cases.json")["meter_cases"]:
+        bars = [b for b, _ in case["bar_start_beats"]]
+        got = bar_start_beats(case["meter"], bars)
+        assert got == [x for _, x in case["bar_start_beats"]], got
+    # 同じ bar が2つ → 後の点が勝つ(§8.5)
+    m = [{"bar": 1, "num": 4, "den": 4}, {"bar": 2, "num": 3, "den": 4}, {"bar": 2, "num": 6, "den": 8}]
+    validate({**load("project_min.json"), "meter": m})
+    assert bar_start_beats(m, [3]) == [7.0]
+
+
+def test_overlap_cut():
+    notes = [{"key": 60, "beat": 0.0, "len": 4.0}, {"key": 60, "beat": 1.5, "len": 1.0},
+             {"key": 62, "beat": 0.0, "len": 4.0}, {"key": 60, "beat": 1.5, "len": 2.0},
+             {"key": 64, "beat": 2.0, "len": 1.0}, {"key": 64, "beat": 0.0, "len": 1.0}]
+    assert cut_overlaps(notes) == [1.5, 0.0, 4.0, 2.0, 1.0, 1.0]
+    d = load("project_min.json")
+    d["notes"] = [{"id": f"n{i}", "beat": n["beat"], "len": n["len"], "key": n["key"], "cents": 0.0, "vel": 64}
+                  for i, n in enumerate(notes)]
+    cp = compile_project(d)
+    assert cp.dropped == ["n1"] and not cp.silent   # 同じ鍵・同じ beat は後の n3 が勝つ(§8.5)
+    assert abs(next(n for n in cp.notes if n.id == "n0").dur - 0.75) < 1e-12   # 120 bpm で 1.5 拍
+
+
+def test_voicing_and_compile():
+    assert voicing_at([[21, -0.3], [60, 0.0], [108, 0.2]], 40.5) == -0.15
+    assert voicing_at([[21, -0.3], [60, 0.0], [108, 0.2]], 10) == -0.3
+    assert voicing_at([[40, 1.0]], 100) == 1.0
+    cp = compile_project(load("project_full.json"))
+    assert [n.id for n in cp.notes] == ["n1", "n2", "n3", "n4"] and not cp.silent
+    assert len(cp.keys) == 88 and len(cp.string_f0s) == 88
+    n4 = next(n for n in cp.notes if n.id == "n4")
+    f71 = 261.6256 * 2 ** (11 / 19)   # 19 平均律で鍵 71 は 60 から 11 段
+    assert abs(1200 * math.log2(n4.f0 / f71) + 12.5) < 1e-3
+    assert abs(n4.t - 2 * 60 / 96) < 1e-12 and abs(n4.voicing - 0.2 * 11 / 48) < 1e-12
+    n1 = next(n for n in cp.notes if n.id == "n1")    # 鍵 41 = F2。D3 = 50、F3 = 53 に仕込み
+    assert n1.preps == ()
+    from prep_table import parse_prep_table
+    tab = parse_prep_table(load("project_full.json")["preparations"]["toml"])
+    assert cp.prep_table.preps(50) == tab.preps(50) and len(tab.preps(53)) == 1
+    # 12 平均律(tuning: null)は A4 = 440 Hz
+    c0 = compile_project(load("project_min.json"))
+    assert abs(c0.key_f0[69] - 440.0) < 1e-9 and abs(c0.key_f0[60] - 261.6256) < 1e-4
+    # 鳴らない鍵は silent(.kbm で 'x')
+    d = load("project_min.json")
+    d["tuning"] = {"scl": (HERE / "scales" / "12edo.scl").read_text(encoding="utf-8"),
+                   "kbm": "! x\n12\n0\n127\n60\n69\n440.0\n12\n0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\nx\n"}
+    d["notes"] = [{"id": "a", "beat": 0, "len": 1, "key": 71, "cents": 0, "vel": 64},
+                  {"id": "b", "beat": 0, "len": 1, "key": 70, "cents": 0, "vel": 64}]
+    c1 = compile_project(d)
+    assert set(c1.silent) == {"a"} and c1.silent["a"].code == "tuning_error" and 71 not in c1.key_f0
+
+
+# ----------------------------------------------------------------------------
+# perform.py の直し
+# ----------------------------------------------------------------------------
+def _old_modules():
+    """直す前(49693a5)の perform.py・body.py を perform_old・body_old として読み込む。"""
+    d = Path(tempfile.mkdtemp(prefix="physpiano_old_"))
+    for name in ("perform", "body"):
+        src = subprocess.run(["git", "show", f"49693a5:{name}.py"], cwd=HERE, capture_output=True,
+                             text=True, encoding="utf-8", check=True).stdout
+        src = src.replace("from body import", "from body_old import")
+        (d / f"{name}_old.py").write_text(src, encoding="utf-8")
+    sys.path.insert(0, str(d))
+    import body_old
+    import perform_old
+    return perform_old, body_old
+
+
+def _scene():
+    from perform import Note
+    from params import Prep
+    notes = [Note(0.0, 130.81, 2.0, 0.6), Note(0.05, 261.63, 3.0, 0.4, una_corda=0.5),
+             Note(0.4, 392.0, 1.5, 0.3, preps=(Prep(pos=0.2, K=2e4, R=1.0),)), Note(0.7, 523.25, 2.5, 0.5)]
+    pedal = [(0.0, 0.0), (0.3, 1.0), (1.0, 0.0), (1.0, 1.0), (1.4, 0.0)]
+    return notes, pedal
+
+
+def test_fs_default_unchanged():
+    import perform
+    try:
+        po, bo = _old_modules()
+    except Exception as e:  # noqa: BLE001
+        print(f"  (git が使えないのでとばす: {e})")
+        return
+    notes, pedal = _scene()
+    kw = dict(length=2.0, soft=[(0.0, 0.3)], sostenuto=[(0.2, 1.0), (1.2, 0.0)], wet=0.3)
+    y_old = po.render_performance(notes, pedal, **kw)
+    y_new = perform.render_performance(notes, pedal, **kw)
+    assert np.array_equal(y_old, y_new), float(np.max(np.abs(y_old - y_new)))
+    import body
+    x = np.random.default_rng(1).standard_normal(20000)
+    assert np.array_equal(bo.to_audio(x, wet=0.5, brightness=1.0), body.to_audio(x, wet=0.5, brightness=1.0))
+    assert np.array_equal(bo.to_audio(x), body.to_audio(x, warmth_db=3.0))
+    assert not np.allclose(body.to_audio(x, warmth_db=3.0), body.to_audio(x, warmth_db=8.0))
+
+
+def _f0_of(x, fs, f_guess):
+    seg = x[int(0.2 * fs):int(1.2 * fs)] * np.hanning(int(1.0 * fs))
+    nfft = 1 << 22
+    X = np.abs(np.fft.rfft(seg, nfft))
+    fr = np.fft.rfftfreq(nfft, 1 / fs)
+    m = (fr > f_guess * 0.9) & (fr < f_guess * 1.1)
+    i = np.nonzero(m)[0][np.argmax(X[m])]
+    a, b, c = np.log(X[i - 1:i + 2])
+    return fr[i] + 0.5 * (a - c) / (a - 2 * b + c) * (fr[1] - fr[0])
+
+
+def test_48k_pitch():
+    from perform import Note, render_performance
+    f0 = 261.6256
+    for fs in (44100, 48000):
+        _, F_audio, _ = render_performance([Note(0.0, f0, 2.0, 1.5)], length=1.6, fs=fs, resonance=0.0,
+                                           return_parts=True)
+        f = _f0_of(F_audio, fs, f0)
+        c = 1200 * math.log2(f / f0)
+        assert abs(c) < 1.0, (fs, f, c)
+
+
+# ----------------------------------------------------------------------------
+# 書き出し(音ごとのキャッシュ・較正・下書き)
+# ----------------------------------------------------------------------------
+def _song(n_notes=24, seed=3, pedal=True, bpm=120):
+    rng = np.random.default_rng(seed)
+    d = load("project_min.json")
+    d["tempo"] = [{"beat": 0, "bpm": bpm}]
+    notes, beat = [], 0.0
+    for i in range(n_notes):
+        key = int(rng.integers(36, 90))
+        notes.append({"id": f"n{i}", "beat": beat, "len": float(rng.choice([0.5, 1.0, 2.0])), "key": key,
+                      "cents": 0.0, "vel": int(rng.integers(40, 110))})
+        if rng.random() < 0.6:
+            beat += 0.5
+    d["notes"] = notes
+    end = beat + 2
+    if pedal:
+        d["pedals"]["sustain"] = [[b, 1.0 if i % 2 == 0 else 0.0] for i, b in enumerate(np.arange(0, end, 2.0))]
+        d["pedals"]["sustain"].append([end, 0.0])
+    return d
+
+
+def test_cache_hits():
+    d = _song(16, pedal=False)
+    cache = render.StringCache()
+    fs = 44100
+    y1, p1 = render.render_offline(compile_project(d, fs), fs, cache)
+    assert cache.renders == len({j.key for j in p1.jobs})
+    r0 = cache.renders
+    # 1) 音を前後に動かしただけ(ペダルなし): 弦は計算し直さない
+    #    (同じ鍵の音と重なると長さが切られて別の音になるので、曲の中で1つしかない鍵の音を動かす)
+    keys = [n["key"] for n in d["notes"]]
+    lone = [i for i, k in enumerate(keys) if keys.count(k) == 1]
+    d2 = copy.deepcopy(d)
+    d2["notes"][lone[0]]["beat"] += 1.0
+    d2["notes"][lone[-1]]["beat"] += 0.25
+    y2, _ = render.render_offline(compile_project(d2, fs), fs, cache)
+    assert cache.renders == r0, (cache.renders, r0)
+    # 2) つまみ(部屋・蓋・明るさ・warmth・gain)だけ
+    d3 = copy.deepcopy(d2)
+    d3["instrument"]["room"].update(wet=0.6, lid=0.5, brightness=1.0)
+    d3["instrument"]["warmth_db"] = 6.0
+    d3["instrument"]["gain_db"] = -6.0
+    y3, _ = render.render_offline(compile_project(d3, fs), fs, cache)
+    assert cache.renders == r0
+    # 3) 強さを変えた音だけ計算し直す
+    d4 = copy.deepcopy(d3)
+    d4["notes"][5]["vel"] = 1 + d4["notes"][5]["vel"] % 120
+    render.render_offline(compile_project(d4, fs), fs, cache)
+    assert cache.renders == r0 + 1, (cache.renders, r0)
+    # 動かした音でも、キャッシュから作った音は計算し直したものと同じ
+    y2b, _ = render.render_offline(compile_project(d2, fs), fs, render.StringCache())
+    assert np.array_equal(y2, y2b)
+    assert len(y2) == len(y2b) and not np.array_equal(y1, y2)
+
+
+def test_calibration():
+    d = load("project_min.json")
+    d["notes"] = [{"id": "c4", "beat": 0, "len": 2.0, "key": 60, "cents": 0.0, "vel": 100}]   # 120 bpm で 1 秒
+    y, _ = render.render_offline(compile_project(d, 44100), 44100)
+    pk = 20 * math.log10(np.max(np.abs(y)))
+    assert abs(pk - render.CAL_PEAK_DBFS) < 0.1, pk
+    d["instrument"]["gain_db"] = -6.0
+    y2, _ = render.render_offline(compile_project(d, 44100), 44100)
+    assert abs(20 * math.log10(np.max(np.abs(y2))) - (pk - 6.0)) < 1e-3
+
+
+def test_draft():
+    assert bracket(20) == (20, 20, 0.0) and bracket(57.5) == (45, 70, 0.5) and bracket(127)[0] == 120
+    db = DraftBank(44100)
+    f = 261.6256
+    db.render(f, 70, 0.0)
+    db.render(f, 95, 0.0)
+    assert db.exact(f, 80, 0.0) and db.can_play(f * 1.05, 80, 0.0) and not db.can_play(f * 3, 80, 0.0)
+    x = db.note_force(f, 80, 0.0, hold_n=22050)
+    assert len(x) == 22050 + 44100 and np.max(np.abs(x[-100:])) < 1e-4 * np.max(np.abs(x))
+    y = db.note_force(f * 2 ** (30 / 1200), 80, 0.0)   # 30 セント上は再生速度で
+    assert y is not None and len(y) < 4 * 44100
+    assert abs(1200 * math.log2(_f0_of(y, 44100, f * 1.018) / f) - 30) < 1.0
+
+
+def test_renderer_latest_wins():
+    r = render.Renderer(44100)
+    try:
+        d = _song(12, seed=5)
+        r.submit(1, compile_project(d, 44100))
+        d2 = copy.deepcopy(d)
+        d2["notes"][0]["vel"] = 30
+        r.submit(2, compile_project(d2, 44100))
+        assert r.wait_final(120)
+        t0 = time.time()
+        while r.final is None and time.time() - t0 < 60:
+            time.sleep(0.05)
+        assert r.final[0] == 2
+        st = r.snapshot()
+        assert st.rev == 2 and set(st.notes.values()) == {"strings_done"} and st.coverage[0][2] == "final"
+        assert st.pending == 0
+    finally:
+        r.close()
+
+
+# ----------------------------------------------------------------------------
+# サーバー
+# ----------------------------------------------------------------------------
+class _Client:
+    def __init__(self, ws):
+        self.ws = ws
+        self.got = []
+
+    async def send(self, **m):
+        await self.ws.send_str(json.dumps(m, ensure_ascii=False))
+
+    async def recv_until(self, pred, timeout=120):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            m = await asyncio.wait_for(self.ws.receive_json(), timeout=timeout)
+            self.got.append(m)
+            if pred(m):
+                return m
+        raise TimeoutError
+
+
+def test_server():
+    asyncio.run(_test_server())
+
+
+async def _test_server():
+    import aiohttp
+    from engine.server import Engine
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_srv_"))
+    os.environ["LOCALAPPDATA"] = str(tmp)
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    try:
+        state = json.loads((tmp / "physpiano" / "engine.json").read_text(encoding="utf-8"))
+        assert state == {"port": eng.port, "pid": os.getpid(), "token": eng.token}
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            # token・Origin・Host
+            async with s.get(f"{base}/ws?token=wrong") as r:
+                assert r.status == 403
+            async with s.get(f"{base}/ws?token={eng.token}", headers={"Origin": "http://evil.example"}) as r:
+                assert r.status == 403
+            async with s.get(f"{base}/", headers={"Host": "evil.example"}) as r:
+                assert r.status == 403
+            async with s.get(f"{base}/", allow_redirects=False) as r:
+                assert r.status == 302 and r.headers["Location"] == f"/?port={eng.port}&token={eng.token}"
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="view", start_beat=0, end_beat=8)
+            m = await c.recv_until(lambda m: True)
+            assert m["type"] == "error" and m["code"] == "bad_request"
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            m = await c.recv_until(lambda m: m["type"] == "hello.ok")
+            assert m == {"type": "hello.ok", "engine_version": "0.1.0", "protocol": 1, "project_id": None,
+                         "sample_rate": eng.fs}
+            m = await c.recv_until(lambda m: m["type"] == "tuning.keys")
+            assert len(m["keys"]) == 88 and m["keys"][48]["key"] == 69 and m["keys"][48]["f0"] == 440.0
+
+            # 形の違うプロジェクト
+            bad = load("project_full.json")
+            bad["notes"][2]["key"] = 200
+            await c.send(type="project.set", rev=1, project=bad)
+            m = await c.recv_until(lambda m: m["type"] == "error")
+            assert m["code"] == "invalid_project" and m["path"] == "/notes/2/key" and m["rev"] == 1
+
+            # 正しいプロジェクト → tuning.keys(19 平均律)と status。最後に全部 strings_done・final
+            full = load("project_full.json")
+            await c.send(type="project.set", rev=2, project=full)
+            m = await c.recv_until(lambda m: m["type"] == "tuning.keys")
+            k61 = m["keys"][40]   # 19 平均律で鍵 61 は 12 平均律より 36.84 セント低い(messages.json の例)
+            assert m["rev"] == 2 and k61["key"] == 61 and abs(k61["cents_from_12tet"] + 36.8421) < 1e-3
+            first = await c.recv_until(lambda m: m["type"] == "status")
+            assert first["rev"] == 2 and first["full"] is True and set(first["notes"]) == {"n1", "n2", "n3", "n4"}
+            notes = dict(first["notes"])
+
+            def done(m):
+                if m["type"] != "status":
+                    return False
+                notes.update(m["notes"])
+                return m["coverage"] and all(cv[2] == "final" for cv in m["coverage"])
+            last = await c.recv_until(done)
+            assert set(notes.values()) == {"strings_done"}, notes
+            assert last["pending"] == 0 and last["coverage"][0][0] == 0.0
+            states = [st for m in c.got if m["type"] == "status" for st in m["notes"].values()]
+            assert "strings_done" in states
+
+            # Link 向けはまだ → bad_request
+            await c.send(type="link.host", playing=True, ppq=0, bpm=120, sample_rate=44100, offline=False)
+            m = await c.recv_until(lambda m: m["type"] == "error")
+            assert m["code"] == "bad_request"
+            # 再生・試聴(--no-audio なので error。落ちない)
+            await c.send(type="transport.play", beat=0)
+            m = await c.recv_until(lambda m: m["type"] == "error")
+            assert m["code"] == "internal"
+
+            # 音符を1つ動かす → その音だけ計算し直す(サスティンを踏んでいる区間なので hold が変わる。§3.2 の注意)
+            r0 = eng.renderer.cache.renders
+            full2 = copy.deepcopy(full)
+            full2["notes"][2]["beat"] = 1.5
+            await c.send(type="project.set", rev=3, project=full2)
+            first = await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == 3)
+            assert first["full"] is True
+            await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == 3
+                               and all(cv[2] == "final" for cv in m["coverage"]))
+            assert eng.renderer.cache.renders == r0 + 1
+            # つまみだけ → 弦は計算し直さない
+            full2["instrument"]["room"]["wet"] = 0.6
+            await c.send(type="project.set", rev=4, project=full2)
+            await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == 4
+                               and all(cv[2] == "final" for cv in m["coverage"]))
+            assert eng.renderer.cache.renders == r0 + 1
+
+            # wav の書き出し(32 bit float、正規化なし)
+            await c.send(type="export", req="e1", start_beat=0.0, end_beat=8.0)
+            m = await c.recv_until(lambda m: m["type"] in ("export.done", "export.error"))
+            assert m["type"] == "export.done" and m["req"] == "e1", m
+            from scipy.io import wavfile
+            fs, y = wavfile.read(m["path"])
+            assert fs == eng.fs and y.dtype == np.float32 and y.shape[1] == 2
+            tail = render.ir_len(eng.cp, fs)   # 範囲に残響の尾を足す(§8.5)
+            assert abs(len(y) - (round(eng.cp.tempo.sec(8.0) * fs) + tail)) <= 1, (len(y), tail)
+            fin = eng.renderer.final[1]
+            m = min(len(y), len(fin)) - int(0.011 * fs)
+            assert np.array_equal(y[:m], fin[:m])
+
+            # 2つ目の画面 → 前の接続に replaced
+            ws2 = await s.ws_connect(f"{base}/ws?token={eng.token}")
+            c2 = _Client(ws2)
+            await c2.send(type="hello", client="editor", protocol=1, project_id=full["id"])
+            m = await c.recv_until(lambda m: m["type"] == "error")
+            assert m["code"] == "replaced"
+            m = await c2.recv_until(lambda m: m["type"] == "hello.ok")
+            assert m["project_id"] == full["id"]
+            await ws2.close()
+            await ws.close()
+    finally:
+        await eng.stop()
+    assert not (tmp / "physpiano" / "engine.json").exists()
+
+
+# ----------------------------------------------------------------------------
+# 速さ
+# ----------------------------------------------------------------------------
+def bench():
+    """project.set を受けてから全部 final になるまで(Renderer に直接。numba のコンパイルは先に済ませる)。"""
+    fs = 44100
+    warm = render.Renderer(fs)
+    warm.submit(0, compile_project(_song(4, seed=9), fs))
+    warm.wait_final(300)
+    warm.close()
+    cases = [("project_full.json(4 音)", load("project_full.json")),
+             ("100 音・ペダルあり", _song(100, seed=1))]
+    for name, d in cases:
+        r = render.Renderer(fs)
+        cp = compile_project(d, fs)
+        t0 = time.perf_counter()
+        r.submit(1, cp)
+        r.wait_final(600)
+        t_cold = time.perf_counter() - t0
+        dur = len(r.final[1]) / fs
+        d2 = copy.deepcopy(d)
+        d2["notes"][len(d2["notes"]) // 2]["beat"] += 0.5     # 音を1つ動かす
+        t0 = time.perf_counter()
+        r.submit(2, compile_project(d2, fs))
+        r.wait_final(600)
+        t_move = time.perf_counter() - t0
+        d3 = copy.deepcopy(d2)
+        d3["instrument"]["room"]["wet"] = 0.5                   # つまみだけ
+        t0 = time.perf_counter()
+        r.submit(3, compile_project(d3, fs))
+        r.wait_final(600)
+        t_knob = time.perf_counter() - t0
+        print(f"{name}: 音 {len(cp.notes)} 個・{cp.end_sec():.1f} s(書き出し {dur:.1f} s)  "
+              f"最初 {t_cold:.2f} s / 1 音動かす {t_move:.2f} s / つまみ {t_knob:.2f} s(待ち {render.KNOB_SETTLE_S} s を含む)")
+        print("   内訳:", ", ".join(f"rev{rv} {k} {v:.2f}s" for rv, k, v in r.timings))
+        r.close()
+
+
+if __name__ == "__main__":
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if "--bench" in sys.argv:
+        bench()
+        sys.exit(0)
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and (not args or any(a in name for a in args)):
+            t = time.time()
+            fn()
+            print(f"ok  {name}  ({time.time() - t:.1f} s)")

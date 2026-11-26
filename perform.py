@@ -36,20 +36,22 @@ class Note:
     dur: float = 0.5    # 鍵を押さえている長さ [s]
     preps: tuple = field(default_factory=tuple)
     una_corda: float | None = None  # ソフトペダル 0〜1(None なら soft の値を打鍵した瞬間に読む)
+    voicing: float | None = None    # 整音(None なら render_performance の voicing)
 
 
 def _pedal_array(pedal, n, fs):
+    """[(時刻 [s], 値), ...] → サンプルごとの値(階段状。最初の点より前は 0)。
+    時刻だけで安定ソートするので、同じ時刻の2点は並びの後のほうが勝つ(docs/app_design.md §2.4)。"""
     P = np.zeros(n)
-    for t, v in sorted(pedal):
+    for t, v in sorted(pedal, key=lambda e: e[0]):
         P[int(t * fs):] = float(np.clip(v, 0.0, 1.0))
     return P
 
 
-def _damper_time(t_off, P, fs, n, holds=()):
-    """鍵を離したあと、ペダルが上がっている最初の時刻(なければ None)。
+def _damper_sample(i, P, n, holds=()):
+    """サンプル i(鍵を離した位置)から先で、ペダルが上がっている最初のサンプル(なければ None)。
     holds: ソステヌートペダルがこの鍵のダンパーを保持している区間 [(開始, 終わり) [サンプル], ...]。
            その間はペダルが上がっていても降りない(区間の終わりから先を探し直す)。"""
-    i = int(t_off * fs)
     while i < n:
         up = np.nonzero(P[i:] < 0.5)[0]
         if len(up) == 0:
@@ -60,8 +62,14 @@ def _damper_time(t_off, P, fs, n, holds=()):
                 i = b
                 break
         else:
-            return j / fs
+            return int(j)
     return None
+
+
+def _damper_time(t_off, P, fs, n, holds=()):
+    """鍵を離したあと、ペダルが上がっている最初の時刻 [s](なければ None)。_damper_sample を秒で。"""
+    j = _damper_sample(int(t_off * fs), P, n, holds)
+    return None if j is None else j / fs
 
 
 def _key_of(f0, string_f0s):
@@ -111,13 +119,66 @@ def _workers(n_notes):
     return max(1, min(int(w), n_notes))
 
 
+def string_index(f0, string_f0s):
+    """いちばん近い共鳴弦(5 セント以内)の番号。なければ None(その音の弦は共鳴弦の並びにない)。"""
+    cents = 1200 * np.abs(np.log2(string_f0s / f0))
+    g = int(np.argmin(cents))
+    return g if cents[g] < 5.0 else None
+
+
+def mark_held(held, active, nt, td, string_f0s, fs, nb):
+    """弾いた音 nt(ダンパーが降りる時刻 td [s]、None なら降りない)の弦を、
+    held(押さえている = ダンパーが上がっている)と active(差分法で鳴らしている = 共鳴弦の入力を止める)に書く。"""
+    g = string_index(nt.f0, string_f0s)
+    if g is not None:
+        b0 = int(nt.t * fs) // BLOCK
+        b_off = int((nt.t + nt.dur) * fs) // BLOCK
+        b_damp = nb if td is None else int((td + 0.5) * fs) // BLOCK  # ダンパーが効き切るまで
+        held[g, b0:b_off] = 1.0
+        active[g, b0:b_damp] = 1.0
+
+
+def damper_engage(P, held, sos, nb):
+    """共鳴弦のダンパーのかかり具合 engage [弦, ブロック](0 = 上がっている、1 = 降りている)。
+    held は書き換える(ソステヌートペダルがつかんでいる鍵の弦も、ダンパーが上がっている)。"""
+    for (kind, g), iv in sos.items():
+        if kind == "g":
+            for a, b in iv:
+                held[g, a // BLOCK:(b + BLOCK - 1) // BLOCK] = 1.0
+    Pb = P[::BLOCK][:nb]
+    return (1.0 - np.maximum(Pb[None, :], held)).clip(0.0, 1.0)
+
+
+def sympathetic_part(F_raw, bank, engage, gate, fs, resonance):
+    """共鳴弦の段: 弾いた弦の力の合計 F_raw → 共鳴弦がペダルで増えた分の力 F_sym。"""
+    n = len(F_raw)
+    return render_sympathetic(F_raw, bank, engage, gate, fs, resonance) if resonance > 0 else np.zeros(n)
+
+
+def body_part(F_audio, F_sym, fs=FS, **audio_kw):
+    """響板・部屋の段: 音にする力 F_audio と共鳴弦の力 F_sym → ステレオ(正規化しない)。
+    audio_kw は body.to_audio に渡す(normalize は渡さないこと)。"""
+    # 共鳴弦は駒の別の位置(別の鍵)につながっているので、響板の応答も違う(モードの振幅・符号が違う)。
+    # 同じ1点に足すと、弾いた弦と一致する倍音で逆位相に打ち消し合ってしまうため、
+    # 別の駆動点の響板(同じ目標特性で、モードの細かい並びが違う)に通してから足す。
+    y = to_audio(F_audio, fs=fs, normalize=False, **audio_kw)
+    if np.any(F_sym):
+        kw2 = dict(audio_kw)
+        kw2["seed"] = audio_kw.get("seed", 7) + SYM_SEED_OFFSET
+        Fd = fftconvolve(F_sym, _decorrelator(fs))[: len(F_sym)]
+        y = y + to_audio(Fd, fs=fs, normalize=False, **kw2)
+    return y
+
+
 def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonance=1.0,
                        string_f0s=None, tail=3.0, return_parts=False, soft=(), sostenuto=(), **audio_kw):
     """notes と pedal から音を書き出す(ステレオ)。audio_kw は body.to_audio にそのまま渡す。
     soft: ソフトペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC67)。打鍵した瞬間の値で効く。
     sostenuto: ソステヌートペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC66。0.5 以上で踏んでいる)。
                踏んだ瞬間に押さえている鍵だけダンパーを上げたまま保持する(_sostenuto_holds)。
-               弾いた音のダンパーの時刻と、共鳴弦のダンパー(engage)の両方に効く。"""
+               弾いた音のダンパーの時刻と、共鳴弦のダンパー(engage)の両方に効く。
+    中身は「弦(render_note)」「共鳴弦(sympathetic_part)」「響板・部屋(body_part)」の3段。
+    エディタのエンジン(engine/render.py)は、弦の段を音ごとのキャッシュに置き換えて同じ段を呼ぶ。"""
     if length is None:
         length = max(n.t + n.dur for n in notes) + tail
     n = int(length * fs)
@@ -151,47 +212,25 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
             continue
         td = _damper_time(nt.t + nt.dur, P, fs, n, sos.get(_key_of(nt.f0, string_f0s), ()))
         hold = None if td is None else td - nt.t
-        p = NoteParams(nt.f0, voicing=voicing)
+        p = NoteParams(nt.f0, voicing=voicing if nt.voicing is None else nt.voicing)
         # ダンパーが降りたら 1 秒で十分消える(T60_release 0.25 s)ので、そこで計算を打ち切る
         dur = (n - i0) / fs if td is None else min((n - i0) / fs, td - nt.t + 1.0)
         uc = nt.una_corda if nt.una_corda is not None else float(U[i0])
         pending.append((i0, nt.f0, pool.submit(render_note, nt.f0, nt.vel, dur, hold=hold, preps=nt.preps,
-                                                params=p, una_corda=uc)))
-        # いちばん近い共鳴弦(5 セント以内)を、その音の弦とみなす
-        cents = 1200 * np.abs(np.log2(string_f0s / nt.f0))
-        g = int(np.argmin(cents))
-        if cents[g] < 5.0:
-            b0 = i0 // BLOCK
-            b_off = int((nt.t + nt.dur) * fs) // BLOCK
-            b_damp = nb if td is None else int((td + 0.5) * fs) // BLOCK  # ダンパーが効き切るまで
-            held[g, b0:b_off] = 1.0
-            active[g, b0:b_damp] = 1.0
+                                                fs=fs, params=p, una_corda=uc)))
+        mark_held(held, active, nt, td, string_f0s, fs, nb)
     for i0, f0, fut in pending:
         x = fut.result()
         F_raw[i0:i0 + len(x)] += x
-        F_audio[i0:i0 + len(x)] += bridge_coupling(x, f0)
+        F_audio[i0:i0 + len(x)] += bridge_coupling(x, f0, fs=fs)
     pool.shutdown()
 
-    # ソステヌートペダルがつかんでいる鍵の弦も、ダンパーが上がっている
-    for (kind, g), iv in sos.items():
-        if kind == "g":
-            for a, b in iv:
-                held[g, a // BLOCK:(b + BLOCK - 1) // BLOCK] = 1.0
-    Pb = P[::BLOCK][:nb]
-    engage = (1.0 - np.maximum(Pb[None, :], held)).clip(0.0, 1.0)  # ダンパーのかかり具合
+    engage = damper_engage(P, held, sos, nb)
     gate = 1.0 - active
-    F_sym = render_sympathetic(F_raw, bank, engage, gate, fs, resonance) if resonance > 0 else np.zeros(n)
+    F_sym = sympathetic_part(F_raw, bank, engage, gate, fs, resonance)
 
-    # 共鳴弦は駒の別の位置(別の鍵)につながっているので、響板の応答も違う(モードの振幅・符号が違う)。
-    # 同じ1点に足すと、弾いた弦と一致する倍音で逆位相に打ち消し合ってしまうため、
-    # 別の駆動点の響板(同じ目標特性で、モードの細かい並びが違う)に通してから足す。
     normalize = audio_kw.pop("normalize", True)
-    y = to_audio(F_audio, fs=fs, normalize=False, **audio_kw)
-    if np.any(F_sym):
-        kw2 = dict(audio_kw)
-        kw2["seed"] = audio_kw.get("seed", 7) + SYM_SEED_OFFSET
-        Fd = fftconvolve(F_sym, _decorrelator(fs))[: len(F_sym)]
-        y = y + to_audio(Fd, fs=fs, normalize=False, **kw2)
+    y = body_part(F_audio, F_sym, fs, **audio_kw)
     if normalize:
         y = y * (0.9 / (np.max(np.abs(y)) + 1e-12))
     if return_parts:

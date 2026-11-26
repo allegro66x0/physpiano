@@ -3,3 +3,5 @@ numpy>=1.26,<2.2
 scipy>=1.11
 numba>=0.59
 matplotlib>=3.6   # analyze.py の図だけで使う
+aiohttp>=3.9      # engine/(python -m engine)の HTTP + WebSocket
+sounddevice>=0.4  # engine/ のスタンドアロン再生

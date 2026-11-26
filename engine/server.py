@@ -1,0 +1,483 @@
+"""エンジンのサーバー(docs/app_design.md §1・§4)。127.0.0.1 で HTTP + WebSocket(aiohttp)。
+
+- 起動時に空いているポート(候補 47110 から順に、なければ OS に任せる)と token を決め、
+  `%LOCALAPPDATA%\\physpiano\\engine.json` に {port, pid, token} を書く(終わるときに消す)。
+- `ws://127.0.0.1:<port>/ws?token=<token>`: token と Origin(同じオリジン。Origin のない接続 = Link などの
+  ブラウザでないもの)を確かめる。開発用に --allow-origin で足せる(例 http://localhost:5173)。
+  HTTP の Host も 127.0.0.1 / localhost に限る(DNS リバインディング対策)。
+- `editor/dist` があれば静的ファイルとして配る。`/` を開くと `/?port=…&token=…` にリダイレクトする。
+- 1 本の接続 = 1 つのプロジェクト。画面が 2 つつながったら後から来たほうを優先し、前の接続には
+  `error: replaced` を送って切る。切れてもキャッシュは残す。
+
+受けるメッセージ(§4.1): hello・project.set・view・transport.play・transport.stop・audition・audition.stop・export。
+link.*(link.host・link.need・link.state)はまだ作っていない → bad_request。
+送るメッセージ(§4.2): hello.ok・tuning.keys・status(§4.3。rev が変わった最初は full、そのあとは変わった音符だけ。
+多くても 5 Hz)・transport(再生中は 20 Hz)・export.progress / export.done / export.error・error。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+import socket
+import sys
+import time
+from pathlib import Path
+
+from aiohttp import WSMsgType, web
+
+from . import ENGINE_VERSION, PROTOCOL, ROOT
+from .project import ProjectError, compile_project, make_tuning, sample_of, tuning_keys
+
+STATUS_HZ = 5
+TRANSPORT_HZ = 20
+DEFAULT_PORT = 47110
+
+
+def state_dir() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
+    return Path(base) / "physpiano"
+
+
+def documents_dir() -> Path:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:  # CSIDL_PERSONAL
+                return Path(buf.value)
+        except Exception:
+            pass
+    return Path.home() / "Documents"
+
+
+def pick_port(host="127.0.0.1", start=DEFAULT_PORT, tries=20) -> int:
+    for p in range(start, start + tries):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind((host, p))
+                return p
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return s.getsockname()[1]
+
+
+class Engine:
+    """サーバー1つ分の状態(計算・再生・接続)。"""
+
+    def __init__(self, fs=None, audio=True, port=None, static_dir=None, allow_origins=(), export_dir=None,
+                 write_state=True, string_cache_bytes=1 << 30):
+        from .player import Player
+        from .render import Renderer
+        self.audio = audio
+        dev_fs = Player.default_samplerate() if audio else None
+        self.fs = int(fs or dev_fs or 44100)
+        self.port = port
+        self.token = secrets.token_urlsafe(24)
+        self.static_dir = Path(static_dir) if static_dir else ROOT / "editor" / "dist"
+        self.allow_origins = set(allow_origins)
+        self.export_dir = Path(export_dir) if export_dir else documents_dir() / "physpiano" / "exports"
+        self.write_state = write_state
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.renderer = Renderer(self.fs, on_buffer=self._on_buffer, on_error=self._on_render_error,
+                                 string_cache_bytes=string_cache_bytes)
+        self.player = Player(self.fs) if audio else None
+        self.ws: web.WebSocketResponse | None = None   # 今の画面の接続
+        self.conns: set = set()
+        self.project = None        # 最後に受けた project(dict)
+        self.cp = None             # その Compiled
+        self.rev = None
+        self.project_id = None
+        self._sent_tuning = None   # 最後に送った tuning.keys の中身
+        self._last_status = {}     # ws → (rev, notes, coverage, pending)
+        self.runner = None
+        self.state_path = state_dir() / "engine.json"
+
+    # --- 計算のスレッドから -------------------------------------------------------
+    def _on_buffer(self, buf, rev):
+        if self.player is not None:
+            self.player.set_buffer(buf)
+
+    def _on_render_error(self, msg):
+        if self.loop is not None:
+            self.loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._send_all(msg)))
+
+    # --- 送る ---------------------------------------------------------------------
+    async def _send(self, ws, msg):
+        if ws is None or ws.closed:
+            return
+        try:
+            await ws.send_str(json.dumps(msg, ensure_ascii=False))
+        except (ConnectionResetError, RuntimeError):
+            pass
+
+    async def _send_all(self, msg):
+        for ws in list(self.conns):
+            await self._send(ws, msg)
+
+    # --- HTTP ---------------------------------------------------------------------
+    def _host_ok(self, request) -> bool:
+        host = (request.host or "").split(":")[0].strip("[]").lower()
+        return host in ("127.0.0.1", "localhost", "::1")
+
+    def _origin_ok(self, request) -> bool:
+        origin = request.headers.get("Origin")
+        if origin is None:
+            return True   # ブラウザでない(Link・テスト)
+        same = {f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"}
+        return origin in same or origin in self.allow_origins
+
+    @web.middleware
+    async def _guard(self, request, handler):
+        if not self._host_ok(request):
+            return web.Response(status=403, text="Host が違う")
+        return await handler(request)
+
+    async def handle_root(self, request):
+        q = request.query
+        if q.get("token") != self.token or q.get("port") != str(self.port):
+            raise web.HTTPFound(f"/?port={self.port}&token={self.token}")
+        index = self.static_dir / "index.html"
+        if index.is_file():
+            return web.FileResponse(index)
+        return web.Response(text=f"physpiano engine {ENGINE_VERSION}(editor/dist がないので画面は配っていない)\n",
+                            content_type="text/plain", charset="utf-8")
+
+    async def handle_static(self, request):
+        rel = request.match_info["path"]
+        base = self.static_dir.resolve()
+        p = (base / rel).resolve()
+        if not str(p).startswith(str(base)) or not p.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(p)
+
+    # --- WebSocket ----------------------------------------------------------------
+    async def handle_ws(self, request):
+        if request.query.get("token") != self.token:
+            return web.Response(status=403, text="token が違う")
+        if not self._origin_ok(request):
+            return web.Response(status=403, text="Origin が違う")
+        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=64 << 20)
+        await ws.prepare(request)
+        self.conns.add(ws)
+        state = {"hello": False, "client": None}
+        try:
+            async for m in ws:
+                if m.type != WSMsgType.TEXT:
+                    if m.type == WSMsgType.ERROR:
+                        break
+                    continue
+                try:
+                    msg = json.loads(m.data)
+                    if not isinstance(msg, dict) or not isinstance(msg.get("type"), str):
+                        raise ValueError("{\"type\": ...} のオブジェクトでない")
+                except ValueError as e:
+                    await self._send(ws, {"type": "error", "code": "bad_request", "message": f"JSON が読めない: {e}"})
+                    continue
+                try:
+                    await self.dispatch(ws, state, msg)
+                except Exception as e:  # noqa: BLE001
+                    import traceback
+                    traceback.print_exc()
+                    err = {"type": "error", "code": "internal", "message": f"{type(e).__name__}: {e}"}
+                    if "req" in msg:
+                        err["req"] = msg["req"]
+                    await self._send(ws, err)
+        finally:
+            self.conns.discard(ws)
+            self._last_status.pop(ws, None)
+            if self.ws is ws:
+                self.ws = None
+        return ws
+
+    async def dispatch(self, ws, state, msg):
+        t = msg["type"]
+        req = {"req": msg["req"]} if "req" in msg else {}
+        if t == "hello":
+            return await self.on_hello(ws, state, msg)
+        if not state["hello"]:
+            return await self._send(ws, {"type": "error", "code": "bad_request", "message": "最初に hello を送る", **req})
+        if t == "project.set":
+            return await self.on_project_set(ws, msg)
+        if t == "view":
+            sb, eb = msg.get("start_beat"), msg.get("end_beat")
+            if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (sb, eb)):
+                return await self._bad(ws, "view には start_beat・end_beat(数)が要る", req)
+            if not (self.player is not None and self.player.playing) and self.cp is not None:
+                self.renderer.focus_s = self.cp.tempo.sec(max(0.0, float(sb)))
+            return
+        if t == "transport.play":
+            return await self.on_play(ws, msg, req)
+        if t == "transport.stop":
+            if self.player is not None:
+                self.player.stop()
+            return await self._send_transport(ws)
+        if t == "audition":
+            return await self.on_audition(ws, msg, req)
+        if t == "audition.stop":
+            if self.player is not None:
+                self.player.audition_stop()
+            return
+        if t == "export":
+            asyncio.ensure_future(self.on_export(ws, msg))
+            return
+        if t.startswith("link."):
+            return await self._bad(ws, f"{t} はまだ作っていない(physpiano Link は第2段階)", req)
+        return await self._bad(ws, f"知らない type: {t}", req)
+
+    async def _bad(self, ws, message, req=None):
+        await self._send(ws, {"type": "error", "code": "bad_request", "message": message, **(req or {})})
+
+    async def on_hello(self, ws, state, msg):
+        if msg.get("protocol") != PROTOCOL:
+            return await self._bad(ws, f"protocol は {PROTOCOL}(いまは {msg.get('protocol')!r})")
+        client = msg.get("client")
+        if client not in ("editor", "link"):
+            return await self._bad(ws, "client は \"editor\" か \"link\"")
+        state["hello"] = True
+        state["client"] = client
+        if client == "editor":
+            old, self.ws = self.ws, ws
+            if old is not None and old is not ws and not old.closed:
+                await self._send(old, {"type": "error", "code": "replaced", "message": "別の画面が接続した"})
+                await old.close()
+        pid = self.project_id if self.project_id is not None else msg.get("project_id")
+        await self._send(ws, {"type": "hello.ok", "engine_version": ENGINE_VERSION, "protocol": PROTOCOL,
+                              "project_id": pid, "sample_rate": self.fs})
+        # 接続したときの鍵の表(プロジェクトがまだなければ 12 平均律)
+        keys = self.cp.keys if self.cp is not None else tuning_keys(make_tuning(None))
+        await self._send(ws, {"type": "tuning.keys", "rev": self.rev if self.rev is not None else 0, "keys": keys})
+        if ws is self.ws:
+            self._last_status.pop(ws, None)
+
+    async def on_project_set(self, ws, msg):
+        rev, doc = msg.get("rev"), msg.get("project")
+        if not isinstance(rev, int) or isinstance(rev, bool):
+            return await self._bad(ws, "project.set の rev は整数")
+        if ws is not self.ws:
+            if self.ws is None:
+                self.ws = ws
+            else:
+                return await self._bad(ws, "project.set を送れるのは最後に hello した画面だけ")
+        try:
+            cp = await asyncio.get_running_loop().run_in_executor(None, compile_project, doc, self.fs)
+        except ProjectError as e:
+            return await self._send(ws, e.to_msg(rev=rev))
+        self.project, self.cp, self.rev, self.project_id = doc, cp, rev, cp.project_id
+        if self._sent_tuning != cp.tuning_sig:
+            self._sent_tuning = cp.tuning_sig
+            await self._send(ws, {"type": "tuning.keys", "rev": rev, "keys": cp.keys})
+        for nid, err in cp.silent.items():
+            await self._send(ws, err.to_msg(rev=rev))
+        self.renderer.submit(rev, cp)
+
+    async def on_play(self, ws, msg, req):
+        beat = msg.get("beat", 0.0)
+        if not isinstance(beat, (int, float)) or isinstance(beat, bool) or beat < 0:
+            return await self._bad(ws, "transport.play の beat は 0 以上の数", req)
+        if self.player is None:
+            return await self._send(ws, {"type": "error", "code": "internal", "message": "音声の出力をしない設定で起動している(--no-audio)", **req})
+        tm = self.cp.tempo if self.cp is not None else None
+        pos = sample_of(tm.sec(float(beat)), self.fs) if tm else sample_of(float(beat) * 0.5, self.fs)
+        if self.cp is not None:
+            self.renderer.focus_s = tm.sec(float(beat))
+        try:
+            self.player.play(pos)
+        except Exception as e:  # noqa: BLE001
+            return await self._send(ws, {"type": "error", "code": "internal", "message": f"音声の出力装置が開けない: {e}", **req})
+        await self._send_transport(ws)
+
+    async def on_audition(self, ws, msg, req):
+        key, cents, vel, len_s = msg.get("key"), msg.get("cents", 0.0), msg.get("vel", 80), msg.get("len_s", 0.8)
+        num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+        if not (isinstance(key, int) and not isinstance(key, bool) and 21 <= key <= 108 and num(cents)
+                and isinstance(vel, int) and 1 <= vel <= 127 and num(len_s) and len_s > 0):
+            return await self._bad(ws, "audition は key(21〜108)・cents・vel(1〜127)・len_s(> 0)", req)
+        if self.player is None:
+            return await self._send(ws, {"type": "error", "code": "internal", "message": "音声の出力をしない設定で起動している(--no-audio)", **req})
+        cp = self.cp
+        if cp is not None and key not in cp.key_f0:
+            return await self._send(ws, {"type": "error", "code": "tuning_error", "message": f"鍵 {key} は音律で鳴らない", **req})
+        y = await asyncio.get_running_loop().run_in_executor(
+            None, self.renderer.audition_audio, cp, key, float(cents), int(vel), float(min(len_s, 30.0)))
+        if y is None:
+            return
+        try:
+            self.player.audition(key, y)
+        except Exception as e:  # noqa: BLE001
+            await self._send(ws, {"type": "error", "code": "internal", "message": f"音声の出力装置が開けない: {e}", **req})
+
+    async def on_export(self, ws, msg):
+        req = msg.get("req")
+        sb, eb = msg.get("start_beat", 0.0), msg.get("end_beat")
+        num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+        if req is None or not num(sb) or (eb is not None and not num(eb)) or sb < 0:
+            return await self._send(ws, {"type": "export.error", "req": req, "code": "bad_request",
+                                         "message": "export には req・start_beat・end_beat が要る"})
+        if self.cp is None:
+            return await self._send(ws, {"type": "export.error", "req": req, "code": "bad_request",
+                                         "message": "プロジェクトがまだない(先に project.set)"})
+        r = self.renderer
+        total = None
+        while True:
+            rev = self.rev
+            y = r.final_for(rev)
+            if y is not None and rev == self.rev:
+                break
+            if r.failed is not None and r.failed[0] == rev:
+                return await self._send(ws, {"type": "export.error", "req": req, "code": "render_error",
+                                             "message": r.failed[1]})
+            st = r.snapshot()
+            if st.rev == rev:
+                total = max(total or 0, st.pending)
+                frac = 0.0 if not total else max(0.0, min(0.99, 1 - st.pending / total))
+                await self._send(ws, {"type": "export.progress", "req": req, "fraction": round(frac, 3)})
+            await asyncio.sleep(0.25)
+        cp = self.cp
+        fs = self.fs
+        a = sample_of(cp.tempo.sec(float(sb)), fs)
+        b = len(y) if eb is None else sample_of(cp.tempo.sec(float(eb)), fs)
+        if b <= a:
+            return await self._send(ws, {"type": "export.error", "req": req, "code": "bad_request",
+                                         "message": "end_beat は start_beat より後"})
+        # 送られた範囲(画面は 0 〜 最後の音の終わり + 4 拍)に、残響の尾(IR の長さ)を足して書く(§8.5)
+        import numpy as np
+        from .render import ir_len
+        b += ir_len(cp, fs)
+        seg = np.zeros((b - a, 2), np.float32)
+        m = max(0, min(b, len(y)) - a)
+        seg[:m] = y[a:a + m]
+        if b < len(y):   # まだ鳴っている途中で切るときは 10 ms でフェード
+            nf = min(len(seg), int(0.010 * fs))
+            seg[-nf:] *= np.linspace(1.0, 0.0, nf, dtype=np.float32)[:, None]
+        try:
+            self.export_dir.mkdir(parents=True, exist_ok=True)
+            name = f"{cp.project_id[:8]}_{time.strftime('%Y%m%d-%H%M%S')}.wav"
+            path = self.export_dir / name
+            from scipy.io import wavfile
+            await asyncio.get_running_loop().run_in_executor(None, wavfile.write, str(path), fs, seg)
+        except Exception as e:  # noqa: BLE001
+            return await self._send(ws, {"type": "export.error", "req": req, "code": "internal", "message": str(e)})
+        await self._send(ws, {"type": "export.progress", "req": req, "fraction": 1.0})
+        await self._send(ws, {"type": "export.done", "req": req, "path": str(path)})
+
+    # --- 定期的に送るもの ------------------------------------------------------------
+    async def _status_pump(self):
+        while True:
+            await asyncio.sleep(1.0 / STATUS_HZ)
+            ws = self.ws
+            if ws is None or ws.closed:
+                continue
+            st = self.renderer.snapshot()
+            if st.rev is None or st.rev != self.rev:
+                continue
+            last = self._last_status.get(ws)
+            if last is not None and last[0] == st.rev:
+                diff = {k: v for k, v in st.notes.items() if last[1].get(k) != v}
+                if not diff and last[2] == st.coverage and last[3] == st.pending:
+                    continue
+                msg = {"type": "status", "rev": st.rev, "full": False, "notes": diff, "coverage": st.coverage,
+                       "pending": st.pending, "eta_s": st.eta_s}
+            else:
+                msg = {"type": "status", "rev": st.rev, "full": True, "notes": st.notes, "coverage": st.coverage,
+                       "pending": st.pending, "eta_s": st.eta_s}
+            self._last_status[ws] = (st.rev, st.notes, st.coverage, st.pending)
+            await self._send(ws, msg)
+
+    async def _send_transport(self, ws=None):
+        p = self.player
+        if p is None:
+            return
+        pos, now = p.position()
+        tm = self.cp.tempo if self.cp is not None else None
+        beat = tm.beat(pos / self.fs) if tm else pos / self.fs * 2.0
+        msg = {"type": "transport", "beat": round(beat, 6), "playing": bool(p.playing), "engine_time": round(now, 6),
+               "latency_s": round(p.latency_s, 4)}
+        if ws is None:
+            await self._send(self.ws, msg)
+        else:
+            await self._send(ws, msg)
+
+    async def _transport_pump(self):
+        was = False
+        while True:
+            await asyncio.sleep(1.0 / TRANSPORT_HZ)
+            p = self.player
+            if p is None:
+                continue
+            if p.playing:
+                if self.cp is not None:
+                    self.renderer.focus_s = p.position()[0] / self.fs
+                await self._send_transport()
+                was = True
+            elif was:
+                await self._send_transport()   # 止まった(最後まで再生した)ことを知らせる
+                was = False
+
+    # --- 起動・終了 ----------------------------------------------------------------
+    def make_app(self) -> web.Application:
+        app = web.Application(middlewares=[self._guard], client_max_size=64 << 20)
+        app.router.add_get("/ws", self.handle_ws)
+        app.router.add_get("/", self.handle_root)
+        if self.static_dir.is_dir():
+            app.router.add_get("/{path:.+}", self.handle_static)
+        return app
+
+    async def start(self, host="127.0.0.1"):
+        self.loop = asyncio.get_running_loop()
+        if self.port is None:
+            self.port = pick_port(host)
+        self.runner = web.AppRunner(self.make_app(), access_log=None)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, host, self.port)
+        await site.start()
+        if self.port == 0:
+            self.port = site._server.sockets[0].getsockname()[1]
+        if self.write_state:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            self.state_path.write_text(json.dumps({"port": self.port, "pid": os.getpid(), "token": self.token}),
+                                       encoding="utf-8")
+        self._tasks = [asyncio.ensure_future(self._status_pump()), asyncio.ensure_future(self._transport_pump())]
+
+    async def stop(self):
+        for t in getattr(self, "_tasks", []):
+            t.cancel()
+        for ws in list(self.conns):
+            await ws.close()
+        if self.runner is not None:
+            await self.runner.cleanup()
+        if self.player is not None:
+            self.player.close()
+        self.renderer.close()
+        if self.write_state:
+            try:
+                d = json.loads(self.state_path.read_text(encoding="utf-8"))
+                if d.get("pid") == os.getpid():
+                    self.state_path.unlink()
+            except Exception:
+                pass
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.port}/?port={self.port}&token={self.token}"
+
+
+async def serve(**kw):
+    eng = Engine(**kw)
+    await eng.start()
+    from . import threads
+    print(f"physpiano engine {ENGINE_VERSION}  fs={eng.fs}  threads={threads.count()}")
+    print(f"  画面: {eng.url}")
+    print(f"  ws:   ws://127.0.0.1:{eng.port}/ws?token={eng.token}")
+    print(f"  状態: {eng.state_path}")
+    if not eng.static_dir.is_dir():
+        print(f"  (画面のファイル {eng.static_dir} がないので配らない)")
+    try:
+        while True:
+            await asyncio.sleep(3600)
+    finally:
+        await eng.stop()

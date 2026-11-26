@@ -38,7 +38,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | どこ | つまみ | 効き方 |
 |---|---|---|
 | `NoteParams(f0, voicing=0.0)` | 整音 | 範囲 −1.5〜+1.5、既定 0(文献どおり)。+ で明るく(+1 で中高音のフェルト ×10、高い倍音の T60 ×1.6)、− で柔らかく(−1 でフェルト ×1/10、高い倍音の T60 ×0.5)。低音ほど控えめに効く |
-| `body.WARMTH_DB` | 低音のふくらみ | 100〜300 Hz を持ち上げる量 [dB](既定 3) |
+| `to_audio(..., warmth_db=)`(省くと `body.WARMTH_DB`) | 低音のふくらみ | 100〜300 Hz を持ち上げる量 [dB](既定 3) |
 | `to_audio(..., brightness=, wet=, room_size=, lid=, width=)` | 響板・部屋 | 1 kHz より上の傾き、残響の量、部屋の大きさ、蓋、ステレオ幅 |
 | `render_performance(..., resonance=1.0)` | 共鳴弦 | ペダルを踏んだときの共鳴の強さ(物理どおり = 1、0 で共鳴なし) |
 | `render_performance(..., soft=[(t, 0〜1)])` / `Note(una_corda=)` | ソフトペダル | 打つ弦が減り(3本→2本、2本弦は1本を浅く)、フェルトの柔らかい面で打つ。MIDI の CC67。`render_midi.py --soft 1` で固定 |
@@ -50,7 +50,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 |---|---|
 | params.py | 音ごとのパラメータ(ハンマー・弦質量・B・T60。f0 の連続関数) |
 | strings.py | 複弦の FDTD、ハンマー・プリペアドとの接触、駒の連成。出力 = 駒の力 [N] |
-| body.py | 響板(モード合成)・筐体・蓋・部屋。to_audio はステレオを返す |
+| body.py | 響板(モード合成)・筐体・蓋・部屋。to_audio はステレオを返す(`warmth_db=` で低音のふくらみ) |
 | analyze.py | 音色の数値チェック(`--tag v2 --ref v1` で比較図) |
 | listen.py | 聴き比べ(`out/ab/index.html`)。legacy/piano_v1.py は凍結した v1 |
 | sympathetic.py | 共鳴弦(弾いていない弦を倍音ごとの共振器で表し、駒と双方向に結合)。出力はペダルで増えた分だけ |
@@ -98,6 +98,32 @@ prep = [
 - `strings = [2, 3]` で弦を指定できるが、いまの `strings.render_note` は全弦に同じものを置くので、まだ効かない(注意が出る)。
 - 書き間違い(知らない種類・項目、範囲外の位置や値)はファイル名と何番目の仕込みかを付けたエラーになる。書式の詳細は `prep_table.py` の docstring。
 - `preps/`: `cage_mid.toml`(中音域にボルト・ネジ・ゴム)、`bass_weights.toml`(低音に重りだけ)、`muted_treble.toml`(高音を消音 + ワッシャー)。
+
+## エディタ用のエンジン(`python -m engine`)
+
+エディタの画面(`editor/`)とつなぐサーバー。設計は `docs/app_design.md`、取り決めは `docs/schema/`。
+
+```
+python -m engine                       # 127.0.0.1:47110(空いていなければ次)で HTTP + WebSocket
+python -m engine --fs 48000 --threads 8 --no-audio --allow-origin http://127.0.0.1:5173
+python tests_engine.py [--bench]       # 確認(と速さ)
+```
+
+- 起動すると画面の URL(`http://127.0.0.1:<port>/?port=…&token=…`)を表示し、
+  `%LOCALAPPDATA%\physpiano\engine.json` に `{port, pid, token}` を書く。`editor/dist` があれば画面も配る
+  (`cd editor && npm run build`)。Vite の開発サーバーからつなぐときは `--allow-origin` でその Origin を許す。
+- プロジェクト(`project.set`)を受けるたびに全体を計算し直す(第1段階)。音ごとの弦はキャッシュするので、
+  音を動かしただけ・つまみを変えただけでは弦を計算し直さない。本番ができるまでは下書きの音で鳴らす。
+- 音量は正規化しない: `gain_db = 0` で C4・vel 100 の単音のピークが −12 dBFS(`engine/render.py` の `CAL_GAIN`)。
+- wav の書き出し(`export`)は 32 bit float で `Documents\physpiano\exports\` に書く。
+- スレッドの総数は `--threads`(既定 コア数 − 2)。numba の並列もこの数。プロセスの優先度は下げる。
+
+| ファイル | 中身 |
+|---|---|
+| engine/project.py | プロジェクトの検査(JSON Pointer の path 付きのエラー)、拍 → 秒、ペダル、重なり、音律・仕込み・整音 |
+| engine/render.py | 書き出し(音ごとの弦のキャッシュ → 共鳴弦 → 響板・部屋)、計算のスレッド、status の中身 |
+| engine/draft.py | 下書き(鍵 × 強さ 5 段 × 4 秒の力) |
+| engine/player.py / server.py | スタンドアロン再生(sounddevice)/ HTTP + WebSocket(aiohttp) |
 
 ## 書き出しの速さ
 

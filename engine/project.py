@@ -1,0 +1,513 @@
+"""プロジェクト(physpiano/1、docs/app_design.md §2)の検査と、エンジンが使う形への読み替え。
+
+    doc = json.loads(text)
+    validate(doc)                       # 形が違えば ProjectError(code, message, path)
+    cp = compile_project(doc, fs=44100) # → Compiled(perform.Note の並び・ペダルの列 [s]・音律・仕込み・整音)
+
+検査は docs/schema/project.schema.json をそのまま読んで、使っている範囲の JSON Schema(type・required・
+properties・items・prefixItems・min/max・enum・const・oneOf・$ref)を自前で解釈する(jsonschema は使わない)。
+スキーマで書けない規則(テンポの最初の点が拍 0、音符の id が一意)はそのあとで確かめる。
+エラーは §4.4 の `invalid_project`(形が違う。`path` は JSON Pointer。例 `/notes/3/key`)、
+`unsupported_format`(format が physpiano/1 でない)、`tuning_error`、`prep_error`。
+
+読み替えの規則(§2):
+  - 拍 → 秒: 区間ごとに一定のテンポで足し合わせる。テンポは拍で安定ソートし、同じ拍の点は並びの後が勝つ。
+    秒 → サンプルは floor(t × fs)(TempoMap)
+  - ペダル: [拍, 値] の階段。最初の点より前は 0。同じ拍の2点は並びの後が勝つ(pedal_value / pedal_seconds)
+  - 同じ鍵・同じ beat の音符が2つ届いたら、並びの後のほうが勝ち、前のほうは捨てる(§8.5。status は "silent"、
+    error は送らない)。そのあと、同じ鍵の音符は重ねない: 後の音の beat で前の音の len を切る(cut_overlaps)
+  - 拍子: 同じ bar の点が2つあれば後の点が勝つ(§8.5)
+  - tuning: null は 12 平均律 A4 = 440 Hz。{scl, kbm} は tuning.py。鳴る鍵は 21〜108 のうち 16〜5000 Hz の中
+    (render_midi.py と同じ)。音律にない鍵の音符は "silent"
+  - preparations: null か {toml}(prep_table.py。TOML の文字列をそのまま読む)
+  - instrument.voicing: [鍵, 値] の折れ線を鍵ごとに評価(間は直線、端より外は端の値)
+  - soft(ソフトペダル)は打鍵した瞬間の値を 1/64 に量子化して Note.una_corda に入れる(キャッシュの鍵と同じ値)
+"""
+from __future__ import annotations
+
+import bisect
+import json
+import math
+from dataclasses import dataclass, field
+from functools import lru_cache
+
+import numpy as np
+
+from . import ROOT
+
+SCHEMA_PATH = ROOT / "docs" / "schema" / "project.schema.json"
+F_MIN = 16.0     # render_midi.py と同じ(弦のパラメータの範囲の外は鳴らさない)
+F_MAX = 5000.0
+UNA_CORDA_STEPS = 64
+
+
+class ProjectError(ValueError):
+    def __init__(self, code: str, message: str, path: str | None = None):
+        super().__init__(message if path is None else f"{path}: {message}")
+        self.code = code
+        self.message = message
+        self.path = path
+
+    def to_msg(self, **extra) -> dict:
+        m = {"type": "error", "code": self.code, "message": self.message}
+        if self.path is not None:
+            m["path"] = self.path
+        m.update(extra)
+        return m
+
+
+# ----------------------------------------------------------------------------
+# 検査(JSON Schema の使っている範囲を自前で解釈する)
+# ----------------------------------------------------------------------------
+@lru_cache(maxsize=1)
+def schema() -> dict:
+    return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+
+def _ptr(path, key) -> str:
+    k = str(key).replace("~", "~0").replace("/", "~1")
+    return f"{path}/{k}"
+
+
+_TYPE_NAMES = {"object": "オブジェクト", "array": "配列", "string": "文字列", "number": "数",
+               "integer": "整数", "null": "null", "boolean": "真偽値"}
+
+
+def _is_type(v, t) -> bool:
+    if t == "null":
+        return v is None
+    if t == "boolean":
+        return isinstance(v, bool)
+    if t == "object":
+        return isinstance(v, dict)
+    if t == "array":
+        return isinstance(v, list)
+    if t == "string":
+        return isinstance(v, str)
+    if t in ("number", "integer"):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return False
+        if isinstance(v, float) and not math.isfinite(v):
+            return False
+        return t == "number" or float(v).is_integer()
+    return False
+
+
+def _type_of(v) -> str:
+    for t in ("null", "boolean", "integer", "number", "string", "array", "object"):
+        if _is_type(v, t):
+            return t
+    return type(v).__name__
+
+
+def _resolve(s, root):
+    while "$ref" in s:
+        ref = s["$ref"]
+        assert ref.startswith("#/"), ref
+        node = root
+        for part in ref[2:].split("/"):
+            node = node[part]
+        s = node
+    return s
+
+
+def _errors(v, s, path, root):
+    """v が s に合わなければ (path, message) を返すジェネレーター(最初の1つで十分)。"""
+    s = _resolve(s, root)
+    if "oneOf" in s:
+        branches = [_resolve(b, root) for b in s["oneOf"]]
+        errs = [list(_errors(v, b, path, root)) for b in branches]
+        ok = [e for e in errs if not e]
+        if len(ok) == 1:
+            pass
+        elif not ok:
+            # 型が合う枝のエラーを返す(null か オブジェクト、のような使い方なので、型で枝が決まる)
+            for b, e in zip(branches, errs):
+                ts = b.get("type")
+                ts = [ts] if isinstance(ts, str) else (ts or [])
+                if any(_is_type(v, t) for t in ts):
+                    yield e[0]
+                    return
+            names = "・".join(_TYPE_NAMES.get(b.get("type"), str(b.get("type"))) for b in branches)
+            yield path, f"型が違う({names} のどれか。いまは {_TYPE_NAMES.get(_type_of(v), _type_of(v))})"
+            return
+        else:
+            yield path, "oneOf の2つ以上に当てはまる"
+            return
+    if "type" in s:
+        ts = s["type"]
+        ts = [ts] if isinstance(ts, str) else ts
+        if not any(_is_type(v, t) for t in ts):
+            want = "・".join(_TYPE_NAMES.get(t, t) for t in ts)
+            yield path, f"型が違う({want} のはず。いまは {_TYPE_NAMES.get(_type_of(v), _type_of(v))})"
+            return
+    if "const" in s and v != s["const"]:
+        yield path, f"{json.dumps(s['const'], ensure_ascii=False)} でなければならない(いまは {json.dumps(v, ensure_ascii=False)})"
+        return
+    if "enum" in s and v not in s["enum"]:
+        yield path, f"{s['enum']} のどれか(いまは {json.dumps(v, ensure_ascii=False)})"
+        return
+    if _is_type(v, "number"):
+        if "minimum" in s and v < s["minimum"]:
+            yield path, f"{s['minimum']} 以上(いまは {v})"
+            return
+        if "maximum" in s and v > s["maximum"]:
+            yield path, f"{s['maximum']} 以下(いまは {v})"
+            return
+        if "exclusiveMinimum" in s and v <= s["exclusiveMinimum"]:
+            yield path, f"{s['exclusiveMinimum']} より大きい(いまは {v})"
+            return
+    if isinstance(v, str) and "minLength" in s and len(v) < s["minLength"]:
+        yield path, "空にできない"
+        return
+    if isinstance(v, dict):
+        for k in s.get("required", []):
+            if k not in v:
+                yield _ptr(path, k), f"{k} が必要"
+                return
+        for k, sub in s.get("properties", {}).items():
+            if k in v:
+                yield from _errors(v[k], sub, _ptr(path, k), root)
+    if isinstance(v, list):
+        if "minItems" in s and len(v) < s["minItems"]:
+            yield path, f"要素が {s['minItems']} 個以上必要(いまは {len(v)} 個)"
+            return
+        if "maxItems" in s and len(v) > s["maxItems"]:
+            yield path, f"要素は {s['maxItems']} 個まで(いまは {len(v)} 個)"
+            return
+        pre = s.get("prefixItems", [])
+        for i, sub in enumerate(pre):
+            if i < len(v):
+                yield from _errors(v[i], sub, _ptr(path, i), root)
+        if "items" in s:
+            for i in range(len(pre), len(v)):
+                yield from _errors(v[i], s["items"], _ptr(path, i), root)
+
+
+def validate(doc) -> None:
+    """プロジェクトの形を確かめる。違えば ProjectError。"""
+    if not isinstance(doc, dict):
+        raise ProjectError("invalid_project", "プロジェクトは JSON のオブジェクト", "")
+    if "format" in doc and doc["format"] != "physpiano/1":
+        raise ProjectError("unsupported_format",
+                           f"format が physpiano/1 でない({json.dumps(doc['format'], ensure_ascii=False)})", "/format")
+    root = schema()
+    for path, msg in _errors(doc, root, "", root):
+        raise ProjectError("invalid_project", msg, path)
+    # スキーマで書けない規則
+    tempo = doc["tempo"]
+    if min(p["beat"] for p in tempo) != 0 or tempo[0]["beat"] != 0:
+        raise ProjectError("invalid_project", "テンポの最初の点は beat 0 にする", "/tempo/0/beat")
+    for i in range(1, len(tempo)):
+        if tempo[i]["beat"] < tempo[i - 1]["beat"]:
+            raise ProjectError("invalid_project", "テンポの点は beat の昇順に並べる", f"/tempo/{i}/beat")
+    meter = doc["meter"]
+    if meter[0]["bar"] != 1:
+        raise ProjectError("invalid_project", "拍子の最初の点は bar 1 にする", "/meter/0/bar")
+    for i in range(1, len(meter)):
+        if meter[i]["bar"] < meter[i - 1]["bar"]:
+            raise ProjectError("invalid_project", "拍子の点は bar の昇順に並べる", f"/meter/{i}/bar")
+    vo = doc["instrument"]["voicing"]
+    for i in range(1, len(vo)):
+        if vo[i][0] < vo[i - 1][0]:
+            raise ProjectError("invalid_project", "整音の折れ線は鍵の昇順に並べる", f"/instrument/voicing/{i}/0")
+    for name in ("sustain", "soft", "sostenuto"):
+        pts = doc["pedals"][name]
+        for i in range(1, len(pts)):
+            if pts[i][0] < pts[i - 1][0]:
+                raise ProjectError("invalid_project", "ペダルの点は拍の昇順に並べる", f"/pedals/{name}/{i}/0")
+    seen = {}
+    for i, nt in enumerate(doc["notes"]):
+        if nt["id"] in seen:
+            raise ProjectError("invalid_project", f"音符の id {nt['id']!r} が2つある(/notes/{seen[nt['id']]} と同じ)",
+                               f"/notes/{i}/id")
+        seen[nt["id"]] = i
+
+
+# ----------------------------------------------------------------------------
+# 時間(§2.1)
+# ----------------------------------------------------------------------------
+def _last_wins(points):
+    """[(拍, 値), ...] を拍で安定ソートし、同じ拍の点は並びの最後だけ残す。"""
+    pts = sorted(((float(b), v) for b, v in points), key=lambda e: e[0])
+    out = []
+    for b, v in pts:
+        if out and out[-1][0] == b:
+            out[-1] = (b, v)
+        else:
+            out.append((b, v))
+    return out
+
+
+class TempoMap:
+    """拍 ↔ 秒。sec(b) = Σ 区間の拍 × 60 / bpm(区間ごとに一定のテンポ)。"""
+
+    def __init__(self, tempo):
+        pts = _last_wins((p["beat"], float(p["bpm"])) for p in tempo)
+        if not pts or pts[0][0] != 0:
+            raise ProjectError("invalid_project", "テンポの最初の点は beat 0 にする", "/tempo/0/beat")
+        self.beats = [b for b, _ in pts]
+        self.bpms = [v for _, v in pts]
+        self.secs = [0.0]
+        for i in range(1, len(pts)):
+            self.secs.append(self.secs[-1] + (self.beats[i] - self.beats[i - 1]) * 60.0 / self.bpms[i - 1])
+
+    def sec(self, beat: float) -> float:
+        i = max(0, bisect.bisect_right(self.beats, beat) - 1)
+        return self.secs[i] + (beat - self.beats[i]) * 60.0 / self.bpms[i]
+
+    def beat(self, sec: float) -> float:
+        i = max(0, bisect.bisect_right(self.secs, sec) - 1)
+        return self.beats[i] + (sec - self.secs[i]) * self.bpms[i] / 60.0
+
+    def key(self):
+        return tuple(zip(self.beats, self.bpms))
+
+
+def sample_of(sec: float, fs: int) -> int:
+    """秒 → サンプル(§2.1: floor(t × fs))。"""
+    return int(math.floor(sec * fs))
+
+
+def bar_start_beats(meter, bars):
+    """小節の番号(1 始まり)→ その小節の頭の拍。1 小節の拍の数 = num × 4 / den。
+    同じ bar の点が2つあれば、並びの後のほうが勝つ。"""
+    last = {}
+    for m in meter:
+        last[m["bar"]] = m
+    pts = [last[b] for b in sorted(last)]
+    out = []
+    for bar in bars:
+        beat, cur_bar = 0.0, 1
+        per = pts[0]["num"] * 4 / pts[0]["den"]
+        for m in pts[1:]:
+            if m["bar"] > bar:
+                break
+            beat += (m["bar"] - cur_bar) * per
+            cur_bar = m["bar"]
+            per = m["num"] * 4 / m["den"]
+        out.append(beat + (bar - cur_bar) * per)
+    return out
+
+
+# ----------------------------------------------------------------------------
+# ペダル(§2.4)
+# ----------------------------------------------------------------------------
+def pedal_value(points, beat: float) -> float:
+    """拍 beat でのペダルの値(階段状。最初の点より前は 0。同じ拍の2点は並びの後が勝つ)。"""
+    pts = _last_wins(points)
+    bs = [b for b, _ in pts]
+    i = bisect.bisect_right(bs, beat) - 1
+    return 0.0 if i < 0 else float(pts[i][1])
+
+
+def pedal_seconds(points, tm: TempoMap):
+    """[拍, 値] → [(秒, 値)](perform.render_performance の pedal・soft・sostenuto の形)。"""
+    return [(tm.sec(b), float(v)) for b, v in _last_wins(points)]
+
+
+# ----------------------------------------------------------------------------
+# 音符(§2.3)
+# ----------------------------------------------------------------------------
+def same_beat_dropped(notes) -> set:
+    """同じ鍵・同じ beat の音符が2つ以上あれば、並びの最後だけ残し、前のものは捨てる(§8.5)。→ 捨てる番号。"""
+    last: dict = {}
+    for i, n in enumerate(notes):
+        last[(n["key"], float(n["beat"]))] = i
+    keep = set(last.values())
+    return {i for i in range(len(notes)) if i not in keep}
+
+
+def cut_overlaps(notes):
+    """同じ鍵の音符は重ねない: 後の音の beat で前の音の len を切る。→ 音符ごとの長さ [拍](並びは notes と同じ)。
+    その前に、同じ鍵・同じ beat の音符は並びの後のほうだけ残す(捨てたものは長さ 0)。"""
+    dropped = same_beat_dropped(notes)
+    lens = [0.0 if i in dropped else float(n["len"]) for i, n in enumerate(notes)]
+    by_key: dict = {}
+    for i, n in enumerate(notes):
+        if i not in dropped:
+            by_key.setdefault(n["key"], []).append(i)
+    for idx in by_key.values():
+        idx.sort(key=lambda i: float(notes[i]["beat"]))   # 安定ソート(同じ拍は並びの順)
+        for a, b in zip(idx, idx[1:]):
+            gap = float(notes[b]["beat"]) - float(notes[a]["beat"])
+            if lens[a] > gap:
+                lens[a] = gap
+    return lens
+
+
+def voicing_at(polyline, key: float) -> float:
+    """整音の折れ線 [[鍵, 値], ...] を鍵 key で評価(間は直線、端より外は端の値)。"""
+    ks = [float(k) for k, _ in polyline]
+    vs = [float(v) for _, v in polyline]
+    return float(np.interp(float(key), ks, vs))
+
+
+# ----------------------------------------------------------------------------
+# 音律・仕込み
+# ----------------------------------------------------------------------------
+def make_tuning(spec):
+    """tuning の項目 → tuning.Tuning。読めなければ ProjectError(tuning_error)。"""
+    from tuning import KeyMap, Tuning, equal_temperament, parse_kbm, parse_scl
+    if spec is None:
+        # 12 平均律 A4(鍵 69)= 440 Hz
+        return equal_temperament(12, kbm=KeyMap(ref_key=69, ref_hz=440.0))
+    try:
+        sc = parse_scl(spec["scl"])
+    except Exception as e:  # noqa: BLE001
+        raise ProjectError("tuning_error", f".scl が読めない: {e}", "/tuning/scl") from None
+    try:
+        km = parse_kbm(spec["kbm"]) if spec.get("kbm") else KeyMap()
+    except Exception as e:  # noqa: BLE001
+        raise ProjectError("tuning_error", f".kbm が読めない: {e}", "/tuning/kbm") from None
+    try:
+        return Tuning(sc, km)
+    except Exception as e:  # noqa: BLE001
+        raise ProjectError("tuning_error", str(e), "/tuning") from None
+
+
+def tuning_keys(tu):
+    """鳴る鍵(21〜108、16〜5000 Hz の中)の表 [{key, f0, cents_from_12tet}](§4.2 の tuning.keys)。"""
+    out = []
+    for m in range(21, 109):
+        f = tu.hz(m)
+        if f is None or not (F_MIN <= f <= F_MAX):
+            continue
+        et = 440.0 * 2 ** ((m - 69) / 12)
+        out.append({"key": m, "f0": round(float(f), 6), "cents_from_12tet": round(1200 * math.log2(f / et), 6)})
+    return out
+
+
+def make_preps(spec):
+    """preparations の項目 → prep_table.PrepTable か None。読めなければ ProjectError(prep_error)。"""
+    if spec is None:
+        return None
+    from prep_table import parse_prep_table
+    try:
+        return parse_prep_table(spec["toml"], "preparations")
+    except Exception as e:  # noqa: BLE001
+        raise ProjectError("prep_error", str(e), "/preparations/toml") from None
+
+
+def prep_numbers(preps) -> tuple:
+    """Prep の tuple → 数の tuple(キャッシュの鍵に使う)。"""
+    return tuple((q.pos, q.K, q.R, q.mass, q.Kc, q.Rc, q.gap, q.alpha) for q in preps)
+
+
+# ----------------------------------------------------------------------------
+# 読み替え
+# ----------------------------------------------------------------------------
+@dataclass
+class CNote:
+    """エンジンの中の音符(秒になおしたもの)。"""
+    id: str
+    index: int          # notes の何番目か(エラーの path 用)
+    key: int
+    beat: float
+    len_beats: float    # 重なりを切ったあとの長さ [拍]
+    t: float            # 打鍵 [s]
+    dur: float          # 押さえている長さ [s]
+    f0: float           # 音律 + cents の周波数 [Hz]
+    cents: float
+    vel: int            # MIDI のベロシティ 1〜127
+    speed: float        # ハンマーの速さ [m/s](midi_io.velocity_to_speed)
+    preps: tuple
+    voicing: float
+    una_corda: float
+
+    def to_note(self):
+        from perform import Note
+        return Note(t=self.t, f0=self.f0, vel=self.speed, dur=self.dur, preps=self.preps,
+                    una_corda=self.una_corda, voicing=self.voicing)
+
+    def sig(self):
+        """音を決める中身(id と index を除く)。差分を取るのに使う。"""
+        return (self.key, self.t, self.dur, self.f0, self.vel, prep_numbers(self.preps), self.voicing, self.una_corda)
+
+
+@dataclass
+class Compiled:
+    project_id: str
+    tempo: TempoMap
+    notes: list                     # 鳴る CNote(beat の順)
+    silent: dict                    # {id: ProjectError}(鳴らさない音符と理由。error で送る)
+    dropped: list                   # 同じ鍵・同じ beat の後の音符に負けて捨てた id(status は "silent"、error は送らない)
+    all_ids: list                   # 全音符の id(並びは project の notes のまま)
+    sustain: list                   # [(秒, 値)]
+    soft: list
+    sostenuto: list
+    tuning: object
+    keys: list                      # tuning_keys の表
+    key_f0: dict                    # {鍵: f0}
+    string_f0s: np.ndarray          # 共鳴弦の並び(鳴る鍵の f0)
+    string_voicing: np.ndarray      # 共鳴弦ごとの整音
+    voicing: list                   # 折れ線
+    warmth_db: float
+    resonance: float
+    room: dict
+    gain_db: float
+    prep_table: object = None
+    tuning_sig: tuple = ()
+    preps_sig: str | None = None
+    extra: dict = field(default_factory=dict)
+
+    def perform_notes(self):
+        return [n.to_note() for n in self.notes]
+
+    def end_sec(self) -> float:
+        return max((n.t + n.dur for n in self.notes), default=0.0)
+
+
+def compile_project(doc, fs: int = 44100) -> Compiled:
+    """検査して(validate)、音を作れる形に読み替える。"""
+    from midi_io import velocity_to_speed
+    validate(doc)
+    tm = TempoMap(doc["tempo"])
+    tu = make_tuning(doc["tuning"])
+    keys = tuning_keys(tu)
+    key_f0 = {k["key"]: float(tu.hz(k["key"])) for k in keys}
+    pt = make_preps(doc["preparations"])
+    inst = doc["instrument"]
+    poly = inst["voicing"]
+    soft_pts = doc["pedals"]["soft"]
+
+    lens = cut_overlaps(doc["notes"])
+    dropped_idx = same_beat_dropped(doc["notes"])
+    notes, silent, dropped = [], {}, []
+    for i, (nd, lb) in enumerate(zip(doc["notes"], lens)):
+        nid, key = nd["id"], int(nd["key"])
+        if i in dropped_idx:
+            dropped.append(nid)   # 同じ鍵・同じ beat の後の音符が勝つ(捨てる。error は送らない)
+            continue
+        if key not in key_f0:
+            silent[nid] = ProjectError("tuning_error", f"鍵 {key} は音律で鳴らない(割り当てがないか、16〜5000 Hz の外)",
+                                       f"/notes/{i}/key")
+            continue
+        cents = float(nd["cents"])
+        f0 = key_f0[key] * 2 ** (cents / 1200)
+        if not (F_MIN <= f0 <= F_MAX):
+            silent[nid] = ProjectError("tuning_error", f"cents でずらした周波数 {f0:.1f} Hz が 16〜5000 Hz の外",
+                                       f"/notes/{i}/cents")
+            continue
+        beat = float(nd["beat"])
+        t = tm.sec(beat)
+        dur = tm.sec(beat + lb) - t
+        uc = round(pedal_value(soft_pts, beat) * UNA_CORDA_STEPS) / UNA_CORDA_STEPS
+        notes.append(CNote(nid, i, key, beat, lb, t, dur, f0, cents, int(nd["vel"]),
+                           velocity_to_speed(int(nd["vel"])), pt.preps(key) if pt else (),
+                           voicing_at(poly, key), uc))
+    notes.sort(key=lambda n: (n.t, n.index))
+    skeys = [k["key"] for k in keys]
+    return Compiled(
+        project_id=doc["id"], tempo=tm, notes=notes, silent=silent, dropped=dropped, all_ids=[n["id"] for n in doc["notes"]],
+        sustain=pedal_seconds(doc["pedals"]["sustain"], tm), soft=pedal_seconds(soft_pts, tm),
+        sostenuto=pedal_seconds(doc["pedals"]["sostenuto"], tm),
+        tuning=tu, keys=keys, key_f0=key_f0,
+        string_f0s=np.array([key_f0[k] for k in skeys], float),
+        string_voicing=np.array([voicing_at(poly, k) for k in skeys], float),
+        voicing=[list(p) for p in poly], warmth_db=float(inst["warmth_db"]), resonance=float(inst["resonance"]),
+        room={k: float(inst["room"][k]) for k in ("wet", "room_size", "lid", "width", "brightness")},
+        gain_db=float(inst["gain_db"]), prep_table=pt,
+        tuning_sig=tuple((k["key"], k["f0"]) for k in keys),
+        preps_sig=None if doc["preparations"] is None else doc["preparations"]["toml"],
+    )

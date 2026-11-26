@@ -45,10 +45,10 @@ _CACHE: dict = {}
 # ----------------------------------------------------------------------------
 # 響板
 # ----------------------------------------------------------------------------
-WARMTH_DB = 3.0  # 100〜300 Hz のふくらみ [dB](0 で平ら)
+WARMTH_DB = 3.0  # 100〜300 Hz のふくらみ [dB](0 で平ら)の既定値。to_audio(warmth_db=) で音ごとに変えられる
 
 
-def _target_db(f, brightness=0.0):
+def _target_db(f, brightness=0.0, warmth_db=None):
     """響板の周波数特性 T(f) [dB]: 駒の力 → 音圧 の全体(これ以上の ×ω はかからない)。
 
     実測のグランド(駒の力 → 音圧)はおおむね 100 Hz〜数 kHz で平らに近く、
@@ -71,15 +71,16 @@ def _target_db(f, brightness=0.0):
     db -= np.clip(np.log2(f / 8000.0), 0, None) * 6.0      # 8 kHz 以上 -6 dB/oct
     db -= np.clip(np.log2(f / 14000.0), 0, None) * 6.0     # 14 kHz 以上さらに -6 dB/oct
     db += brightness * np.clip(np.log2(f / 1000.0), -3, 4)  # 好みの傾き(dB/oct)
-    # 低音の深み: 響板の低いモード群がよく鳴る 100〜300 Hz を少し持ち上げる(WARMTH_DB で調整)
-    db += WARMTH_DB * np.exp(-0.5 * (np.log2(f / 160.0) / 0.9) ** 2)
+    # 低音の深み: 響板の低いモード群がよく鳴る 100〜300 Hz を少し持ち上げる(warmth_db、省けば WARMTH_DB)
+    w = WARMTH_DB if warmth_db is None else float(warmth_db)
+    db += w * np.exp(-0.5 * (np.log2(f / 160.0) / 0.9) ** 2)
     return db
 
 
-def _velocity_target_db(f, brightness=0.0):
+def _velocity_target_db(f, brightness=0.0, warmth_db=None):
     """速度段(微分して音圧にする前)の目標 = T(f) − 20log10(f/1kHz)。"""
     f = np.maximum(np.asarray(f, dtype=np.float64), 1.0)
-    return _target_db(f, brightness) - 20 * np.log10(f / 1000.0)
+    return _target_db(f, brightness, warmth_db) - 20 * np.log10(f / 1000.0)
 
 
 def _modes(fs, seed, fmax=16000.0, f1=55.0, density=0.05):
@@ -138,7 +139,7 @@ FINE_LIMIT_DB = 6.0  # 響板の細かい山谷を、目標特性からこの dB
 LOW_LIMIT_DB = 1.5   # 300 Hz 以下での山谷の上限(低音の倍音が1本だけ消えたり飛び出したりしないように)
 
 
-def _limit_fine_structure(h, fs, limit_db, brightness=0.0):
+def _limit_fine_structure(h, fs, limit_db, brightness=0.0, warmth_db=None):
     """細かい山谷(1/3 オクターブ平滑からのずれ)を limit_db·tanh(dev/limit_db) に圧縮する。
 
     モードの打ち消しでできる深い谷(例: 131 Hz で −20 dB)に倍音が落ちると、その倍音だけ
@@ -150,7 +151,7 @@ def _limit_fine_structure(h, fs, limit_db, brightness=0.0):
     fr = np.fft.rfftfreq(nfft, 1 / fs)
     mag = 20 * np.log10(np.abs(H) + 1e-300)
     # 基準は目標特性 T(f)(低音域はモードがまばらで、平滑した包絡自体が目標から凹むことがある)
-    tgt = _target_db(np.maximum(fr, 1.0), brightness)
+    tgt = _target_db(np.maximum(fr, 1.0), brightness, warmth_db)
     band = (fr > 200) & (fr < 4000)
     tgt = tgt + np.median(mag[band] - tgt[band])
     dev = mag - tgt
@@ -167,17 +168,17 @@ def _limit_fine_structure(h, fs, limit_db, brightness=0.0):
     return hmin[: int(2.0 * fs)]
 
 
-def _smooth_component(fs, brightness, ntaps=2047):
+def _smooth_component(fs, brightness, ntaps=2047, warmth_db=None):
     """目標 T(f) の振幅特性を持つ最小位相 FIR。"""
     from scipy.signal import firwin2, minimum_phase
     fr = np.linspace(0, fs / 2, 512)
-    g = 10 ** (_target_db(np.maximum(fr, 1.0), brightness) / 20)
+    g = 10 ** (_target_db(np.maximum(fr, 1.0), brightness, warmth_db) / 20)
     g[0] = 0.0
     lin = firwin2(ntaps, fr, g, fs=fs)
     return minimum_phase(lin, method="homomorphic", n_fft=1 << 16)
 
 
-def _soundboard_pair(fs=FS, seed=7, length=1.5, brightness=0.0):
+def _soundboard_pair(fs=FS, seed=7, length=1.5, brightness=0.0, warmth_db=None):
     """L/R の響板のインパルス応答(駒の力 → 音圧)。単位エネルギーに正規化。
 
     1) モードを足し合わせて(漸化式)響板の速度の応答を作る
@@ -185,17 +186,18 @@ def _soundboard_pair(fs=FS, seed=7, length=1.5, brightness=0.0):
        (細かい山谷=響板の個性はそのまま残る)
     3) 微分して音圧にする(T(f) は「微分した力」に対する特性なので、全体で力 → 音圧 = T·ω)
     """
-    key = ("sb", fs, seed, length, brightness)
+    warmth_db = WARMTH_DB if warmth_db is None else float(warmth_db)
+    key = ("sb", fs, seed, length, brightness, warmth_db)
     if key in _CACHE:
         return _CACHE[key]
     fm, Q = _modes(fs, seed)
     tau = Q / (np.pi * fm)
     density = 0.05
-    env = 10 ** (_velocity_target_db(fm, brightness) / 20) * np.sqrt(1.0 / (density * tau))
+    env = 10 ** (_velocity_target_db(fm, brightness, warmth_db) / 20) * np.sqrt(1.0 / (density * tau))
     n = int(length * fs)
     nfft = 1 << int(np.ceil(np.log2(n)))
     fr = np.fft.rfftfreq(nfft, 1 / fs)
-    target = _velocity_target_db(fr, brightness)  # 速度の段階での目標(音圧はこのあと ×ω で T(f) になる)
+    target = _velocity_target_db(fr, brightness, warmth_db)  # 速度の段階での目標(音圧はこのあと ×ω で T(f) になる)
     fade = np.ones(n)
     nf = int(0.1 * fs)
     fade[-nf:] = 0.5 * (1 + np.cos(np.linspace(0, np.pi, nf)))
@@ -223,12 +225,12 @@ def _soundboard_pair(fs=FS, seed=7, length=1.5, brightness=0.0):
     out = np.stack(out, axis=1)
     # なめらかな成分(最小位相の短い FIR。目標 T(f) そのもの)を同じエネルギーで混ぜて、
     # モードの谷を埋める。共鳴しない駒・枠の直接放射に相当
-    smooth = _smooth_component(fs, brightness)
+    smooth = _smooth_component(fs, brightness, warmth_db=warmth_db)
     lim = []
     for ch in range(2):
         out[:, ch] /= np.sqrt(np.sum(out[:, ch] ** 2))
         out[: len(smooth), ch] += SMOOTH_MIX * smooth / np.sqrt(np.sum(smooth**2))
-        lim.append(_limit_fine_structure(out[:, ch], fs, FINE_LIMIT_DB, brightness))
+        lim.append(_limit_fine_structure(out[:, ch], fs, FINE_LIMIT_DB, brightness, warmth_db))
     out = np.stack(lim, axis=1)
     out[-nf:] *= fade[-nf:, None]
     out /= np.sqrt(np.sum(out**2) / 2)
@@ -315,11 +317,12 @@ def _room_pair(fs=FS, room_size=1.0, seed=3):
     return out
 
 
-def _total_ir(fs, wet, room_size, lid, width, brightness, seed):
-    key = ("total", fs, wet, room_size, lid, width, brightness, seed)
+def _total_ir(fs, wet, room_size, lid, width, brightness, seed, warmth_db=None):
+    warmth_db = WARMTH_DB if warmth_db is None else float(warmth_db)
+    key = ("total", fs, wet, room_size, lid, width, brightness, seed, warmth_db)
     if key in _CACHE:
         return _CACHE[key]
-    sb = _soundboard_pair(fs, seed, brightness=brightness)
+    sb = _soundboard_pair(fs, seed, brightness=brightness, warmth_db=warmth_db)
     cab = _cabinet_pair(fs, lid)
     body = np.stack([fftconvolve(sb[:, c], cab[:, c]) for c in range(2)], axis=1)
     # ステレオ幅: M/S で調整
@@ -362,7 +365,7 @@ def bridge_coupling(x, f0, knock=0.25, fs=FS):
 
 
 def to_audio(x, fs=FS, wet=0.3, room_size=1.0, lid=1.0, width=1.0, brightness=0.0,
-             normalize=True, tail=False, seed=7, f0=None, knock=0.25):
+             normalize=True, tail=False, seed=7, f0=None, knock=0.25, warmth_db=None):
     """駒に加わる力 → 聞ける音(ステレオ (n, 2))。
 
     wet        : 部屋の残響の量(響板の音とのエネルギー比、振幅で)。0 で残響なし
@@ -376,6 +379,7 @@ def to_audio(x, fs=FS, wet=0.3, room_size=1.0, lid=1.0, width=1.0, brightness=0.
                  高音の駒は響板の端に近く、低いモードの腹から外れるので、f0 の半分より下
                  (ハンマーが押している間の準静的な力 = ノック音)を knock 倍に弱める。
                  和音をまとめて通すとき(f0=None)はかけない
+    warmth_db  : 100〜300 Hz のふくらみ [dB](None なら WARMTH_DB = 3)。IR のキャッシュの鍵にも入る
     """
     x = np.asarray(x, dtype=np.float64)
     if x.ndim > 1:
@@ -385,7 +389,7 @@ def to_audio(x, fs=FS, wet=0.3, room_size=1.0, lid=1.0, width=1.0, brightness=0.
     x = sosfilt(butter(2, 20, "highpass", fs=fs, output="sos"), x)  # 直流を取る
     if f0 is not None:
         x = bridge_coupling(x, f0, knock, fs)
-    ir = _total_ir(fs, wet, room_size, lid, width, brightness, seed)
+    ir = _total_ir(fs, wet, room_size, lid, width, brightness, seed, warmth_db)
     n = len(x) + (len(ir) - 1 if tail else 0)
     y = np.stack([fftconvolve(x, ir[:, c])[:n] for c in range(2)], axis=1)
     if normalize:
