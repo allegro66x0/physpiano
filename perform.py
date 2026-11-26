@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -101,6 +103,13 @@ def _sostenuto_holds(notes, S, fs, n, string_f0s):
 
 _BANK_CACHE: dict = {}
 
+WORKERS = None  # 弦の計算に使うスレッドの数(None なら CPU の数、1 なら1つずつ)
+
+
+def _workers(n_notes):
+    w = WORKERS if WORKERS is not None else (os.cpu_count() or 1)
+    return max(1, min(int(w), n_notes))
+
 
 def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonance=1.0,
                        string_f0s=None, tail=3.0, return_parts=False, soft=(), sostenuto=(), **audio_kw):
@@ -132,6 +141,10 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
 
     F_raw = np.zeros(n)     # 駒を揺する力(弾いた弦の合計)
     F_audio = np.zeros(n)   # 音にする力(1音ずつ駒の位置の結合をかけたもの)
+    # 音ごとの弦の計算は互いに独立なので、スレッドで並べて回す(_simulate は nogil)。
+    # 足し込むのはあとで notes の順に行うので、結果は1つずつ計算したときとビット単位で同じ
+    pool = ThreadPoolExecutor(_workers(len(notes)))
+    pending = []
     for nt in notes:
         i0 = int(nt.t * fs)
         if i0 >= n:
@@ -142,9 +155,8 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
         # ダンパーが降りたら 1 秒で十分消える(T60_release 0.25 s)ので、そこで計算を打ち切る
         dur = (n - i0) / fs if td is None else min((n - i0) / fs, td - nt.t + 1.0)
         uc = nt.una_corda if nt.una_corda is not None else float(U[i0])
-        x = render_note(nt.f0, nt.vel, dur, hold=hold, preps=nt.preps, params=p, una_corda=uc)
-        F_raw[i0:i0 + len(x)] += x
-        F_audio[i0:i0 + len(x)] += bridge_coupling(x, nt.f0)
+        pending.append((i0, nt.f0, pool.submit(render_note, nt.f0, nt.vel, dur, hold=hold, preps=nt.preps,
+                                                params=p, una_corda=uc)))
         # いちばん近い共鳴弦(5 セント以内)を、その音の弦とみなす
         cents = 1200 * np.abs(np.log2(string_f0s / nt.f0))
         g = int(np.argmin(cents))
@@ -154,6 +166,11 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
             b_damp = nb if td is None else int((td + 0.5) * fs) // BLOCK  # ダンパーが効き切るまで
             held[g, b0:b_off] = 1.0
             active[g, b0:b_damp] = 1.0
+    for i0, f0, fut in pending:
+        x = fut.result()
+        F_raw[i0:i0 + len(x)] += x
+        F_audio[i0:i0 + len(x)] += bridge_coupling(x, f0)
+    pool.shutdown()
 
     # ソステヌートペダルがつかんでいる鍵の弦も、ダンパーが上がっている
     for (kind, g), iv in sos.items():
