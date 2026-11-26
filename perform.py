@@ -180,13 +180,13 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
     tone: 弾いた音の NoteParams に渡す音色の値の dict(None = すべて既定)。例:
           {"sustain": 1.6, "detune": 0.0, "prompt": 0.4, "strike": 0.7, "inharm": 3.0,
            "hammer_mass": 1.4, "T60_release": 0.6}(意味は params.NoteParams)。
-          共鳴弦(sympathetic.build_bank)は既定のまま(voicing だけが効く)。
+          共鳴弦(sympathetic.build_bank)は voicing と、tone の版の loss2・sym_tune2 だけが効く。
     soft: ソフトペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC67)。打鍵した瞬間の値で効く。
     sostenuto: ソステヌートペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC66。0.5 以上で踏んでいる)。
                踏んだ瞬間に押さえている鍵だけダンパーを上げたまま保持する(_sostenuto_holds)。
                弾いた音のダンパーの時刻と、共鳴弦のダンパー(engage)の両方に効く。
     nonlinear: 弦の幾何学的な非線形(張力の揺れ・縦振動・ファントム倍音。strings.Nonlinear)。
-               False(既定)なら以前とビット単位で同じ。True / "both"(両方)、"long"(縦振動だけ、ピッチグライドなし)、
+               False(既定)なら以前とビット単位で同じ。True / "both"(両方)、"soft"(両方、縦の重み 0.2)、"long"(縦振動だけ、ピッチグライドなし)、
                "tension"(張力の揺れだけ)、strings.Nonlinear(...)。Note.nonlinear で音ごとにも変えられる。
     中身は「弦(render_note)」「共鳴弦(sympathetic_part)」「響板・部屋(body_part)」の3段。
     エディタのエンジン(engine/render.py)は、弦の段を音ごとのキャッシュに置き換えて同じ段を呼ぶ。"""
@@ -199,9 +199,14 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
     if string_f0s is None:
         _, string_f0s = piano_keys()
     string_f0s = np.asarray(string_f0s, float)
-    key = (tuple(np.round(string_f0s, 4)), fs, voicing)
+    # 共鳴弦の減衰の直し(loss2)は弾いた弦の版にそろえる(tone で版 4 を選べば共鳴弦にも入る)。
+    # 版 1(既定)なら False で、以前とビット単位で同じ
+    # 倍音の周波数を弾いた弦の格子にそろえる直し(sym_tune2)も同じ
+    p_t = NoteParams(440.0, **(tone or {}))
+    loss2, tune2 = bool(p_t.loss2), bool(p_t.sym_tune2)
+    key = (tuple(np.round(string_f0s, 4)), fs, voicing) + ((("loss2", loss2, tune2),) if (loss2 or tune2) else ())
     if key not in _BANK_CACHE:
-        _BANK_CACHE[key] = build_bank(string_f0s, fs, voicing)
+        _BANK_CACHE[key] = build_bank(string_f0s, fs, voicing, loss2=loss2, tune2=tune2)
     bank = _BANK_CACHE[key]
     G = len(string_f0s)
     nb = (n + BLOCK - 1) // BLOCK

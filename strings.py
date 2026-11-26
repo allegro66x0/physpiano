@@ -188,6 +188,41 @@ def end_loss_layer(p: NoteParams, sc: "Scheme", br: Bridge):
     return A * prof, max(sc.s0 + A * a0, 0.0), max(sc.s1 - A * a1, 0.0)
 
 
+def end_loss_modal(p: NoteParams, br: Bridge, gamma, kappa, s0, s1):
+    """end_loss_layer のモード版(共鳴弦 sympathetic.build_bank 用。格子のない連続の弦)。
+
+    端の減衰層 A·exp(−(1 − x)/w) の倍音 n の損失は、連続の極限で A·w·s(n f0)
+    (s(f) = (f/f_c)²/(1 + (f/f_c)²)、w = f0/(2π f_c))。A の決め方(f_high までの倍音で end_loss_target に
+    最小二乗)と、f0 と f_high の2点で版 1 と同じ減衰に戻す σ0・σ1 の直し方は end_loss_layer と同じ。
+    戻り値: (s0', s1', extra)。extra(n) が倍音 n(実数でよい)に足す損失 [1/s]。"""
+    f0 = p.f0
+    w = f0 / (2 * math.pi * END_FC)
+    s = lambda f: (f / END_FC) ** 2 / (1 + (f / END_FC) ** 2)
+    u_of = lambda nn: w * s(np.asarray(nn, dtype=float) * f0)
+    f_high = max(p.f_high, 2 * f0)
+    nmax = max(2, int(f_high / f0))
+    n = np.arange(1, nmax + 1)
+    u = u_of(n)
+    fn = n * f0 * np.sqrt(1 + p.B * n * n)
+    Z0 = 2.0 * p.m_s * f0
+    e = end_loss_target(f0, Z0, br.R, fn)
+    du = u - u[0]
+    A = float(np.dot(du, e) / np.dot(du, du)) if np.dot(du, du) > 0 else 0.0
+    A = max(A, 0.0)
+    nh = float(n[-1])
+    for _ in range(20):
+        nh = (f_high / f0) / math.sqrt(1 + p.B * nh * nh)
+    uh = float(u_of(nh))
+    x1, xh = _xi(gamma, kappa, f0), _xi(gamma, kappa, f_high)
+    a1 = (uh - u[0]) / (xh - x1)
+    a0 = a1 * x1 - u[0]
+    if a1 > 0:
+        A = min(A, s1 / a1)
+    if a0 < 0:
+        A = min(A, s0 / -a0)
+    return max(s0 + A * a0, 0.0), max(s1 - A * a1, 0.0), (lambda nn: A * float(u_of(nn)))
+
+
 def unison_layout(f0: float, n: int | None = None, detune: float = 1.0) -> list[float]:
     """各弦のデチューン [セント]。本数 n を省くとグランドピアノの張り方に合わせて
     E1(41 Hz)未満は1本、G2(約 100 Hz)未満は2本、それより上は3本。
@@ -706,10 +741,16 @@ class Nonlinear:
     energy: bool = False   # 診断用: 1本目の弦の離散エネルギーも書き出す(遅くなる)
 
 
+# "soft"(tension + 弱めた long)の縦の重み。long_gain = 1 では縦の力が 2.5〜6 kHz を +13〜25 dB 足して
+# (balance.py の report.md)、聴いた感想でも「強すぎる」だったので、聴き比べの 3 段(0.1 / 0.2 / 0.35)の中ほど
+LONG_GAIN_SOFT = 0.2
+
+
 def nonlinear_config(x):
     """render_note(nonlinear=x) の x → Nonlinear か None(オフ)。
     False / None / "off" … オフ(以前とビット単位で同じ)
     True / "both"        … 両方(張力の揺れ + 縦振動)
+    "soft"               … 両方、縦の重みを LONG_GAIN_SOFT に弱めたもの(既定の候補)
     "long"               … 縦振動だけ(Bank & Sujbert。横の弦はオフとビット単位で同じ → ピッチグライドなし)
     "tension"            … 張力の揺れだけ(Kirchhoff–Carrier。ピッチグライドと 2 f_n、ファントム倍音はほぼなし)
     Nonlinear(...)       … そのまま"""
@@ -717,6 +758,8 @@ def nonlinear_config(x):
         return None
     if x is True or x == "both":
         return Nonlinear()
+    if x == "soft":
+        return Nonlinear(long_gain=LONG_GAIN_SOFT)
     if x in ("long", "longitudinal"):
         return Nonlinear(tension=False)
     if x == "tension":
@@ -820,7 +863,7 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
                   - 普段弦が当たらない溝のない柔らかい面で打つ → フェルト ×10^(−SOFT_FELT·u)
                 打たれない弦も駒を通じて共鳴して鳴る(una corda 独特の響き)。
     nonlinear : 幾何学的な非線形(張力の揺れ・縦振動・ファントム倍音)。False(既定)なら以前と
-                ビット単位で同じ。True / "both" で両方、"long" で縦振動だけ(ピッチグライドなし)、
+                ビット単位で同じ。True / "both" で両方、"soft" で両方(縦の重み LONG_GAIN_SOFT)、"long" で縦振動だけ(ピッチグライドなし)、
                 "tension" で張力の揺れだけ、Nonlinear(...) で細かく(nonlinear_config、NONLINEAR_DOC)。
                 return_info=True のときは (out, p, sc, hf, nl) を返し、nl は縦の力などの dict
 
