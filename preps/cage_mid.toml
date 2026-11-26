@@ -1,0 +1,32 @@
+# ケージ風: 中音域(C3〜C5)にボルト・ネジ・ゴムを散らす。両端の音域はふつうのピアノのまま。
+# 位置 pos は弦の長さに対する割合 x/L(0 = 鍵盤側、1 = 駒)。ハンマーは約 0.12。
+# 書式は prep_table.py の docstring。確認: python prep_table.py preps/cage_mid.toml
+
+name = "ケージ風(中音域)"
+description = "中音域の白鍵・黒鍵にボルトとゴムを散らした表。鍵ごとに鳴り方が違う"
+
+# 自分のプリセット: bolt を元に、遊びだけ大きく。
+# (prep = [...] を下に続けて書くので、[presets.bolt_rattle] の見出しではなく1行で書く。
+#  TOML では見出しのあとに書いたものは全部その表に入ってしまう)
+presets.bolt_rattle = { base = "bolt", gap = 6e-5, note = "ゆるめのボルト" }
+
+# 1行 = 1仕込み。同じ鍵に何行あっても、全部付く
+prep = [
+  { keys = "C3",  object = "screw_heavy", pos = 0.21 },
+  { keys = "D3",  object = "bolt",        pos = 0.15 },
+  { keys = "Eb3", object = "rubber",      pos = 0.33 },
+  { keys = "F3",  object = "bolt_rattle", pos = 0.19 },
+  { keys = "F3",  object = "rubber_soft", pos = 0.41 },   # ボルト + ゴムを重ねる
+  { keys = "G3",  object = "screw",       pos = 0.26 },
+  { keys = "A3",  object = "washer",      pos = 0.14 },
+  { keys = "Bb3", object = "rubber_hard", pos = 0.25 },   # 1/4 のところを押さえる → 4 の倍数の倍音が残る
+  { keys = "C4",  object = "bolt",        pos = 0.17 },
+  { keys = "C#4", object = "felt",        pos = 0.30 },
+  { keys = "D4",  object = "screw_light", pos = 0.22 },
+  { keys = "E4",  object = "bolt_loose",  pos = 0.16 },
+  { keys = "F#4", object = "rubber",      pos = 0.29 },
+  { keys = "G4",  object = "screw",       pos = 0.18, mass = 6e-3 },  # プリセットの値を上書き
+  { keys = "A4",  object = "washer",      pos = 0.13 },
+  { keys = "B4",  object = "bolt",        pos = 0.21 },
+  { keys = "C5",  object = "rubber_soft", pos = 0.36 },
+]

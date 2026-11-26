@@ -4,3 +4,6 @@ analysis/*.png
 tests_body_data/
 __pycache__/
 *.pyc
+
+# Claude Code のサブエージェントの worktree
+.claude/

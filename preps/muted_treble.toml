@@ -1,0 +1,27 @@
+# 高音(C5〜C7)をフェルトで消音して、ところどころにワッシャー。自分のプリセットと弦の指定の例。
+#
+# strings(どの弦に挟むか)は書けるが、いまの strings.render_note は全弦に同じものを置く作りなので
+# まだ効かない(読み込むと一度だけ注意が出る)。実物の仕込み表の写しとして書いておける。
+
+name = "高音の消音 + ワッシャー"
+
+[presets.mute]
+base = "felt"
+R = 3.0               # フェルトより強く消音
+note = "強い消音"
+
+[presets.tiny_washer]
+base = "washer"
+mass = 3e-4
+gap = 1.5e-5
+
+[[prep]]
+keys = "C5-C7"
+object = "mute"
+pos = 0.45
+
+[[prep]]
+keys = ["D5", "G5", "A5", "D6", "E6"]
+object = "tiny_washer"
+pos = 0.62
+strings = [2, 3]      # 実物では真ん中と右の弦だけ。いまは全弦に置かれる
