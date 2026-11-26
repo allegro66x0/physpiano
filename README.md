@@ -3,6 +3,17 @@
 **最終的な形(目標)**: Synthesizer V や Melodyne のような、スタンドアロンの専用エディタで音を作り、
 DAW のタイムラインに同期して再生する。音色のパラメータ(整音・響板・部屋など)はエディタ上のつまみにする。
 
+## 導入(新しい PC で)
+
+```
+git clone https://github.com/allegro66x0/physpiano.git
+cd physpiano
+python -m pip install -r requirements.txt
+python demo.py        # 初回は numba のコンパイルで数十秒かかる
+```
+
+MIDI ファイルはリポジトリに入れていない(例: アラベスクは手元の `arabesq1.mid` を使う)。
+
 差分法(FDTD)で、硬い弦 + 非線形フェルトのハンマーを解いて鳴らす。
 ゆくゆくは微分音・プリペアドピアノ的な、実験的なピアノ派生音源にする。
 
