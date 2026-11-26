@@ -30,6 +30,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | `body.WARMTH_DB` | 低音のふくらみ | 100〜300 Hz を持ち上げる量 [dB](既定 3) |
 | `to_audio(..., brightness=, wet=, room_size=, lid=, width=)` | 響板・部屋 | 1 kHz より上の傾き、残響の量、部屋の大きさ、蓋、ステレオ幅 |
 | `render_performance(..., resonance=1.0)` | 共鳴弦 | ペダルを踏んだときの共鳴の強さ(物理どおり = 1、0 で共鳴なし) |
+| `render_performance(..., soft=[(t, 0〜1)])` / `Note(una_corda=)` | ソフトペダル | 打つ弦が減り(3本→2本、2本弦は1本を浅く)、フェルトの柔らかい面で打つ。MIDI の CC67。`render_midi.py --soft 1` で固定 |
 
 ## ファイル
 
@@ -54,7 +55,8 @@ python check.py  # 音程・倍音・減衰の数値チェック
 - [x] 1音を2〜3本の弦にして、わずかにずらす(うなり・二段階の減衰)— strings.py
 - [x] 響板をちゃんと作る(モード合成)+ 筐体・蓋・部屋・ステレオ — body.py
 - [x] サスティンペダル・共鳴弦 — sympathetic.py / perform.py
-- [ ] ソフトペダル(una corda)・ソステヌートペダル
+- [x] ソフトペダル(una corda)— strings.render_note(una_corda=)
+- [ ] ソステヌートペダル
 - [ ] 弦の材質・長さ・張力を直接いじれる「ありえないピアノ」パラメータ
 - [ ] Scala(.scl)ファイルで音律を読み込む
 - [ ] リアルタイム化(C++/JUCE で VST3、または AudioWorklet)

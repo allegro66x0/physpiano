@@ -8,6 +8,7 @@
 - ダンパー: 鍵を離した時刻のあとで、ペダルが上がっている最初の時刻に降りる(ペダル 0.5 未満で「上がっている」)。
 - 共鳴弦: 弾いていない弦(既定は 88 鍵の 12 平均律)が駒を通じて鳴る。ペダルを踏むと全部のダンパーが上がり、
   押さえている鍵の弦も上がる。強さは resonance で調整(物理どおり = 1)。
+- ソフトペダル(una corda): soft=[(時刻, 0〜1)] か Note.una_corda。打つ弦が減り、フェルトの柔らかい面で打つ。
 - 微分音: Note.f0 は自由。共鳴弦の並び(string_f0s)も自由に渡せる(例: 19 平均律のピアノ)。
 """
 from __future__ import annotations
@@ -30,6 +31,7 @@ class Note:
     vel: float = 2.5    # ハンマーの速さ [m/s]
     dur: float = 0.5    # 鍵を押さえている長さ [s]
     preps: tuple = field(default_factory=tuple)
+    una_corda: float | None = None  # ソフトペダル 0〜1(None なら soft の値を打鍵した瞬間に読む)
 
 
 def _pedal_array(pedal, n, fs):
@@ -52,12 +54,14 @@ _BANK_CACHE: dict = {}
 
 
 def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonance=1.0,
-                       string_f0s=None, tail=3.0, return_parts=False, **audio_kw):
-    """notes と pedal から音を書き出す(ステレオ)。audio_kw は body.to_audio にそのまま渡す。"""
+                       string_f0s=None, tail=3.0, return_parts=False, soft=(), **audio_kw):
+    """notes と pedal から音を書き出す(ステレオ)。audio_kw は body.to_audio にそのまま渡す。
+    soft: ソフトペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC67)。打鍵した瞬間の値で効く。"""
     if length is None:
         length = max(n.t + n.dur for n in notes) + tail
     n = int(length * fs)
     P = _pedal_array(pedal, n, fs)
+    U = _pedal_array(soft, n, fs)
 
     if string_f0s is None:
         _, string_f0s = piano_keys()
@@ -84,7 +88,8 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
         p = NoteParams(nt.f0, voicing=voicing)
         # ダンパーが降りたら 1 秒で十分消える(T60_release 0.25 s)ので、そこで計算を打ち切る
         dur = (n - i0) / fs if td is None else min((n - i0) / fs, td - nt.t + 1.0)
-        x = render_note(nt.f0, nt.vel, dur, hold=hold, preps=nt.preps, params=p)
+        uc = nt.una_corda if nt.una_corda is not None else float(U[i0])
+        x = render_note(nt.f0, nt.vel, dur, hold=hold, preps=nt.preps, params=p, una_corda=uc)
         F_raw[i0:i0 + len(x)] += x
         F_audio[i0:i0 + len(x)] += bridge_coupling(x, nt.f0)
         # いちばん近い共鳴弦(5 セント以内)を、その音の弦とみなす

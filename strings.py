@@ -343,10 +343,13 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
 # ----------------------------------------------------------------------------
 # 公開関数
 # ----------------------------------------------------------------------------
+SOFT_FELT = 0.5  # ソフトペダルを踏み切ったときに柔らかくなる量(整音 −0.5 相当)
+
+
 def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
                 params: NoteParams | None = None, return_info=False,
                 detune_cents=None, bridge: Bridge | None = None, hammer_spread=0.01,
-                hammer_beta=None):
+                hammer_beta=None, una_corda=0.0):
     """1音を合成して、弦が駒に加える力 [N](全弦の合計)を返す(body.to_audio に渡す)。
 
     f0       : 音高 [Hz](微分音なら好きな値)
@@ -361,6 +364,14 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
                    完全に同時には当たらない)。1% 程度
     hammer_beta : フェルトのヒステリシス β [s](Stulov の近似。1e-5〜1e-4 程度で効く)。
                    None なら p.beta_H(なければ 0)
+    una_corda : ソフトペダルの深さ 0〜1(打鍵した瞬間の値。MIDI の CC67/127)。
+                アクションが横にずれて
+                  - 3本弦: 1本目(いちばん低くずらした弦)を打たなくなる(u に比例して浅く)
+                  - 2本弦: 2本目を浅く打つ(u=1 で深さ 0.4)
+                  - 浅く打つ弦はフェルトの端だけが当たる → 硬さを深さに比例して弱める
+                  - ハンマー全体の質量は同じなので、打つ弦が減った分 1本あたりの質量が増える
+                  - 普段弦が当たらない溝のない柔らかい面で打つ → フェルト ×10^(−SOFT_FELT·u)
+                打たれない弦も駒を通じて共鳴して鳴る(una corda 独特の響き)。
 
     ハンマー・物体・ゴムの位置は、隣り合う2つの格子点に線形補間で配る(格子が粗い高音でも
     打弦位置が連続的に変わる)。
@@ -392,6 +403,17 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     if k * k * stiff / br.M > 0.5:
         raise ValueError("駒の質量が小さすぎて不安定: M を大きくしてください")
 
+    # ソフトペダル: 弦ごとの打つ深さ(1 = いつもどおり、0 = 打たない)
+    u = float(np.clip(una_corda, 0.0, 1.0))
+    depth = [1.0] * S
+    if S >= 3:
+        depth[0] = 1.0 - u
+    elif S == 2:
+        depth[1] = 1.0 - 0.6 * u
+    n_eff = sum(depth)
+    M_strike = p.M_H * S / n_eff                    # 打つ弦が減った分、1本あたりのハンマーが重くなる
+    K_soft = p.K_H * 10 ** (-SOFT_FELT * u)         # 溝のない柔らかい面
+
     Nmax = max(sc.N for sc in schemes)
     ga = np.zeros((S, Nmax + 1))
     gb = np.zeros((S, Nmax + 1))
@@ -411,7 +433,9 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
         cell = p.m_s * sc.h
         v = float(velocity) * (1 + hammer_spread * (((s * 7) % 3) - 1))  # 決まったばらつき
         jh, wh = loc(p.x_hammer)
-        hammers.append((s, jh, wh, p.M_H, p.K_H, p.alpha_H, 0.0, 0.0, True, beta_H, 0.0, -v * k))
+        if depth[s] > 0.02:
+            hammers.append((s, jh, wh, M_strike, K_soft * depth[s], p.alpha_H, 0.0, 0.0, True, beta_H,
+                            0.0, -v * k))
         for q in preps:
             j, wq = loc(q.pos)
             for jj, ww in ((j, wq), (j + 1, 1.0 - wq)):
