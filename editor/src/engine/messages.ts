@@ -1,0 +1,181 @@
+// 画面 ⇄ エンジンのメッセージ(docs/app_design.md §4、例は docs/schema/examples/messages.json)。
+
+import type { Project } from "../model/types";
+
+export const PROTOCOL = 1;
+
+// ---------------------------------------------------------------- 画面 → エンジン
+
+export interface HelloMsg {
+  type: "hello";
+  client: "editor" | "link";
+  protocol: number;
+  project_id: string | null;
+}
+export interface ProjectSetMsg {
+  type: "project.set";
+  rev: number;
+  project: Project;
+}
+export interface ViewMsg {
+  type: "view";
+  start_beat: number;
+  end_beat: number;
+}
+export interface TransportPlayMsg {
+  type: "transport.play";
+  beat: number;
+}
+export interface TransportStopMsg {
+  type: "transport.stop";
+}
+export interface AuditionMsg {
+  type: "audition";
+  key: number;
+  cents: number;
+  vel: number;
+  len_s: number;
+}
+export interface AuditionStopMsg {
+  type: "audition.stop";
+}
+export interface ExportMsg {
+  type: "export";
+  req: string;
+  start_beat: number;
+  end_beat: number;
+}
+
+export type EditorToEngine =
+  | HelloMsg
+  | ProjectSetMsg
+  | ViewMsg
+  | TransportPlayMsg
+  | TransportStopMsg
+  | AuditionMsg
+  | AuditionStopMsg
+  | ExportMsg;
+
+// ---------------------------------------------------------------- エンジン → 画面
+
+export interface HelloOkMsg {
+  type: "hello.ok";
+  engine_version: string;
+  protocol: number;
+  project_id: string | null;
+  sample_rate: number;
+}
+export interface ProjectLoadMsg {
+  type: "project.load";
+  rev: number;
+  project: Project;
+}
+export interface KeyInfo {
+  key: number;
+  f0: number;
+  cents_from_12tet: number;
+}
+export interface TuningKeysMsg {
+  type: "tuning.keys";
+  rev: number;
+  keys: KeyInfo[];
+}
+
+/** §4.3 音符の状態 */
+export type NoteState = "silent" | "waiting" | "draft" | "rendering" | "strings_done";
+export const NOTE_STATES: NoteState[] = ["silent", "waiting", "draft", "rendering", "strings_done"];
+
+/** §4.3 時間の帯の状態 */
+export type CoverageState = "empty" | "draft" | "stale" | "final";
+export type CoverageSpan = [number, number, CoverageState];
+
+export interface StatusMsg {
+  type: "status";
+  rev: number;
+  full: boolean;
+  notes: Record<string, NoteState>;
+  coverage: CoverageSpan[];
+  pending: number;
+  eta_s: number | null;
+}
+export interface TransportMsg {
+  type: "transport";
+  beat: number;
+  playing: boolean;
+  engine_time: number;
+  latency_s: number;
+}
+export interface HostMsg {
+  type: "host";
+  bpm: number;
+  ppq: number;
+  playing: boolean;
+  sample_rate: number;
+}
+export interface BufferMsg {
+  type: "buffer";
+  path: string;
+  generation: number;
+  sample_rate: number;
+  frames: number;
+}
+export interface ExportProgressMsg {
+  type: "export.progress";
+  req: string;
+  fraction: number;
+}
+export interface ExportDoneMsg {
+  type: "export.done";
+  req: string;
+  path: string;
+}
+export interface ExportErrorMsg {
+  type: "export.error";
+  req: string;
+  code: ErrorCode;
+  message: string;
+}
+
+/** §4.4 */
+export type ErrorCode =
+  | "bad_request"
+  | "invalid_project"
+  | "unsupported_format"
+  | "tuning_error"
+  | "prep_error"
+  | "render_error"
+  | "auth"
+  | "replaced"
+  | "host_playing"
+  | "internal";
+
+export interface ErrorMsg {
+  type: "error";
+  code: ErrorCode;
+  message: string;
+  rev?: number;
+  req?: string;
+  path?: string;
+}
+
+export type EngineToEditor =
+  | HelloOkMsg
+  | ProjectLoadMsg
+  | TuningKeysMsg
+  | StatusMsg
+  | TransportMsg
+  | HostMsg
+  | BufferMsg
+  | ExportProgressMsg
+  | ExportDoneMsg
+  | ExportErrorMsg
+  | ErrorMsg;
+
+/** WebSocket とモックで共通の「つなぎ口」 */
+export interface EngineSocket {
+  send(msg: EditorToEngine): void;
+  close(): void;
+  onopen: (() => void) | null;
+  onmessage: ((msg: EngineToEditor) => void) | null;
+  onclose: (() => void) | null;
+}
