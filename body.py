@@ -38,6 +38,11 @@
     - 300 Hz より下に放射効率の傾き(+2 dB/oct)
     - ノックの結合を f0 になめらかに(低音は 1.4 倍)
   測定と聴き比べは tests_bass_board.py(out/bass_board/report.md)、既定が変わらないことは tests_board.py。
+  "v3": v2 の「味」(モードの Q・300 Hz より上の山谷)を残して、腰高・ドンシャリの原因を外したもの
+    - v2 の全帯域 +4 dB の音量合わせをやめ、周波数ごとの音量合わせ(V3_MAKEUP。1.6 kHz より上は v1 と同じか少し低い)
+    - 放射効率の傾きを外す(基音を下げない)、ノックは v1 に近く(低音 1 → 110〜220 Hz で 0.25)
+    - いちばん低いモードだけ山を低く・損失を大きく(V3_PEAK_LOW・V3_ETA_LOW。C2・C3 の 131 Hz の飛び出し)
+  中身は BOARD_SPECS(v2・v3 は同じ組み立て _soundboard_pair_v2 を、値を変えて使う)。切り分けは balance.py。
 """
 from __future__ import annotations
 
@@ -59,8 +64,9 @@ WARMTH_DB = 3.0  # 100〜300 Hz のふくらみ [dB](0 で平ら)の既定値。
 #   "v1": いままでの響板(既定。音はビット単位で変わらない)
 #   "v2": 低中音域を実物に寄せた響板(モードの山谷を深く・非対称に、モードの減衰を Ege ら 2013 の
 #         η ≈ 2.3 % に、低い周波数ほど放射しにくい放射効率、ノックの結合を f0 になめらかに)
+#   "v3": v2 のモードの響きと山谷を残し、高域の持ち上げ・中低音のドン・基音を下げる放射効率を外したもの
+#         (BOARDS は下の BOARD_SPECS から作る)
 BOARD = "v1"
-BOARDS = ("v1", "v2")
 
 # --- v2 の定数 ---------------------------------------------------------------
 V2_ETA = 0.023        # モードの損失係数の平均(Ege, Boutillon, Rébillat 2013: 1〜3 %、平均 2.3 %)。Q ≈ 43
@@ -78,12 +84,55 @@ V2_KNOCK_BASS = 1.4   # 低音(f0 ≤ 110 Hz)のノックの倍率。駒の力�
                       # 響板と側板に伝わる打撃(Askenfelt 1993 の knock / thump。弦のモデルには入っていない)を
                       # 同じ形の力として足す近似(+3 dB)
 
+# --- v3 の定数(v2 の「味」= モードの響きと山谷は残し、腰高・ドンシャリの原因を外す。balance.py の report.md) ---
+# v2 で高域が +3〜4 dB 上がっていたのは、音量合わせの +4 dB(V2_GAIN_DB)が全帯域にかかっていたため
+# (山谷を鋭くして「床」が下がるのは 1 kHz より下だけで、1 kHz より上は v1 と同じ ±6 dB の山谷のまま)。
+# v3 は音量合わせを「床が下がる低中音域だけ」にかけ(V3_MAKEUP)、1 kHz より上は v1 と同じ高さにする。
+V3_RAD_DB_OCT = 0.0   # 放射効率の傾きは外す(G2・A1 の基音を 2.7〜4.5 dB 下げて、基音の細い小さいスピーカーの音にしていた)
+V3_KNOCK_BASS = 1.0   # ノックの倍率は低音で 1(v1 と同じ。v2 の 1.4 は外す)
+V3_KNOCK_F = (110.0, 220.0)  # 1 → 0.25 に下げる f0 の範囲(v1 は 150 Hz で段。v2 の 440 Hz まで引っぱると中音域にドンが乗る)
+# いちばん低いモードだけ(倍音がまばらで、1つのモードが1つの音の基音を持ち上げる帯域)山を低く・損失を大きく。
+# seed 7 の響板は 131.0 Hz に Q 67 のモードがあって、C3 の基音・C2 の2倍音だけが +8.5 dB 飛び出していた
+# (「ドン」と C2・C3 の 40〜150 Hz +5〜7 dB の正体)。300 Hz より上の山谷(v2 の「味」)はそのまま
+V3_PEAK_LOW = (150.0, 300.0, 2.5)   # (f1, f2, dB): f1 以下は山を +2.5 dB まで、f2 で V2_PEAK_DB に戻す
+V3_ETA_LOW = (80.0, 180.0, 0.04)    # (f1, f2, η): f1 以下の損失係数の平均 4 %(Ege ら 2013 の範囲の上側)、f2 で V2_ETA
+# 周波数ごとの音量合わせ [(周波数 Hz, dB), ...](対数の周波数で折れ線、外側は端の値)。v2 の山谷の響板は、
+# 単位エネルギーにそろえると 300 Hz〜1.25 kHz が v1 より 2〜4.6 dB 低く、1.6 kHz より上は v1 と同じ高さ
+# (balance.py の report.md)。v2 はこれを全帯域の +4 dB で戻していたので高域まで +4 dB 上がっていた。
+# v3 は低中音域だけ戻し、160〜300 Hz は少し多め(低音の深み)、150 Hz 以下は控えめ(ドンを足さない)、
+# 2.5 kHz より上は −1.5 dB(弦の打つ時刻のずれで上がる分をならして「今」と同じか少し暗め)
+V3_MAKEUP = ((63.0, 1.5), (100.0, 1.5), (160.0, 3.5), (300.0, 4.0), (800.0, 4.0), (1000.0, 2.0),
+             (1250.0, 1.0), (1600.0, 0.0), (2500.0, -1.5))
+
+# 響板の版ごとの中身(v1 以外)。キーは _soundboard_pair_v2 などが読む:
+#   eta        : モードの損失係数の平均(None なら v1 の Q)
+#   peak, dip  : 低中音域(600 Hz 以下)の山の上限・谷の下限 [dB]
+#   smooth_mix : なめらかな成分の振幅比
+#   rad        : 放射効率の傾き (dB/oct, 折れ点 Hz)。傾き 0 なら足さない
+#   knock      : ノックの (低音の倍率, (f0 の下, 上))
+#   gain_db    : 全帯域の音量合わせ [dB]
+#   makeup     : 周波数ごとの音量合わせ [(Hz, dB), ...](None ならなし。1 kHz より上の高さは変えない使い方)
+#   length     : モードを足す長さ [s]
+BOARD_SPECS = {
+    "v2": dict(eta=V2_ETA, peak=V2_PEAK_DB, dip=V2_DIP_DB, smooth_mix=V2_SMOOTH_MIX,
+               rad=(V2_RAD_DB_OCT, V2_RAD_F), knock=(V2_KNOCK_BASS, V2_KNOCK_F), gain_db=V2_GAIN_DB,
+               makeup=None, length=V2_LENGTH),
+    "v3": dict(eta=V2_ETA, peak=V2_PEAK_DB, dip=V2_DIP_DB, smooth_mix=V2_SMOOTH_MIX,
+               rad=(V3_RAD_DB_OCT, V2_RAD_F), knock=(V3_KNOCK_BASS, V3_KNOCK_F), gain_db=0.0,
+               makeup=V3_MAKEUP, length=V2_LENGTH, peak_low=V3_PEAK_LOW, eta_low=V3_ETA_LOW),
+}
+BOARDS = ("v1",) + tuple(BOARD_SPECS)
+
 
 def _board(board):
     b = BOARD if board is None else str(board)
-    if b not in BOARDS:
-        raise ValueError(f"board は {BOARDS} のどれか(渡されたのは {board!r})")
+    if b != "v1" and b not in BOARD_SPECS:
+        raise ValueError(f"board は {('v1',) + tuple(BOARD_SPECS)} のどれか(渡されたのは {board!r})")
     return b
+
+
+def _spec(board):
+    return BOARD_SPECS[board]
 
 
 def _target_db(f, brightness=0.0, warmth_db=None, board="v1"):
@@ -112,11 +161,13 @@ def _target_db(f, brightness=0.0, warmth_db=None, board="v1"):
     # 低音の深み: 響板の低いモード群がよく鳴る 100〜300 Hz を少し持ち上げる(warmth_db、省けば WARMTH_DB)
     w = WARMTH_DB if warmth_db is None else float(warmth_db)
     db += w * np.exp(-0.5 * (np.log2(f / 160.0) / 0.9) ** 2)
-    if board == "v2":
+    if board != "v1":
         # 放射効率: コインシデンス(1〜2 kHz)より下の板は放射しにくく、低いほど弱い(Suzuki 1986 の
         # 小型グランドの測定)。400 Hz 以上の上がり(+3・+6 dB/oct)は v1 と同じで、それより下の
-        # 平らだった帯域に V2_RAD_DB_OCT の傾きを足す(60 Hz より下は双極子・ハイパスに任せる)
-        db -= V2_RAD_DB_OCT * np.clip(np.log2(V2_RAD_F / f), 0, np.log2(V2_RAD_F / 60.0))
+        # 平らだった帯域に傾き(v2 は V2_RAD_DB_OCT)を足す(60 Hz より下は双極子・ハイパスに任せる)
+        slope, rf = _spec(board)["rad"]
+        if slope:
+            db -= slope * np.clip(np.log2(rf / f), 0, np.log2(rf / 60.0))
     return db
 
 
@@ -134,11 +185,18 @@ def _modes(fs, seed, fmax=16000.0, f1=55.0, density=0.05, board="v1"):
         fm.append(fm[-1] + (0.5 + rng.random()) / density)
     fm = np.array(fm)
     fm = fm[fm < min(fmax, fs * 0.45)]
-    if board == "v2":
+    eta = None if board == "v1" else _spec(board)["eta"]
+    if eta is not None:
         # 実測の損失係数(Ege ら 2013、アップライトの響板の 55 個のモード): 1〜3 %、平均 2.3 %、
         # 周波数による系統的な変化は小さく、ばらつきが大きい。→ η = V2_ETA·r(r はカイ二乗 / 自由度)
         r = np.random.default_rng(seed + 50).chisquare(V2_ETA_DOF, len(fm)) / V2_ETA_DOF
-        Q = 1.0 / np.clip(V2_ETA * r, 0.015, 0.05)
+        el = _spec(board).get("eta_low")
+        if el:
+            # いちばん低いモードだけ損失を大きく: (f1, f2, η) で f1 以下 η → f2 で eta(対数で)
+            f1, f2, e1 = el
+            eta = np.interp(np.log(fm), np.log([f1, f2]), [e1, eta])
+            return fm, 1.0 / np.clip(eta * r, 0.015, max(0.05, 2.0 * e1))
+        Q = 1.0 / np.clip(eta * r, 0.015, 0.05)
         return fm, Q
     # 低いモードは Q を下げて帯域を広げる(Q=40 だと 55 Hz で帯域 1.4 Hz しかなく、
     # たまたまモードに当たった倍音だけが +20 dB 飛び出していた)
@@ -237,7 +295,7 @@ def _smooth_logdb(db, fr, frac=2):
     return (cs[hi] - cs[lo]) / (hi - lo)
 
 
-def _shape_fine_structure_v2(h, fs, brightness=0.0, warmth_db=None, out_len=None):
+def _shape_fine_structure_v2(h, fs, brightness=0.0, warmth_db=None, out_len=None, board="v2"):
     """v2: 山谷を「山は深く・谷は浅く」の非対称に整えて、包絡を目標 T(f) に戻す。
 
     実物の響板は低中音域(100〜600 Hz)でモードがまばら(モードの重なり 30〜70 %、Ege ら 2013)で、
@@ -252,12 +310,17 @@ def _shape_fine_structure_v2(h, fs, brightness=0.0, warmth_db=None, out_len=None
     fr = np.fft.rfftfreq(nfft, 1 / fs)
     frc = np.maximum(fr, 1.0)
     mag = 20 * np.log10(np.abs(H) + 1e-300)
-    tgt = _target_db(frc, brightness, warmth_db, "v2")
+    sp = _spec(board)
+    tgt = _target_db(frc, brightness, warmth_db, board)
     floor = _smooth_logdb(mag, fr, frac=2)
     dev = mag - floor
     lf = np.log(frc)
-    hi = np.interp(lf, np.log([600.0, 1000.0]), [V2_PEAK_DB, FINE_LIMIT_DB])
-    lo = np.interp(lf, np.log([600.0, 1000.0]), [V2_DIP_DB, FINE_LIMIT_DB])
+    hi = np.interp(lf, np.log([600.0, 1000.0]), [sp["peak"], FINE_LIMIT_DB])
+    lo = np.interp(lf, np.log([600.0, 1000.0]), [sp["dip"], FINE_LIMIT_DB])
+    if sp.get("peak_low"):
+        # いちばん低いモード(倍音のまばらな最低音域・ノック)だけ山を低く: (f1, f2, dB) で f1 以下 dB → f2 で peak
+        f1, f2, pl = sp["peak_low"]
+        hi = np.minimum(hi, np.interp(lf, np.log([f1, f2]), [pl, sp["peak"]]))
     new_db = floor + np.where(dev > 0, hi * np.tanh(dev / hi), lo * np.tanh(dev / lo))
     # 包絡(パワーの 1/3 オクターブ平均)を目標に戻す。補正は 1/2 オクターブでならして山谷を崩さない
     for _ in range(2):
@@ -287,11 +350,12 @@ def _soundboard_pair(fs=FS, seed=7, length=None, brightness=0.0, warmth_db=None,
     2) 実測した 1/3 オクターブの包絡が目標 T(f) に合うよう、各モードの振幅を補正する
        (細かい山谷=響板の個性はそのまま残る)
     3) 微分して音圧にする(T(f) は「微分した力」に対する特性なので、全体で力 → 音圧 = T·ω)
-    board: "v1"(None なら BOARD)/ "v2"。length は省くと v1 = 1.5 s、v2 = V2_LENGTH
+    board: "v1"(None なら BOARD)/ "v2" / "v3"。length は省くと v1 = 1.5 s、v2・v3 = BOARD_SPECS の length
     """
     board = _board(board)
-    if board == "v2":
-        return _soundboard_pair_v2(fs, seed, V2_LENGTH if length is None else length, brightness, warmth_db)
+    if board != "v1":
+        return _soundboard_pair_v2(fs, seed, _spec(board)["length"] if length is None else length, brightness,
+                                   warmth_db, board)
     length = 1.5 if length is None else length
     warmth_db = WARMTH_DB if warmth_db is None else float(warmth_db)
     key = ("sb", fs, seed, length, brightness, warmth_db)
@@ -345,21 +409,37 @@ def _soundboard_pair(fs=FS, seed=7, length=None, brightness=0.0, warmth_db=None,
     return out
 
 
-def _soundboard_pair_v2(fs, seed, length, brightness, warmth_db):
-    """v2 の響板(_soundboard_pair の流れは同じ。違うのは次の4つ)。
+def _makeup_fir(fs, points, ntaps=2047):
+    """周波数ごとの音量合わせ [(Hz, dB), ...] の最小位相 FIR(対数の周波数で折れ線、外側は端の値)。"""
+    from scipy.signal import firwin2, minimum_phase
+    fr = np.linspace(0, fs / 2, 512)
+    fx = np.log([p[0] for p in points])
+    gx = [p[1] for p in points]
+    g = 10 ** (np.interp(np.log(np.maximum(fr, 1.0)), fx, gx) / 20)
+    # minimum_phase(homomorphic)は振幅の平方根を返すので、2乗した特性で設計する
+    lin = firwin2(ntaps, fr, g ** 2, fs=fs)
+    return minimum_phase(lin, method="homomorphic", n_fft=1 << 16)
+
+
+def _soundboard_pair_v2(fs, seed, length, brightness, warmth_db, board="v2"):
+    """v1 以外の響板(_soundboard_pair の流れは同じ。中身は BOARD_SPECS[board])。v2 で v1 と違うのは:
       - モードの Q: 実測の損失係数 η ≈ 2.3 %(ばらつきあり)。v1 は Q 10〜30(低いほど小さく)
       - 目標 T(f): 300 Hz より下に放射効率の傾き(V2_RAD_DB_OCT)
       - なめらかな成分を少なく(V2_SMOOTH_MIX)
       - 山谷は非対称に整える(_shape_fine_structure_v2。v1 は 300 Hz 以下を ±1.5 dB に潰していた)
+      - 全帯域の音量合わせ V2_GAIN_DB
+    v3 はこのうち放射効率の傾きを外し、音量合わせを低中音域だけ(makeup)にする。
+    makeup は「なしで単位エネルギーに正規化した」応答にかける(1 kHz より上の高さが makeup で動かない)。
     """
+    sp = _spec(board)
     warmth_db = WARMTH_DB if warmth_db is None else float(warmth_db)
-    key = ("sb", "v2", fs, seed, length, brightness, warmth_db)
+    key = ("sb", board, fs, seed, length, brightness, warmth_db)
     if key in _CACHE:
         return _CACHE[key]
-    fm, Q = _modes(fs, seed, board="v2")
+    fm, Q = _modes(fs, seed, board=board)
     tau = Q / (np.pi * fm)
     density = 0.05
-    vt = lambda f: _velocity_target_db(f, brightness, warmth_db, "v2")
+    vt = lambda f: _velocity_target_db(f, brightness, warmth_db, board)
     env = 10 ** (vt(fm) / 20) * np.sqrt(1.0 / (density * tau))
     n = int(length * fs)
     nfft = 1 << int(np.ceil(np.log2(n)))
@@ -370,7 +450,7 @@ def _soundboard_pair_v2(fs, seed, length, brightness, warmth_db):
     zc = cplx()
     rho = np.interp(np.log(fm), np.log([300.0, 3000.0]), [0.9, 0.3])
     zs = [rho * zc + np.sqrt(1 - rho**2) * cplx() for _ in range(2)]
-    smooth = _smooth_component(fs, brightness, warmth_db=warmth_db, board="v2")
+    smooth = _smooth_component(fs, brightness, warmth_db=warmth_db, board=board)
     out_len = length + 0.5
     nout = int(out_len * fs)
     nf = int(0.1 * fs)
@@ -389,12 +469,15 @@ def _soundboard_pair_v2(fs, seed, length, brightness, warmth_db):
         h = _sum_modes(nout, float(fs), fm, tau, a, ph)
         h = np.diff(h, prepend=0.0) * fs     # 響板の速度 → 音圧(×jω)
         h /= np.sqrt(np.sum(h**2))
-        h[: len(smooth)] += V2_SMOOTH_MIX * smooth / np.sqrt(np.sum(smooth**2))
-        h = _shape_fine_structure_v2(h, fs, brightness, warmth_db, out_len)
+        h[: len(smooth)] += sp["smooth_mix"] * smooth / np.sqrt(np.sum(smooth**2))
+        h = _shape_fine_structure_v2(h, fs, brightness, warmth_db, out_len, board)
         h[-nf:] *= fade
         res.append(h)
     out = np.stack(res, axis=1)
-    out *= 10 ** (V2_GAIN_DB / 20) / np.sqrt(np.sum(out**2) / 2)
+    out *= 10 ** (sp["gain_db"] / 20) / np.sqrt(np.sum(out**2) / 2)
+    if sp.get("makeup"):
+        mk = _makeup_fir(fs, sp["makeup"])
+        out = np.stack([fftconvolve(out[:, c], mk)[: len(out)] for c in range(2)], axis=1)
     _CACHE[key] = out
     return out
 
@@ -519,9 +602,10 @@ def knock_gain(f0, knock=None, board=None):
     k = 0.25 if knock is None else float(knock)
     if f0 is None:
         return 1.0
-    if _board(board) == "v2":
-        a, b = V2_KNOCK_F
-        return float(np.interp(np.log(f0), np.log([a, b]), [V2_KNOCK_BASS, k]))
+    b_ = _board(board)
+    if b_ != "v1" and _spec(b_)["knock"] is not None:
+        bass, (a, b) = _spec(b_)["knock"]
+        return float(np.interp(np.log(f0), np.log([a, b]), [bass, k]))
     return 1.0 if f0 <= 150 else k
 
 
@@ -531,17 +615,18 @@ def bridge_coupling(x, f0, knock=None, fs=FS, board=None):
     高音の駒は響板の端に近く、低いモードの腹から外れている。f0 の半分より下
     (ハンマーが押している間の準静的な力 = ノック音)を knock_gain(f0, knock, board) 倍にする
     (knock の既定は 0.25)。和音を混ぜる前に1音ずつかけ、混ぜたものを to_audio に渡す使い方を想定。
-    v1(既定): f0 が 150 Hz 以下なら何もしない。v2: 倍率は knock_gain(低音は 1 より大きい)。
+    v1(既定): f0 が 150 Hz 以下なら何もしない。v2・v3: 倍率は knock_gain(v2 は低音で 1 より大きい)。
     """
     x = np.asarray(x, dtype=np.float64)
     if f0 is None:
         return x
-    if _board(board) == "v1":
+    b_ = _board(board)
+    if b_ == "v1" or _spec(b_)["knock"] is None:
         if f0 <= 150:
             return x
         knock = 0.25 if knock is None else knock
     else:
-        knock = knock_gain(f0, knock, "v2")
+        knock = knock_gain(f0, knock, b_)
         if knock == 1.0:
             return x
     fc = min(0.5 * f0, fs * 0.2)
@@ -565,7 +650,7 @@ def to_audio(x, fs=FS, wet=0.3, room_size=1.0, lid=1.0, width=1.0, brightness=0.
                  (ハンマーが押している間の準静的な力 = ノック音)を knock 倍に弱める。
                  和音をまとめて通すとき(f0=None)はかけない
     warmth_db  : 100〜300 Hz のふくらみ [dB](None なら WARMTH_DB = 3)。IR のキャッシュの鍵にも入る
-    board      : 響板の版 "v1" / "v2"(None なら BOARD = "v1")。IR のキャッシュの鍵にも入る
+    board      : 響板の版 "v1" / "v2" / "v3"(None なら BOARD = "v1")。IR のキャッシュの鍵にも入る
     """
     board = _board(board)
     x = np.asarray(x, dtype=np.float64)

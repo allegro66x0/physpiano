@@ -56,30 +56,72 @@ class StringBank:
     gain: np.ndarray       # モードごとの出力係数 2 m_s γ²
 
 
-def build_bank(f0s, fs=FS, voicing=0.0, fmax=10000.0, kmax=40) -> StringBank:
+def _grid_partials(ip, fc, fs, os_, nmax):
+    """弾いた弦(strings.render_note)と同じ格子の、倍音 1..nmax の周波数 [Hz](損失なしの分散関係)。
+    格子の基音は fc ちょうど(γ を補正してある)で、上の倍音には離散化の分散(連続の式より少し低い)が入る。"""
+    from strings import _tune_at
+    sc = _tune_at(ip, fs, os_, fc)
+    out = []
+    for n in range(1, min(nmax, sc.N - 1) + 1):
+        lam = (4 / sc.h**2) * math.sin(math.pi * n * sc.h / 2) ** 2
+        arg = (sc.k / 2) * math.sqrt(sc.gamma**2 * lam + sc.kappa**2 * lam**2)
+        if arg >= 1.0:
+            break
+        out.append(2 * math.asin(arg) / sc.k / (2 * math.pi))
+    return out
+
+
+def build_bank(f0s, fs=FS, voicing=0.0, fmax=10000.0, kmax=40, loss2=None, tune2=None) -> StringBank:
+    """共鳴弦のモードの並び。
+    loss2 : 弦の減衰の直し(strings.end_loss_layer と同じ形の損失を、モードの減衰に strings.end_loss_modal で
+            入れる)。None なら NoteParams の版(params.TONE_VERSION)の値。False なら以前とビット単位で同じ
+    tune2 : 倍音の周波数を弾いた弦とそろえる(NoteParams.sym_tune2。None なら版の値)。
+            False(版 1〜3)は n·f0·√(1 + B n²) で、基音が f0·√(1 + B) と弾いた弦より高い(C6 +1.9、C7 +4.8 セント)。
+            また弾いた弦(差分法)の倍音は格子の分散で連続の式より少し低い(C5 の 4 倍音で −2.8 セント)。
+            True では弾いた弦と同じ格子(strings._tune_at、同じ os)の固有振動数を使う"""
+    from dataclasses import replace
     k = 1.0 / fs
     grp, cth, rf, gn = [], [], [], []
     sig_d = []
     for g, f0 in enumerate(f0s):
         p = NoteParams(float(f0), voicing=voicing)
+        l2 = bool(getattr(p, "loss2", False)) if loss2 is None else bool(loss2)
+        t2 = bool(getattr(p, "sym_tune2", False)) if tune2 is None else bool(tune2)
         cents = unison_layout(p.f0, p.n_strings)
         ip = internal_params(p)
         gamma = 2 * p.f0
         kappa = gamma * math.sqrt(p.B) / math.pi
         s0, s1 = _loss_coeffs(gamma, kappa, ip.T60_low, p.f0, ip.T60_high, max(p.f_high, 2 * p.f0))
         br = default_bridge(p.f0, p, len(cents))
+        extra = None
+        if l2:
+            from strings import end_loss_modal  # (使うときだけ読む: 古い strings.py と組み合わせるテストのため)
+            s0, s1, extra = end_loss_modal(ip, br, gamma, kappa, s0, s1)
         Z0 = 2.0 * p.m_s * p.f0
         sig_b0 = 2.0 * p.f0 * Z0 / br.R
         sig_d.append(3 * math.log(10) / p.T60_release)
+        os_ = None
+        if t2:
+            from strings import tune_scheme
+            # render_note と同じ: 全弦で共通の時間刻み(いちばん細かいものに合わせる)
+            os_ = max(tune_scheme(replace(ip, f0=p.f0 * 2 ** (c / 1200))).os for c in cents)
         for c in cents:
             fc = p.f0 * 2 ** (c / 1200)
+            fgrid = _grid_partials(ip, fc, fs, os_, kmax) if t2 else None
             for n in range(1, kmax + 1):
-                fn = n * fc * math.sqrt(1 + p.B * n * n)
+                if t2:
+                    if n > len(fgrid):
+                        break
+                    fn = fgrid[n - 1]
+                else:
+                    fn = n * fc * math.sqrt(1 + p.B * n * n)
                 if fn > min(fmax, fs * 0.45):
                     break
                 w = 2 * math.pi * fn
                 xi = (-gamma**2 + math.sqrt(gamma**4 + 4 * kappa**2 * w**2)) / (2 * kappa**2)
                 sig = s0 + s1 * xi + sig_b0 / (1 + (w * br.M / br.R) ** 2)
+                if extra is not None:
+                    sig += extra(n)
                 grp.append(g)
                 cth.append(math.cos(w * k))
                 rf.append(math.exp(-sig * k))

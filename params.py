@@ -107,12 +107,20 @@ _T60H = _curve([1.6, 1.7, 1.8, 2.0, 1.6, 1.1, 0.6, 0.3])
 #   2 : 損失 + ハンマー
 #   3 : 損失 + ハンマー + 打つ時刻のずれ 0.15 ms(ヒステリシスは G2 のアタックの 2〜5 kHz を減らさず、
 #       持続音を暗くするだけだったので入れない。bass_strings.py の report.md)
+#   4 : 損失 + 打弦位置だけ(hammer_pos2)+ 打つ時刻のずれ 0.15 ms。版 3 の hammer2 は 1〜6 kHz を
+#       +2〜5 dB 上げて腰高にしていた(フェルトを硬く・1本あたりを軽くした分。balance.py の report.md)ので、
+#       質量・フェルト・指数は版 1 のまま、8 番目の倍音が消えないようにする打弦位置 1/8.6 だけを残す
+# hammer_pos2 : 打弦位置だけを版 2 の値(_XH2)にする(hammer2 が True なら hammer2 のほうが効く)
+# sym_tune2   : 共鳴弦(sympathetic.build_bank)の倍音の周波数を弾いた弦の格子にそろえる(版 4。
+#               版 1〜3 の共鳴弦は基音が f0·√(1+B) と高く、格子の分散も入っていない)
+#   版 4 の共鳴弦は loss2 も弾いた弦と同じ形(perform.render_performance が tone の版から選ぶ)
 # ----------------------------------------------------------------------------
 TONE_VERSION = 1
 TONE_PRESETS = {
     1: dict(loss2=False, hammer2=False, beta_H=0.0, strike_spread=0.0),
     2: dict(loss2=True, hammer2=True, beta_H=0.0, strike_spread=0.0),
     3: dict(loss2=True, hammer2=True, beta_H=0.0, strike_spread=0.15e-3),
+    4: dict(loss2=True, hammer2=False, hammer_pos2=True, beta_H=0.0, strike_spread=0.15e-3, sym_tune2=True),
 }
 
 # 版 2 のハンマー(hammer2。A0〜C4 を見直し、C5 から上は版 1 と同じ値。C4 はフェルトだけ 50 → 55 N で、
@@ -180,6 +188,8 @@ class NoteParams:
     hammer2: bool = None  # type: ignore[assignment]      # ハンマーの直し(_MH_TOTAL2 など)
     beta_H: float = None  # type: ignore[assignment]      # フェルトのヒステリシス β [s]
     strike_spread: float = None  # type: ignore[assignment]  # 複弦を打つ時刻のずれ [s]
+    hammer_pos2: bool = None  # type: ignore[assignment]  # 打弦位置だけ版 2 の値(_XH2)に
+    sym_tune2: bool = None  # type: ignore[assignment]    # 共鳴弦の倍音を弾いた弦の格子にそろえる
 
     def __post_init__(self):
         f0 = self.f0
@@ -216,7 +226,7 @@ class NoteParams:
             # 整音: voicing=+1 で中高音のフェルト ×10、-1 で ×1/10(低音は控えめ)
             self.K_H = (_F1MM2 if v2 else _F1MM)(f0) * 10 ** v / (1e-3) ** self.alpha_H
         if self.x_hammer is None:
-            self.x_hammer = (_XH2 if v2 else _XH)(f0) * self.strike
+            self.x_hammer = (_XH2 if (v2 or self.hammer_pos2) else _XH)(f0) * self.strike
 
 
 # ----------------------------------------------------------------------------
