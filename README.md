@@ -55,6 +55,20 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | sympathetic.py | 共鳴弦(弾いていない弦を倍音ごとの共振器で表し、駒と双方向に結合)。出力はペダルで増えた分だけ |
 | perform.py | 演奏(音の並び + サスティンペダル)を書き出す。`Note(t, f0, vel, dur)`、ペダルは (時刻, 0〜1) |
 | midi_io.py / render_midi.py | MIDI(ノート + CC64)を読んで書き出す。`python render_midi.py song.mid out.wav --start 0 --end 20` |
+| tuning.py | Scala の音律(.scl)と鍵盤の割り当て(.kbm)→ 鍵ごとの周波数。`scales/` に例(12・19 平均律、1/4 コンマ・ミーントーン、5 限界の純正律、A4 = 440 Hz の .kbm)。確認は `python tests_tuning.py` |
+
+## 音律(Scala)
+
+```
+python render_midi.py song.mid out.wav --scl scales/19edo.scl
+python render_midi.py song.mid out.wav --scl scales/ji_5limit.scl --kbm scales/a440.kbm
+```
+
+- 鍵の周波数と、共鳴弦の並び(88 鍵 = MIDI 21〜108 のうち鳴る鍵)の両方が音律に合う。ペダルを踏むと、その音律の弦が共鳴する。
+- `.kbm` なしなら MIDI 60 = 261.6256 Hz(12 平均律の C4)を 0 段目にして、1鍵 = 1段で並べる(Surge と同じ)。
+  12 音の音律を A4 = 440 Hz に合わせたいときは `scales/a440.kbm`。
+- `.kbm` で 'x' にした鍵と、16〜5000 Hz の外になる鍵は鳴らさない(とばした数を表示する)。
+- Python から: `tu = load_tuning("x.scl", "y.kbm")` → `tu.hz(69)`、共鳴弦は `render_performance(..., string_f0s=render_midi.string_f0s_for(tu))`。
 
 ## 次にやること(候補)
 
@@ -69,5 +83,5 @@ python check.py  # 音程・倍音・減衰の数値チェック
 - [x] ソフトペダル(una corda)— strings.render_note(una_corda=)
 - [ ] ソステヌートペダル
 - [ ] 弦の材質・長さ・張力を直接いじれる「ありえないピアノ」パラメータ
-- [ ] Scala(.scl)ファイルで音律を読み込む
+- [x] Scala(.scl / .kbm)で音律を読み込む(共鳴弦の並びも音律に合わせる)— tuning.py
 - [ ] リアルタイム化(C++/JUCE で VST3、または AudioWorklet)
