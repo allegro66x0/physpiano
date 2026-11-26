@@ -1,0 +1,439 @@
+"""弦の時間発展(担当: 弦)。
+
+硬い弦の FDTD、ハンマー・プリペアド物体との接触、複弦と駒の連成、出力(駒に加わる力)。
+
+複弦と駒(Weinreich 1977 の考え方):
+  1音は 1〜3 本の弦(f0 の関数、unison_layout)。各弦はわずかにデチューンする。
+  すべての弦の x=1 端は 1 つの駒(質量 M_b・ばね K_b・抵抗 R_b)につながっていて、
+  駒は弦から受ける力で動き、その動きがまた弦の端を動かす。
+    - 弦が同位相で振れる成分(ハンマー直後)は駒を強く押して、抵抗 R_b でエネルギーを
+      失う → 速い初期減衰(prompt sound)
+    - デチューンで位相がずれていくと、駒を押し合って打ち消す成分(逆位相)が増え、
+      駒にほとんどエネルギーを渡さない → 長い余韻(aftersound)
+  R_b は響板の入力インピーダンス(実数部)にあたる。params の T60_low/T60_high は
+  弦そのものの内部損失として扱い、駒での損失はそれに上乗せされる。
+
+離散化:
+  弦の内部は以前と同じ陽解法。駒の変位 w は弦の端の境界値として使い(u[N] = w)、
+  駒自身のばね・抵抗は半陰的(台形)、弦からの力は陽的に与える。駒の質量は1格子点ぶんの
+  弦の質量よりはるかに大きいので、この結合は安定(念のため render_note で条件を確認)。
+
+プリペアド(preps)は「すべての弦」に同じものを1つずつ置く(ゴムを各弦に挟む、
+ボルトを各弦に1個ずつ、のイメージ)。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import math
+
+import numpy as np
+from numba import njit
+
+from params import FS, NoteParams, Prep  # noqa: F401
+
+
+# ----------------------------------------------------------------------------
+# 複弦と駒のパラメータ(f0 の連続関数。微分音でもそのまま使える)
+# ----------------------------------------------------------------------------
+@dataclass
+class Bridge:
+    """駒(+響板の入力インピーダンス)。
+
+    M : 実効質量 [kg]      — 高い周波数で駒が重く(動きにくく)なる → 高次倍音が駒で失われにくい
+    K : ばね [N/m]          — 低い周波数での響板の剛性
+    R : 抵抗 [N·s/m]        — 響板にエネルギーを渡す(初期減衰の速さを決める)
+    """
+
+    M: float
+    K: float
+    R: float
+
+
+# params の T60_low は「初期の減衰と余韻をならした値」。複弦では次のように割り振る:
+#   初期(n 本が同位相、駒で強く失う)の T60 = PROMPT × T60_low
+#   余韻(弦の内部損失だけ)の T60         = AFTER  × T60_low
+# 単弦は余韻の段がないので、全体が T60_low になるようにする。
+PROMPT = 0.6
+AFTER = 1.5
+HIGH_AFTER = 1.2  # 高い倍音(T60_high)の内部損失の伸ばし方(駒の質量で高域は駒損失が小さい)
+
+
+def internal_params(p: NoteParams) -> NoteParams:
+    """弦の内部損失に使う T60(余韻の長さ)を入れた NoteParams。"""
+    T_low = AFTER * p.T60_low
+    T_high = min(HIGH_AFTER * p.T60_high, 0.5 * T_low)
+    return replace(p, T60_low=T_low, T60_high=T_high)
+
+
+def default_bridge(f0: float, p: NoteParams | None = None, n_strings: int = 3) -> Bridge:
+    """駒(響板の入力インピーダンス)を、弦の特性インピーダンス Z0 との比で決める。
+
+    抵抗 R で終端された弦1本の振幅の減衰率は σ_b ≈ 2 f0 Z0 / R(Z0 = μc = 2 m_s f0)。
+    「駒だけによる1本あたりの T60」を T_b として R = 2 f0 Z0 T_b / (3 ln10)。
+    n 本が同位相のときの減衰は n/T_b + 1/T_内部 なので、
+        n ≥ 2: T_b = n·T60_low とすると 初期 = PROMPT·T60_low(0.6)、余韻 = AFTER·T60_low(1.5)
+        n = 1: 1/T_b + 1/(AFTER·T60_low) = 1/T60_low となる T_b(= 3·T60_low)
+    Z0 が大きい低音の巻線弦でも T60 の比が保たれる(R が Z0 に比例する)。
+    M = 0.2 kg、K は駒の共振が 40 Hz になる値。高い周波数では質量が効いて駒が重くなり、
+    高次倍音は駒でエネルギーを失いにくくなる。
+    """
+    p = p or NoteParams(f0)
+    Z0 = 2.0 * p.m_s * f0
+    T = p.T60_low
+    if n_strings >= 2:
+        T_b = n_strings * T * (1.0 / (1.0 / PROMPT - 1.0 / AFTER))  # = n·T(PROMPT=0.6, AFTER=1.5)
+    else:
+        T_b = 1.0 / (1.0 / T - 1.0 / (AFTER * T))
+    R = 2.0 * f0 * Z0 * T_b / (3.0 * math.log(10))
+    M = 0.2
+    K = M * (2 * math.pi * 40.0) ** 2
+    return Bridge(M=M, K=K, R=float(R))
+
+
+def unison_layout(f0: float, n: int | None = None) -> list[float]:
+    """各弦のデチューン [セント]。本数 n を省くとグランドピアノの張り方に合わせて
+    E1(41 Hz)未満は1本、G2(約 100 Hz)未満は2本、それより上は3本。
+    デチューン幅 d は中音域で約 1 セント、高音ほど少し広く(上限 2 セント)。
+    ただし周波数差で最低 0.1 Hz は離す(低音でセントだけで決めると、うなりの周期が
+    数十秒になって余韻の段が音の中に現れないため)。上限 3 セント。
+    3本は対称にせず少しずらす(実際の調律でも完全にはそろわない)。"""
+    d = float(np.clip(1.0 + 0.3 * math.log2(f0 / 261.63), 0.5, 2.0))
+    d_floor = 1200 * math.log2(1 + 0.1 / f0)
+    d = min(max(d, d_floor), 3.0)
+    if n is None:
+        n = 1 if f0 < 41.0 else (2 if f0 < 100.0 else 3)
+    if n <= 1:
+        return [0.0]
+    if n == 2:
+        return [-0.5 * d, 0.5 * d]
+    base = [-d, 0.15 * d, 0.85 * d]
+    return base + [(-0.5 + 0.37 * i) * d for i in range(n - 3)]
+
+
+# ----------------------------------------------------------------------------
+# 離散化の設計: 格子幅・減衰係数・音程補正
+# ----------------------------------------------------------------------------
+def _loss_coeffs(gamma, kappa, T60_low, f_low, T60_high, f_high):
+    """Bilbao "Numerical Sound Synthesis" (7.29) の σ0, σ1。"""
+    def xi(f):
+        w = 2 * math.pi * f
+        return (-gamma**2 + math.sqrt(gamma**4 + 4 * kappa**2 * w**2)) / (2 * kappa**2)
+
+    # 振幅の減衰率 σ(ω) = σ0 + σ1 ξ(ω)、T60 = 3 ln10 / σ
+    x1, x2 = xi(f_low), xi(f_high)
+    L = 3 * math.log(10)
+    c = L / (x2 - x1)
+    s0 = c * (x2 / T60_low - x1 / T60_high)
+    s1 = c * (-1 / T60_low + 1 / T60_high)
+    if s0 < 0:  # 2点を同時に満たせないときは基音の T60 を優先
+        s0 = 0.0
+        s1 = L / (T60_low * x1)
+    return s0, max(s1, 0.0)
+
+
+@dataclass
+class Scheme:
+    k: float
+    os: int
+    N: int
+    h: float
+    gamma: float
+    kappa: float
+    s0: float
+    s1: float
+    f1_discrete: float
+
+
+def _tune_at(p: NoteParams, fs, os, f_target=None) -> Scheme:
+    f_target = p.f0 if f_target is None else f_target
+    k = 1.0 / (fs * os)
+    gamma = 2 * f_target
+    ratio = math.sqrt(p.B) / math.pi  # κ/γ を一定に保つ(= B を保つ)
+    N = 2
+    h = 0.5
+    kappa = s0 = s1 = f1 = 0.0
+    for _ in range(8):
+        kappa = gamma * ratio
+        s0, s1 = _loss_coeffs(gamma, kappa, p.T60_low, f_target, p.T60_high, max(p.f_high, 2 * f_target))
+        a = gamma**2 * k**2 + 4 * s1 * k
+        hmin = math.sqrt((a + math.sqrt(a * a + 16 * kappa**2 * k**2)) / 2)
+        N = max(int(math.floor(1.0 / hmin)), 2)
+        h = 1.0 / N
+        lam = (4 / h**2) * math.sin(math.pi * h / 2) ** 2  # 離散ラプラシアンの第1固有値
+        arg = (k / 2) * math.sqrt(gamma**2 * lam + kappa**2 * lam**2)
+        f1 = 2 * math.asin(min(arg, 1.0)) / k / (2 * math.pi)
+        gamma *= f_target / f1
+    return Scheme(k, os, N, h, gamma, kappa, s0, s1, f1)
+
+
+def tune_scheme(p: NoteParams, fs=FS, min_points=30, max_os=8) -> Scheme:
+    """安定条件ぎりぎりの格子を作り、離散系の基音が p.f0 に合うよう γ, κ を補正する。"""
+    os = 1
+    while True:
+        sc = _tune_at(p, fs, os)
+        if sc.N >= min_points or os >= max_os:
+            return sc
+        os *= 2
+
+
+# ----------------------------------------------------------------------------
+# 時間発展(numba)
+# ----------------------------------------------------------------------------
+@njit(cache=True)
+def _pot(d, K, a, gap, onesided):
+    """接触のポテンシャルエネルギー V(d)。力は V'(d) = K·(|d|−gap)^a。"""
+    x = (d - gap) if onesided else (abs(d) - gap)
+    if x <= 0:
+        return 0.0
+    return K / (a + 1) * x ** (a + 1)
+
+
+@njit(cache=True)
+def _phi(r, dm, K, a, gap, R, k, onesided, beta=0.0):
+    """接触力。r = 次の時刻の相対変位 d⁺、dm = 前の時刻の d⁻(d = 物体 − 弦)。
+    離散勾配 (V(d⁺) − V(d⁻)) / (d⁺ − d⁻) で評価する。こうすると数値的な
+    エネルギーが増えないことが保証され、どれだけ硬くしても発散しない。"""
+    dd = r - dm
+    if abs(dd) > 1e-14:
+        F = (_pot(r, K, a, gap, onesided) - _pot(dm, K, a, gap, onesided)) / dd
+    else:
+        x = 0.5 * (r + dm)
+        xx = (x - gap) if onesided else (abs(x) - gap)
+        F = 0.0 if xx <= 0 else K * xx ** a * (1.0 if (onesided or x > 0) else -1.0)
+    if F != 0.0:
+        # 接触中だけ効く減衰。beta > 0 ならフェルトのヒステリシス(Stulov の近似
+        # F = K[c^a + β d(c^a)/dt])として β K a c^(a−1) の減衰を足す。
+        # c は前の時刻の値で評価するので r について線形 → 二分法の単調性が保たれる
+        Rt = R
+        if beta > 0.0:
+            cm = (dm - gap) if onesided else (abs(dm) - gap)
+            if cm > 0:
+                Rt += beta * K * a * cm ** (a - 1)
+        F += Rt * dd / (2 * k)
+    return F
+
+
+@njit(cache=True)
+def _solve_contact(dfree, dm, M, K, a, gap, R, k, onesided, beta=0.0):
+    """r − dfree + M·Φ(r) = 0 を二分法で解く(左辺は r について単調増加)。"""
+    F0 = _phi(dfree, dm, K, a, gap, R, k, onesided, beta)
+    if F0 == 0.0:
+        return 0.0
+    lo = min(dfree, dfree - M * F0)
+    hi = max(dfree, dfree - M * F0)
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        g = mid - dfree + M * _phi(mid, dm, K, a, gap, R, k, onesided, beta)
+        if g > 0:
+            hi = mid
+        else:
+            lo = mid
+    r = 0.5 * (lo + hi)
+    return _phi(r, dm, K, a, gap, R, k, onesided, beta)
+
+
+@njit(cache=True)
+def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
+              ga, gb,
+              c_str, c_idx, c_w, c_m, c_K, c_a, c_gap, c_R, c_one, c_beta, c_y, c_y1, n_hammer,
+              Mb, Kb, Rb, os):
+    """S 本の弦(長さの違う格子 Ns[s]、配列は最大長でとる)+ 共有の駒。
+
+    ga, gb : (S, Nmax+1) 各格子点の地面ばね・ダンパーの係数(半陰的)
+    c_*    : 接触する物体。c_str = どの弦か。先頭 n_hammer 個がハンマー(各弦に1つ)。
+             位置は格子点 c_idx と c_idx+1 の線形補間(重み c_w と 1−c_w)。力の配り方と
+             変位の読み方を同じ重みにしているのでエネルギー的に整合する
+    戻り値 : 駒に加わる力 [N](全弦の合計)、ハンマー1つあたりの平均の力 [N]
+    """
+    Nmax = 0
+    for s in range(S):
+        if Ns[s] > Nmax:
+            Nmax = Ns[s]
+    u = np.zeros((S, Nmax + 1))
+    u1 = np.zeros((S, Nmax + 1))
+    un = np.zeros((S, Nmax + 1))
+    wu = np.zeros((S, Nmax + 1))
+    wu1 = np.zeros((S, Nmax + 1))
+    D = np.ones((S, Nmax + 1))
+    out = np.zeros(nsteps // os + 1)
+    hf = np.zeros(nsteps // os + 1)
+
+    C = c_idx.shape[0]
+    y = c_y.copy()
+    y1 = c_y1.copy()
+
+    # 駒
+    w = 0.0
+    w1 = 0.0
+    bA = Mb / (k * k) + 0.5 * Kb + 0.5 * Rb / k
+    T = np.zeros(S)  # 弦の張力(正規化座標で T/L に相当: 力 = T · ∂u/∂x')
+    for s in range(S):
+        T[s] = m_s * g2s[s]
+
+    oi = 0
+    for n in range(nsteps):
+        released = n >= rel_step
+
+        # 1) 各弦を、物体がないとして進める(端 u[N] = w)
+        for s in range(S):
+            N = Ns[s]
+            h = hs[s]
+            ih2 = 1.0 / (h * h)
+            gk2 = g2s[s] * k * k
+            kk2 = kap2s[s] * k * k
+            s1 = s1s[s]
+            s0k = (s0rels[s] if released else s0s[s]) * k
+            u[s, N] = w
+            for l in range(1, N):
+                wu[s, l] = (u[s, l + 1] - 2 * u[s, l] + u[s, l - 1]) * ih2
+            wu[s, 0] = 0.0
+            wu[s, N] = 0.0
+            for l in range(1, N):
+                ww = (wu[s, l + 1] - 2 * wu[s, l] + wu[s, l - 1]) * ih2
+                A = 2 * u[s, l] + gk2 * wu[s, l] - kk2 * ww + 2 * s1 * k * (wu[s, l] - wu1[s, l])
+                D[s, l] = 1 + s0k + ga[s, l] + gb[s, l]
+                un[s, l] = (A - (1 - s0k + ga[s, l] - gb[s, l]) * u1[s, l]) / D[s, l]
+
+        # 2) 接触する物体(ハンマー・ボルト・重り)の力を陰的に解いて補正
+        F_hammer = 0.0
+        for i in range(C):
+            s = c_str[i]
+            j = c_idx[i]
+            cw0 = c_w[i]
+            cw1 = 1.0 - cw0
+            cell = m_s * hs[s]
+            yfree = 2 * y[i] - y1[i]
+            dfree = yfree - (cw0 * un[s, j] + cw1 * un[s, j + 1])
+            dm = y1[i] - (cw0 * u1[s, j] + cw1 * u1[s, j + 1])
+            M = k * k * (cw0 * cw0 / (cell * D[s, j]) + cw1 * cw1 / (cell * D[s, j + 1]) + 1 / c_m[i])
+            F = _solve_contact(dfree, dm, M, c_K[i], c_a[i], c_gap[i], c_R[i], k, c_one[i], c_beta[i])
+            un[s, j] += k * k * F * cw0 / (cell * D[s, j])
+            un[s, j + 1] += k * k * F * cw1 / (cell * D[s, j + 1])
+            y1[i] = y[i]
+            y[i] = yfree - k * k * F / c_m[i]
+            if i < n_hammer:
+                F_hammer += F / n_hammer
+
+        # 3) 駒: M w'' = −K w − R w' + Σ T (u[N−1] − w)/h
+        Fs = 0.0
+        for s in range(S):
+            Fs += T[s] * (u[s, Ns[s] - 1] - w) / hs[s]
+        wn = (Mb * (2 * w - w1) / (k * k) - 0.5 * Kb * w1 + 0.5 * Rb * w1 / k + Fs) / bA
+        w1 = w
+        w = wn
+        for s in range(S):
+            un[s, Ns[s]] = w
+
+        if n % os == 0:
+            Fo = 0.0
+            for s in range(S):
+                Fo += T[s] * (un[s, Ns[s] - 1] - w) / hs[s]
+            out[oi] = Fo
+            hf[oi] = F_hammer
+            oi += 1
+
+        for s in range(S):
+            for l in range(Ns[s] + 1):
+                u1[s, l] = u[s, l]
+                u[s, l] = un[s, l]
+                wu1[s, l] = wu[s, l]
+    return out, hf
+
+
+# ----------------------------------------------------------------------------
+# 公開関数
+# ----------------------------------------------------------------------------
+def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
+                params: NoteParams | None = None, return_info=False,
+                detune_cents=None, bridge: Bridge | None = None, hammer_spread=0.01,
+                hammer_beta=None):
+    """1音を合成して、弦が駒に加える力 [N](全弦の合計)を返す(body.to_audio に渡す)。
+
+    f0       : 音高 [Hz](微分音なら好きな値)
+    velocity : ハンマーの速さ [m/s](0.5 = pp、2 = mf、5 = ff くらい)
+    duration : 書き出す長さ [s]
+    hold     : 鍵盤を離す時刻 [s](None なら鳴らしっぱなし)
+    preps    : Prep のリスト(すべての弦に1つずつ置かれる)
+    detune_cents : 各弦のデチューン [セント] のリスト(None なら unison_layout(f0))。
+                   [0.0] にすると単弦。p.n_strings があればそれも尊重する
+    bridge   : Bridge(None なら default_bridge(f0))
+    hammer_spread : 弦ごとのハンマー速度のばらつき(実際のハンマーは複数の弦に
+                   完全に同時には当たらない)。1% 程度
+    hammer_beta : フェルトのヒステリシス β [s](Stulov の近似。1e-5〜1e-4 程度で効く)。
+                   None なら p.beta_H(なければ 0)
+
+    ハンマー・物体・ゴムの位置は、隣り合う2つの格子点に線形補間で配る(格子が粗い高音でも
+    打弦位置が連続的に変わる)。
+
+    ハンマーは弦ごとに1つずつ(質量 M_H・硬さ K_H はそれぞれ「弦1本あたり」の値として使う)。
+    return_info=True なら (out, p, sc, hf)。sc は1本目の弦の Scheme、hf はハンマー1つあたりの
+    平均の力 [N]。
+    """
+    p = params or NoteParams(f0)
+    cents = list(detune_cents) if detune_cents is not None else unison_layout(p.f0)
+    ns = getattr(p, "n_strings", None)
+    if detune_cents is None and ns:
+        cents = unison_layout(p.f0, int(ns))
+    # フェルトのヒステリシス係数 β [s](params に beta_H があれば使う。既定 0 = 従来どおり)
+    beta_H = float(getattr(p, "beta_H", 0.0) or 0.0) if hammer_beta is None else float(hammer_beta)
+    S = len(cents)
+    br = bridge or default_bridge(p.f0, p, S)
+    pi = internal_params(p)  # 弦の内部損失(余韻)
+
+    # 全弦で共通の時間刻み(os は一番細かいものに合わせる)
+    os = max(tune_scheme(replace(pi, f0=p.f0 * 2 ** (c / 1200))).os for c in cents)
+    schemes = [_tune_at(pi, fs, os, p.f0 * 2 ** (c / 1200)) for c in cents]
+    k = schemes[0].k
+    nsteps = int(duration * fs) * os
+    rel_step = nsteps + 1 if hold is None else int(hold * fs) * os
+
+    # 駒の結合の安定性(陽的な結合): k² Σ(T/h)/M_b が十分小さいこと
+    stiff = sum(p.m_s * sc.gamma**2 / sc.h for sc in schemes)
+    if k * k * stiff / br.M > 0.5:
+        raise ValueError("駒の質量が小さすぎて不安定: M を大きくしてください")
+
+    Nmax = max(sc.N for sc in schemes)
+    ga = np.zeros((S, Nmax + 1))
+    gb = np.zeros((S, Nmax + 1))
+    s0rels = []
+    hammers, others = [], []
+    for s, sc in enumerate(schemes):
+        s0_rel, _ = _loss_coeffs(sc.gamma, sc.kappa, p.T60_release, p.f0, p.T60_release * 0.5,
+                                 max(p.f_high, 2 * p.f0))
+        s0rels.append(max(s0_rel, sc.s0))
+
+        def loc(x, N=sc.N):
+            """位置 x → (格子点 j, j の重み)。j と j+1 に線形補間で配る。"""
+            pos = float(np.clip(x * N, 1.0, N - 1.0))
+            j = min(int(math.floor(pos)), N - 2)
+            return j, 1.0 - (pos - j)
+
+        cell = p.m_s * sc.h
+        v = float(velocity) * (1 + hammer_spread * (((s * 7) % 3) - 1))  # 決まったばらつき
+        jh, wh = loc(p.x_hammer)
+        hammers.append((s, jh, wh, p.M_H, p.K_H, p.alpha_H, 0.0, 0.0, True, beta_H, 0.0, -v * k))
+        for q in preps:
+            j, wq = loc(q.pos)
+            for jj, ww in ((j, wq), (j + 1, 1.0 - wq)):
+                ga[s, jj] += ww * k**2 * q.K / (2 * cell)
+                gb[s, jj] += ww * k * q.R / (2 * cell)
+            if q.mass > 0:
+                others.append((s, j, wq, q.mass, q.Kc, q.alpha, q.gap, q.Rc, False, 0.0, 0.0, 0.0))
+    cols = list(zip(*(hammers + others)))
+    c_str = np.array(cols[0], dtype=np.int64)
+    c_idx = np.array(cols[1], dtype=np.int64)
+    c_w, c_m, c_K, c_a, c_gap, c_R = (np.array(c, dtype=np.float64) for c in cols[2:8])
+    c_one = np.array(cols[8], dtype=np.bool_)
+    c_beta, c_y, c_y1 = (np.array(c, dtype=np.float64) for c in cols[9:12])
+
+    f64 = lambda xs: np.array(xs, dtype=np.float64)
+    out, hf = _simulate(S, np.array([sc.N for sc in schemes], dtype=np.int64), nsteps, k,
+                        f64([sc.h for sc in schemes]), f64([sc.gamma**2 for sc in schemes]),
+                        f64([sc.kappa**2 for sc in schemes]), f64([sc.s0 for sc in schemes]),
+                        f64([sc.s1 for sc in schemes]), f64(s0rels), rel_step, p.m_s,
+                        ga, gb, c_str, c_idx, c_w, c_m, c_K, c_a, c_gap, c_R, c_one, c_beta, c_y, c_y1, len(hammers),
+                        br.M, br.K, br.R, os)
+    out = out[: int(duration * fs)]
+    if return_info:
+        return out, p, schemes[0], hf[: int(duration * fs)]
+    return out

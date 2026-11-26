@@ -1,0 +1,6 @@
+# 生成物(python demo.py / listen.py / analyze.py で作り直せる)
+out/
+analysis/*.png
+tests_body_data/
+__pycache__/
+*.pyc
