@@ -56,6 +56,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | perform.py | 演奏(音の並び + サスティンペダル)を書き出す。`Note(t, f0, vel, dur)`、ペダルは (時刻, 0〜1) |
 | midi_io.py / render_midi.py | MIDI(ノート + CC64)を読んで書き出す。`python render_midi.py song.mid out.wav --start 0 --end 20` |
 | tuning.py | Scala の音律(.scl)と鍵盤の割り当て(.kbm)→ 鍵ごとの周波数。`scales/` に例(12・19 平均律、1/4 コンマ・ミーントーン、5 限界の純正律、A4 = 440 Hz の .kbm)。確認は `python tests_tuning.py` |
+| prep_table.py | プリペアドピアノの仕込み表(TOML)→ 鍵ごとの `Prep`。`preps/` に例。確認は `python tests_prep_table.py` |
 
 ## 音律(Scala)
 
@@ -69,6 +70,32 @@ python render_midi.py song.mid out.wav --scl scales/ji_5limit.scl --kbm scales/a
   12 音の音律を A4 = 440 Hz に合わせたいときは `scales/a440.kbm`。
 - `.kbm` で 'x' にした鍵と、16〜5000 Hz の外になる鍵は鳴らさない(とばした数を表示する)。
 - Python から: `tu = load_tuning("x.scl", "y.kbm")` → `tu.hz(69)`、共鳴弦は `render_performance(..., string_f0s=render_midi.string_f0s_for(tu))`。
+
+## プリペアドの仕込み表
+
+実物のプリペアドピアノと同じく、鍵ごとに「どこに・何を挟むか」を表に書いて仕込み、あとはふつうに弾く。
+
+```
+python render_midi.py song.mid out.wav --prep preps/cage_mid.toml [--scl scales/19edo.scl]
+python prep_table.py preps/cage_mid.toml   # 表の中身を鍵ごとに一覧(引数なしでプリセットの一覧)
+```
+
+```toml
+name = "ケージ風"
+presets.loose = { base = "bolt", gap = 6e-5 }      # 自分のプリセット(省略可)
+prep = [
+  { keys = "D3", object = "bolt", pos = 0.15 },    # pos = 弦の長さに対する割合 x/L(0 = 鍵盤側、1 = 駒)
+  { keys = ["F3", 60, "A2-C3"], object = "rubber" },  # 省いた値はプリセットのまま
+  { keys = "G4", object = "screw", mass = 6e-3 },  # パラメータを書けば上書き
+]
+```
+
+- 鍵: MIDI 番号、音名(C4 = 60、F#3、Bb2)、範囲(C2-B2、両端を含む)、そのリスト。1つの鍵に何行当たっても全部付く。
+- 物体: ゴム(K, R)・重り(mass, Kc, Rc, alpha)・ボルト(+ gap)。プリセットは rubber / rubber_soft / rubber_hard / felt / weight(= screw)/ screw_light / screw_heavy / bolt / bolt_loose / washer。単位は `params.Prep` と同じ。
+- 物体は鍵に付く(周波数ではない)。`--scl` で音律を変えても、同じ鍵に同じものが同じ x/L に挟まる。
+- `strings = [2, 3]` で弦を指定できるが、いまの `strings.render_note` は全弦に同じものを置くので、まだ効かない(注意が出る)。
+- 書き間違い(知らない種類・項目、範囲外の位置や値)はファイル名と何番目の仕込みかを付けたエラーになる。書式の詳細は `prep_table.py` の docstring。
+- `preps/`: `cage_mid.toml`(中音域にボルト・ネジ・ゴム)、`bass_weights.toml`(低音に重りだけ)、`muted_treble.toml`(高音を消音 + ワッシャー)。
 
 ## 次にやること(候補)
 
@@ -84,4 +111,6 @@ python render_midi.py song.mid out.wav --scl scales/ji_5limit.scl --kbm scales/a
 - [ ] ソステヌートペダル
 - [ ] 弦の材質・長さ・張力を直接いじれる「ありえないピアノ」パラメータ
 - [x] Scala(.scl / .kbm)で音律を読み込む(共鳴弦の並びも音律に合わせる)— tuning.py
+- [x] プリペアドの仕込み表(鍵ごとに物体を仕込む)— prep_table.py
+- [ ] 複弦の弦ごとに違う物体を挟む(仕込み表の strings はもう書ける。strings.render_note の対応待ち)
 - [ ] リアルタイム化(C++/JUCE で VST3、または AudioWorklet)
