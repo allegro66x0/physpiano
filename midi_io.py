@@ -124,7 +124,8 @@ def read_midi(path, start=0.0, end=None, with_soft=False, with_sostenuto=False):
 
 
 def velocity_to_speed(vel, lo=0.6, hi=5.5):
-    """MIDI ベロシティ(1〜127)→ ハンマーの速さ [m/s]。対数でつなぐ(pp 0.6 〜 ff 5.5)。"""
+    """MIDI ベロシティ(1〜127)→ ハンマーの速さ [m/s]。対数でつなぐ(pp 0.6 〜 ff 5.5)。
+    lo, hi: ベロシティ 0 と 127 のときの速さ [m/s](タッチの幅のつまみ。狭くすると強弱の差が小さくなる)。"""
     import math
     x = max(1, min(127, vel)) / 127.0
     return lo * math.exp(math.log(hi / lo) * x)

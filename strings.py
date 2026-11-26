@@ -65,7 +65,8 @@ def internal_params(p: NoteParams) -> NoteParams:
     return replace(p, T60_low=T_low, T60_high=T_high)
 
 
-def default_bridge(f0: float, p: NoteParams | None = None, n_strings: int = 3) -> Bridge:
+def default_bridge(f0: float, p: NoteParams | None = None, n_strings: int = 3,
+                   prompt: float | None = None) -> Bridge:
     """駒(響板の入力インピーダンス)を、弦の特性インピーダンス Z0 との比で決める。
 
     抵抗 R で終端された弦1本の振幅の減衰率は σ_b ≈ 2 f0 Z0 / R(Z0 = μc = 2 m_s f0)。
@@ -76,12 +77,19 @@ def default_bridge(f0: float, p: NoteParams | None = None, n_strings: int = 3) -
     Z0 が大きい低音の巻線弦でも T60 の比が保たれる(R が Z0 に比例する)。
     M = 0.2 kg、K は駒の共振が 40 Hz になる値。高い周波数では質量が効いて駒が重くなり、
     高次倍音は駒でエネルギーを失いにくくなる。
+    prompt : 初期の減衰の T60 / T60_low(二段減衰の一段目)。None なら p.prompt、それも None なら PROMPT。
+             小さいほど R が小さく(駒が響板に速くエネルギーを渡す)、最初が速く減る。0 < prompt < AFTER
     """
     p = p or NoteParams(f0)
+    if prompt is None:
+        prompt = getattr(p, "prompt", None)
+    pr = PROMPT if prompt is None else float(prompt)
+    if not 0.0 < pr < AFTER:
+        raise ValueError(f"prompt は 0 より大きく AFTER ({AFTER}) より小さく: {pr}")
     Z0 = 2.0 * p.m_s * f0
     T = p.T60_low
     if n_strings >= 2:
-        T_b = n_strings * T * (1.0 / (1.0 / PROMPT - 1.0 / AFTER))  # = n·T(PROMPT=0.6, AFTER=1.5)
+        T_b = n_strings * T * (1.0 / (1.0 / pr - 1.0 / AFTER))  # = n·T(PROMPT=0.6, AFTER=1.5)
     else:
         T_b = 1.0 / (1.0 / T - 1.0 / (AFTER * T))
     R = 2.0 * f0 * Z0 * T_b / (3.0 * math.log(10))
@@ -90,16 +98,17 @@ def default_bridge(f0: float, p: NoteParams | None = None, n_strings: int = 3) -
     return Bridge(M=M, K=K, R=float(R))
 
 
-def unison_layout(f0: float, n: int | None = None) -> list[float]:
+def unison_layout(f0: float, n: int | None = None, detune: float = 1.0) -> list[float]:
     """各弦のデチューン [セント]。本数 n を省くとグランドピアノの張り方に合わせて
     E1(41 Hz)未満は1本、G2(約 100 Hz)未満は2本、それより上は3本。
     デチューン幅 d は中音域で約 1 セント、高音ほど少し広く(上限 2 セント)。
     ただし周波数差で最低 0.1 Hz は離す(低音でセントだけで決めると、うなりの周期が
     数十秒になって余韻の段が音の中に現れないため)。上限 3 セント。
-    3本は対称にせず少しずらす(実際の調律でも完全にはそろわない)。"""
+    3本は対称にせず少しずらす(実際の調律でも完全にはそろわない)。
+    detune : 上で決めた d にかける倍率(NoteParams.detune)。0 で全弦が完全にそろう(うなりなし)。"""
     d = float(np.clip(1.0 + 0.3 * math.log2(f0 / 261.63), 0.5, 2.0))
     d_floor = 1200 * math.log2(1 + 0.1 / f0)
-    d = min(max(d, d_floor), 3.0)
+    d = min(max(d, d_floor), 3.0) * detune
     if n is None:
         n = 1 if f0 < 41.0 else (2 if f0 < 100.0 else 3)
     if n <= 1:
@@ -385,6 +394,8 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     detune_cents : 各弦のデチューン [セント] のリスト(None なら unison_layout(f0))。
                    [0.0] にすると単弦。p.n_strings があればそれも尊重する
     bridge   : Bridge(None なら default_bridge(f0))
+    params   : NoteParams(None なら NoteParams(f0))。音色の候補のつまみ(sustain・detune・prompt・
+               strike・inharm・hammer_mass・T60_release)はここから効く
     hammer_spread : 弦ごとのハンマー速度のばらつき(実際のハンマーは複数の弦に
                    完全に同時には当たらない)。1% 程度
     hammer_beta : フェルトのヒステリシス β [s](Stulov の近似。1e-5〜1e-4 程度で効く)。
@@ -406,10 +417,11 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     平均の力 [N]。
     """
     p = params or NoteParams(f0)
-    cents = list(detune_cents) if detune_cents is not None else unison_layout(p.f0)
+    dt = float(getattr(p, "detune", 1.0))  # ユニゾンのずれ幅の倍率(NoteParams.detune)
+    cents = list(detune_cents) if detune_cents is not None else unison_layout(p.f0, detune=dt)
     ns = getattr(p, "n_strings", None)
     if detune_cents is None and ns:
-        cents = unison_layout(p.f0, int(ns))
+        cents = unison_layout(p.f0, int(ns), detune=dt)
     # フェルトのヒステリシス係数 β [s](params に beta_H があれば使う。既定 0 = 従来どおり)
     beta_H = float(getattr(p, "beta_H", 0.0) or 0.0) if hammer_beta is None else float(hammer_beta)
     S = len(cents)

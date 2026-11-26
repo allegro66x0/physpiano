@@ -40,6 +40,8 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | `NoteParams(f0, voicing=0.0)` | 整音 | 範囲 −1.5〜+1.5、既定 0(文献どおり)。+ で明るく(+1 で中高音のフェルト ×10、高い倍音の T60 ×1.6)、− で柔らかく(−1 でフェルト ×1/10、高い倍音の T60 ×0.5)。低音ほど控えめに効く |
 | `to_audio(..., warmth_db=)`(省くと `body.WARMTH_DB`) | 低音のふくらみ | 100〜300 Hz を持ち上げる量 [dB](既定 3) |
 | `to_audio(..., brightness=, wet=, room_size=, lid=, width=)` | 響板・部屋 | 1 kHz より上の傾き、残響の量、部屋の大きさ、蓋、ステレオ幅 |
+| `NoteParams(f0, sustain=, detune=, prompt=, strike=, inharm=, hammer_mass=, T60_release=)` / `render_performance(..., tone={...})` | 候補(聴き比べ中) | 余韻の長さ・ユニゾンのずれ・二段減衰の初期の速さ・打弦位置・弦の硬さ(B)・ハンマーの重さの倍率と、ダンパーの T60。既定値なら出力は前とビット単位で同じ(`python tests_tone_knobs.py`)。共鳴弦には効かない |
+| `velocity_to_speed(vel, lo=0.6, hi=5.5)` | タッチの幅 | pp と ff のハンマーの速さ [m/s] |
 | `render_performance(..., resonance=1.0)` | 共鳴弦 | ペダルを踏んだときの共鳴の強さ(物理どおり = 1、0 で共鳴なし) |
 | `render_performance(..., soft=[(t, 0〜1)])` / `Note(una_corda=)` | ソフトペダル | 打つ弦が減り(3本→2本、2本弦は1本を浅く)、フェルトの柔らかい面で打つ。MIDI の CC67。`render_midi.py --soft 1` で固定 |
 | `render_performance(..., sostenuto=[(t, 0〜1)])` | ソステヌートペダル | 踏んだ瞬間に押さえている鍵だけダンパーを上げたまま保持(0.5 以上で踏んでいる)。あとから弾いた鍵はふつうに止まる。離すと、もう押さえていない(かつサスティンも上がっている)鍵のダンパーが降りる。サスティンだけで上がっていた弦はつかまない。MIDI の CC66(`render_midi.py --no-sostenuto` で無効)。確認と例の wav は `python tests_sostenuto.py [--wav]`(`out/sostenuto/`) |
@@ -53,6 +55,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | body.py | 響板(モード合成)・筐体・蓋・部屋。to_audio はステレオを返す(`warmth_db=` で低音のふくらみ) |
 | analyze.py | 音色の数値チェック(`--tag v2 --ref v1` で比較図) |
 | listen.py | 聴き比べ(`out/ab/index.html`)。legacy/piano_v1.py は凍結した v1 |
+| tone_lab.py | 音色のつまみの候補の聴き比べ。`python tone_lab.py` で試し弾き 4 種 × 候補ごとの値を `out/tone_lab/` に書き、`out/tone_lab/index.html` を開いて聴く(数値の目安つき。`--only sustain,detune` で一部だけ) |
 | sympathetic.py | 共鳴弦(弾いていない弦を倍音ごとの共振器で表し、駒と双方向に結合)。出力はペダルで増えた分だけ |
 | perform.py | 演奏(音の並び + サスティンペダル)を書き出す。`Note(t, f0, vel, dur)`、ペダルは (時刻, 0〜1) |
 | midi_io.py / render_midi.py | MIDI(ノート + CC64・CC66・CC67)を読んで書き出す。`python render_midi.py song.mid out.wav --start 0 --end 20` |

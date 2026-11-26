@@ -115,13 +115,35 @@ class NoteParams:
     #   - : フェルトを柔らかく(-1 で ×1/10)、高い倍音を短く → くぐもった柔らかい音
     # 調律師がフェルトを針で刺して柔らかくしたり、硬化剤で硬くしたりするのと同じ操作。中高音ほど強く効く。
     voicing: float = 0.0
+    # ---- 音色の候補のつまみ(聴き比べ用。tone_lab.py)。既定値なら出力はビット単位で以前と同じ ----
+    # どれも「音域カーブから決める値」にかける倍率で、その値を直接渡したとき(B= など)は効かない
+    # (dataclasses.replace で作り直しても二重にかからないように)。
+    # sustain     : 余韻の長さ。基音の T60(T60_low)と高い倍音の T60(T60_high)にかける倍率。
+    #               1.6 で余韻が 1.6 倍に伸び、0.6 で短く乾いた音になる
+    sustain: float = 1.0
+    # detune      : ユニゾン(複弦)のずれ幅にかける倍率(strings.unison_layout の d)。0 で完全にそろい
+    #               うなりと二段減衰の「二段目」が消える。大きいとうなりが速く深くなる(ホンキートンク寄り)
+    detune: float = 1.0
+    # prompt      : 二段減衰の初期の速さ(None なら strings.PROMPT = 0.6)。複弦が同位相で駒を押す間の
+    #               T60 = prompt × T60_low。小さいほど最初が速く減って、そのあと余韻(AFTER × T60_low)が残る。
+    #               0 < prompt < strings.AFTER(= 1.5)。単弦(最低音域)には効かない
+    prompt: float = None  # type: ignore[assignment]
+    # strike      : 打弦位置(x_hammer)にかける倍率。小さいほど弦の端寄りを打つ(高い倍音が増えて硬い音)、
+    #               大きいほど中央寄り(その位置に節がある倍音が抜けて丸い音。1/8 付近の第8倍音の抜けが動く)
+    strike: float = 1.0
+    # inharm      : インハーモニシティ B にかける倍率(弦の硬さ)。大きいほど高い倍音が上にずれて
+    #               金属的・ベル的になる。基音の音程は tune_scheme が合わせ直すので変わらない
+    inharm: float = 1.0
+    # hammer_mass : ハンマーの質量(M_H)にかける倍率。重いと接触が長く、弦に渡すエネルギーが増える
+    #               (同じ速さで音が大きく、接触が長い分だけ高い倍音は丸くなる)
+    hammer_mass: float = 1.0
 
     def __post_init__(self):
         f0 = self.f0
         if self.B is None:
-            self.B = _B(f0)
+            self.B = _B(f0) * self.inharm
         if self.T60_low is None:
-            self.T60_low = _T60L(f0)
+            self.T60_low = _T60L(f0) * self.sustain
         if self.f_high is None:
             self.f_high = max(3000.0, 2.5 * f0)
         # 整音の効き方: 低音ほど控えめ(A1 で 0.3 倍)、C4 以上で全量
@@ -131,18 +153,18 @@ class NoteParams:
             # 高い倍音の伸び: +1 で 1.6 倍(上限も基音の 0.5 → 0.8 倍)、-1 で 0.5 倍
             scale = (1 + 0.6 * v) if v >= 0 else 2.0 ** v
             cap = (0.5 + 0.3 * v) if v >= 0 else 0.5
-            self.T60_high = min(_T60H(f0) * scale, cap * self.T60_low)
+            self.T60_high = min(_T60H(f0) * scale * self.sustain, cap * self.T60_low)
         if self.m_s is None:
             # Z = ρc、c = 2 L f0 より 弦の質量 m_s = ρL = Z / (2 f0)
             self.m_s = _Z(f0) / (2.0 * f0)
         if self.M_H is None:
-            self.M_H = _MH(f0)
+            self.M_H = _MH(f0) * self.hammer_mass
         if self.alpha_H is None:
             self.alpha_H = _ALPHA(f0)
         if self.K_H is None:
             # 整音: voicing=+1 で中高音のフェルト ×10、-1 で ×1/10(低音は控えめ)
             self.K_H = _F1MM(f0) * 10 ** v / (1e-3) ** self.alpha_H
         if self.x_hammer is None:
-            self.x_hammer = _XH(f0)
+            self.x_hammer = _XH(f0) * self.strike
         if self.n_strings is None:
             self.n_strings = n_strings_for(f0)
