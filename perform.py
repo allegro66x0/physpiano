@@ -161,6 +161,7 @@ def body_part(F_audio, F_sym, fs=FS, **audio_kw):
     # 共鳴弦は駒の別の位置(別の鍵)につながっているので、響板の応答も違う(モードの振幅・符号が違う)。
     # 同じ1点に足すと、弾いた弦と一致する倍音で逆位相に打ち消し合ってしまうため、
     # 別の駆動点の響板(同じ目標特性で、モードの細かい並びが違う)に通してから足す。
+    # 響板の版(audio_kw の board。省けば body.BOARD)は弾いた弦と共鳴弦で同じものを使う。
     y = to_audio(F_audio, fs=fs, normalize=False, **audio_kw)
     if np.any(F_sym):
         kw2 = dict(audio_kw)
@@ -228,7 +229,7 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
     for i0, f0, fut in pending:
         x = fut.result()
         F_raw[i0:i0 + len(x)] += x
-        F_audio[i0:i0 + len(x)] += bridge_coupling(x, f0, fs=fs)
+        F_audio[i0:i0 + len(x)] += bridge_coupling(x, f0, fs=fs, board=audio_kw.get("board"))
     pool.shutdown()
 
     engage = damper_engage(P, held, sos, nb)
