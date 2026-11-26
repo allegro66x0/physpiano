@@ -161,6 +161,7 @@ def body_part(F_audio, F_sym, fs=FS, **audio_kw):
     # 共鳴弦は駒の別の位置(別の鍵)につながっているので、響板の応答も違う(モードの振幅・符号が違う)。
     # 同じ1点に足すと、弾いた弦と一致する倍音で逆位相に打ち消し合ってしまうため、
     # 別の駆動点の響板(同じ目標特性で、モードの細かい並びが違う)に通してから足す。
+    # 響板の版(audio_kw の board。省けば body.BOARD)は弾いた弦と共鳴弦で同じものを使う。
     y = to_audio(F_audio, fs=fs, normalize=False, **audio_kw)
     if np.any(F_sym):
         kw2 = dict(audio_kw)
@@ -171,8 +172,13 @@ def body_part(F_audio, F_sym, fs=FS, **audio_kw):
 
 
 def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonance=1.0,
-                       string_f0s=None, tail=3.0, return_parts=False, soft=(), sostenuto=(), **audio_kw):
+                       string_f0s=None, tail=3.0, return_parts=False, soft=(), sostenuto=(), tone=None,
+                       **audio_kw):
     """notes と pedal から音を書き出す(ステレオ)。audio_kw は body.to_audio にそのまま渡す。
+    tone: 弾いた音の NoteParams に渡す音色の値の dict(None = すべて既定)。例:
+          {"sustain": 1.6, "detune": 0.0, "prompt": 0.4, "strike": 0.7, "inharm": 3.0,
+           "hammer_mass": 1.4, "T60_release": 0.6}(意味は params.NoteParams)。
+          共鳴弦(sympathetic.build_bank)は既定のまま(voicing だけが効く)。
     soft: ソフトペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC67)。打鍵した瞬間の値で効く。
     sostenuto: ソステヌートペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC66。0.5 以上で踏んでいる)。
                踏んだ瞬間に押さえている鍵だけダンパーを上げたまま保持する(_sostenuto_holds)。
@@ -212,9 +218,10 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
             continue
         td = _damper_time(nt.t + nt.dur, P, fs, n, sos.get(_key_of(nt.f0, string_f0s), ()))
         hold = None if td is None else td - nt.t
-        p = NoteParams(nt.f0, voicing=voicing if nt.voicing is None else nt.voicing)
+        p = NoteParams(nt.f0, voicing=voicing if nt.voicing is None else nt.voicing, **(tone or {}))
         # ダンパーが降りたら 1 秒で十分消える(T60_release 0.25 s)ので、そこで計算を打ち切る
-        dur = (n - i0) / fs if td is None else min((n - i0) / fs, td - nt.t + 1.0)
+        # (T60_release を長くしたときは 4 × T60_release まで。既定では 1 秒のまま)
+        dur = (n - i0) / fs if td is None else min((n - i0) / fs, td - nt.t + max(1.0, 4.0 * p.T60_release))
         uc = nt.una_corda if nt.una_corda is not None else float(U[i0])
         pending.append((i0, nt.f0, pool.submit(render_note, nt.f0, nt.vel, dur, hold=hold, preps=nt.preps,
                                                 fs=fs, params=p, una_corda=uc)))
@@ -222,7 +229,7 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
     for i0, f0, fut in pending:
         x = fut.result()
         F_raw[i0:i0 + len(x)] += x
-        F_audio[i0:i0 + len(x)] += bridge_coupling(x, f0, fs=fs)
+        F_audio[i0:i0 + len(x)] += bridge_coupling(x, f0, fs=fs, board=audio_kw.get("board"))
     pool.shutdown()
 
     engage = damper_engage(P, held, sos, nb)

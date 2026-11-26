@@ -116,16 +116,20 @@ def pitch_cents(x, f0, t0=0.3, t1=2.3):
 
 def test_v2():
     from bass_measure import model_t60, head_levels
-    print("     版 2: f0   音程 [セント](版1 / 版2)")
+    print("     f0   音程 [セント](版 1 / 版 2 / 版 3 / 版 2 + ヒステリシス β = 1e-4)")
     for f0 in [27.5, 32.7, 55.0, 65.41, 98.0, 130.81, 196.0, 261.63, 523.25]:
         c = []
-        for tone in (1, 2):
-            x = strings.render_note(f0, 3.0, 2.5, params=NoteParams(f0, tone=tone))
+        for kw in (dict(tone=1), dict(tone=2), dict(tone=3), dict(tone=2, beta_H=1e-4)):
+            for vel in (0.5, 6.0):   # 弱い・強いでも発散しない
+                x = strings.render_note(f0, vel, 0.3, params=NoteParams(f0, **kw))
+                assert np.all(np.isfinite(x)) and np.max(np.abs(x)) < 1e4, (f0, kw, vel)
+            x = strings.render_note(f0, 3.0, 2.5, params=NoteParams(f0, **kw))
             assert np.all(np.isfinite(x))
             c.append(pitch_cents(x, f0))
-        print(f"     {f0:8.2f}  {c[0]:+.2f} / {c[1]:+.2f}")
-        assert abs(c[1]) < 1.0, (f0, c)
-        assert abs(c[1] - c[0]) < 0.3, (f0, c)
+        print(f"     {f0:8.2f}  " + " / ".join(f"{v:+.2f}" for v in c))
+        for v in c[1:]:
+            assert abs(v) < 1.0, (f0, c)
+            assert abs(v - c[0]) < 0.3, (f0, c)
     for f0 in [27.5, 41.2, 55.0, 65.41, 98.0, 130.81, 196.0, 261.63]:
         r, S = model_t60(f0, tone=2, n_partials=24)
         for k in ("internal", "dephased", "prompt"):
@@ -140,6 +144,17 @@ def test_v2():
         hi = [np.mean(head_levels(f0, v, p, n_partials=20)[7:20]) for v in (1.0, 3.0, 5.0)]
         assert hi[0] < hi[1] < hi[2], (f0, hi)
     print("ok  版 2: 強く弾くほど 8〜20 番目の倍音が増える")
+    from bass_measure import attack_bands, centroid, note_audio
+    f0 = 97.999
+    res = {}
+    for tone in (1, 3):
+        y, _, _ = note_audio(f0, 3.0, NoteParams(f0, tone=tone))
+        A = attack_bands(y)
+        res[tone] = (10 * np.log10(np.mean(10 ** (A[:2, 2] / 10))) - A[2, 2], centroid(y, 0.5, 2.0))
+    assert res[1][0] > 9 and res[3][0] < 5, res          # G2 の 5〜60 ms の 2〜5 kHz の山: +11 dB → +2 dB 前後
+    assert abs(res[3][1] / res[1][1] - 1) < 0.05, res    # 持続音(0.5〜2 s)の重心はほぼ同じ
+    print(f"ok  版 3: G2 のアタックの 2〜5 kHz の山 {res[1][0]:+.1f} → {res[3][0]:+.1f} dB、"
+          f"持続音の重心 {res[1][1]:.0f} → {res[3][1]:.0f} Hz")
 
 
 if __name__ == "__main__":

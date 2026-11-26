@@ -65,7 +65,8 @@ def internal_params(p: NoteParams) -> NoteParams:
     return replace(p, T60_low=T_low, T60_high=T_high)
 
 
-def default_bridge(f0: float, p: NoteParams | None = None, n_strings: int = 3) -> Bridge:
+def default_bridge(f0: float, p: NoteParams | None = None, n_strings: int = 3,
+                   prompt: float | None = None) -> Bridge:
     """駒(響板の入力インピーダンス)を、弦の特性インピーダンス Z0 との比で決める。
 
     抵抗 R で終端された弦1本の振幅の減衰率は σ_b ≈ 2 f0 Z0 / R(Z0 = μc = 2 m_s f0)。
@@ -76,12 +77,19 @@ def default_bridge(f0: float, p: NoteParams | None = None, n_strings: int = 3) -
     Z0 が大きい低音の巻線弦でも T60 の比が保たれる(R が Z0 に比例する)。
     M = 0.2 kg、K は駒の共振が 40 Hz になる値。高い周波数では質量が効いて駒が重くなり、
     高次倍音は駒でエネルギーを失いにくくなる。
+    prompt : 初期の減衰の T60 / T60_low(二段減衰の一段目)。None なら p.prompt、それも None なら PROMPT。
+             小さいほど R が小さく(駒が響板に速くエネルギーを渡す)、最初が速く減る。0 < prompt < AFTER
     """
     p = p or NoteParams(f0)
+    if prompt is None:
+        prompt = getattr(p, "prompt", None)
+    pr = PROMPT if prompt is None else float(prompt)
+    if not 0.0 < pr < AFTER:
+        raise ValueError(f"prompt は 0 より大きく AFTER ({AFTER}) より小さく: {pr}")
     Z0 = 2.0 * p.m_s * f0
     T = p.T60_low
     if n_strings >= 2:
-        T_b = n_strings * T * (1.0 / (1.0 / PROMPT - 1.0 / AFTER))  # = n·T(PROMPT=0.6, AFTER=1.5)
+        T_b = n_strings * T * (1.0 / (1.0 / pr - 1.0 / AFTER))  # = n·T(PROMPT=0.6, AFTER=1.5)
     else:
         T_b = 1.0 / (1.0 / T - 1.0 / (AFTER * T))
     R = 2.0 * f0 * Z0 * T_b / (3.0 * math.log(10))
@@ -170,28 +178,27 @@ def end_loss_layer(p: NoteParams, sc: "Scheme", br: Bridge):
         nh = (f_high / p.f0) / math.sqrt(1 + p.B * nh * nh)
     uh = float(u_of(nh)[0])
     x1, xh = _xi(sc.gamma, sc.kappa, p.f0), _xi(sc.gamma, sc.kappa, f_high)
-    # σ0' + σ1' ξ + A u = σ0 + σ1 ξ を f0 と f_high で満たす
-    s1 = sc.s1 - A * (uh - u[0]) / (xh - x1)
-    if s1 < 0:   # 足す損失が f_high での内部損失を超えるときは A を減らす
-        A *= sc.s1 / (A * (uh - u[0]) / (xh - x1))
-        s1 = 0.0
-    s0 = sc.s0 + (sc.s1 - s1) * x1 - A * u[0]
-    if s0 < 0:
-        A *= (sc.s0 + (sc.s1 - s1) * x1) / (A * u[0])
-        s0 = 0.0
-    return A * prof, s0, s1
+    # σ0' + σ1' ξ + A u = σ0 + σ1 ξ を f0 と f_high で満たす(σ0'・σ1' は A の1次式)
+    a1 = (uh - u[0]) / (xh - x1)          # σ1' = σ1 − A a1
+    a0 = a1 * x1 - u[0]                   # σ0' = σ0 + A a0
+    if a1 > 0:                            # σ1' ≥ 0(足す損失が f_high での内部損失を超えない)
+        A = min(A, sc.s1 / a1)
+    if a0 < 0:                            # σ0' ≥ 0
+        A = min(A, sc.s0 / -a0)
+    return A * prof, max(sc.s0 + A * a0, 0.0), max(sc.s1 - A * a1, 0.0)
 
 
-def unison_layout(f0: float, n: int | None = None) -> list[float]:
+def unison_layout(f0: float, n: int | None = None, detune: float = 1.0) -> list[float]:
     """各弦のデチューン [セント]。本数 n を省くとグランドピアノの張り方に合わせて
     E1(41 Hz)未満は1本、G2(約 100 Hz)未満は2本、それより上は3本。
     デチューン幅 d は中音域で約 1 セント、高音ほど少し広く(上限 2 セント)。
     ただし周波数差で最低 0.1 Hz は離す(低音でセントだけで決めると、うなりの周期が
     数十秒になって余韻の段が音の中に現れないため)。上限 3 セント。
-    3本は対称にせず少しずらす(実際の調律でも完全にはそろわない)。"""
+    3本は対称にせず少しずらす(実際の調律でも完全にはそろわない)。
+    detune : 上で決めた d にかける倍率(NoteParams.detune)。0 で全弦が完全にそろう(うなりなし)。"""
     d = float(np.clip(1.0 + 0.3 * math.log2(f0 / 261.63), 0.5, 2.0))
     d_floor = 1200 * math.log2(1 + 0.1 / f0)
-    d = min(max(d, d_floor), 3.0)
+    d = min(max(d, d_floor), 3.0) * detune
     if n is None:
         n = 1 if f0 < 41.0 else (2 if f0 < 100.0 else 3)
     if n <= 1:
@@ -302,6 +309,10 @@ def _phi(r, dm, K, a, gap, R, k, onesided, beta=0.0):
             if cm > 0:
                 Rt += beta * K * a * cm ** (a - 1)
         F += Rt * dd / (2 * k)
+        # フェルトは弦を引っぱれない: 離れぎわに減衰の項で力が負になったら 0 にする
+        # (r について単調非減少のままなので二分法はそのまま。0 にした分はエネルギーが減る向き)
+        if beta > 0.0 and onesided and F < 0.0:
+            F = 0.0
     return F
 
 
@@ -477,10 +488,16 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     detune_cents : 各弦のデチューン [セント] のリスト(None なら unison_layout(f0))。
                    [0.0] にすると単弦。p.n_strings があればそれも尊重する
     bridge   : Bridge(None なら default_bridge(f0))
+    params   : NoteParams(None なら NoteParams(f0))。音色の候補のつまみ(sustain・detune・prompt・
+               strike・inharm・hammer_mass・T60_release)はここから効く
     hammer_spread : 弦ごとのハンマー速度のばらつき(実際のハンマーは複数の弦に
                    完全に同時には当たらない)。1% 程度
     hammer_beta : フェルトのヒステリシス β [s](Stulov の近似。1e-5〜1e-4 程度で効く)。
                    None なら p.beta_H(なければ 0)
+    音色の版(params.TONE_PRESETS)は params から効く:
+      p.loss2         … 駒のコンダクタンスの周波数特性(end_loss_layer。弦ごとの端の減衰層)
+      p.strike_spread … 複弦を打つ時刻のずれ [s](1本目 0 〜 最後の弦 spread、等間隔)。高い倍音が
+                        最初から同位相にそろわなくなり、アタックの 2〜5 kHz の一瞬の山が減る
     una_corda : ソフトペダルの深さ 0〜1(打鍵した瞬間の値。MIDI の CC67/127)。
                 アクションが横にずれて
                   - 3本弦: 1本目(いちばん低くずらした弦)を打たなくなる(u に比例して浅く)
@@ -498,13 +515,22 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     平均の力 [N]。
     """
     p = params or NoteParams(f0)
-    cents = list(detune_cents) if detune_cents is not None else unison_layout(p.f0)
+    dt = float(getattr(p, "detune", 1.0))  # ユニゾンのずれ幅の倍率(NoteParams.detune)
+    cents = list(detune_cents) if detune_cents is not None else unison_layout(p.f0, detune=dt)
     ns = getattr(p, "n_strings", None)
     if detune_cents is None and ns:
-        cents = unison_layout(p.f0, int(ns))
+        cents = unison_layout(p.f0, int(ns), detune=dt)
     # フェルトのヒステリシス係数 β [s](params に beta_H があれば使う。既定 0 = 従来どおり)
     beta_H = float(getattr(p, "beta_H", 0.0) or 0.0) if hammer_beta is None else float(hammer_beta)
     S = len(cents)
+    # 複弦を打つ時刻のずれ [s](NoteParams.strike_spread)。1本目を 0、最後の弦を spread として等間隔に
+    # (ハンマーの傾き・弦の高さの不揃い。実物は 0.1〜0.5 ms 程度)
+    # 中高音では基音どうしの位相まで最初からずれて二段減衰の初期の段そのものが変わるので、ここ(低音の直し)では
+    # C4 まで全量、C5 で 0 になるように弱める
+    spread = float(getattr(p, "strike_spread", 0.0) or 0.0)
+    if spread > 0:
+        spread *= float(np.clip(math.log2(523.25 / p.f0), 0.0, 1.0))
+    t_strike = [spread * s / (S - 1) if S > 1 else 0.0 for s in range(S)]
     br = bridge or default_bridge(p.f0, p, S)
     pi = internal_params(p)  # 弦の内部損失(余韻)
 
@@ -536,7 +562,7 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     gb = np.zeros((S, Nmax + 1))
     s0s = [sc.s0 for sc in schemes]
     s1s = [sc.s1 for sc in schemes]
-    if (getattr(p, "tone", 1) or 1) >= 2:
+    if getattr(p, "loss2", False):
         # 版 2: 駒のコンダクタンスの周波数特性(弦ごとの端の減衰層)。f0 と f_high では版 1 と同じ減衰
         for s, sc in enumerate(schemes):
             prof, s0s[s], s1s[s] = end_loss_layer(p, sc, br)
@@ -558,8 +584,10 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
         v = float(velocity) * (1 + hammer_spread * (((s * 7) % 3) - 1))  # 決まったばらつき
         jh, wh = loc(p.x_hammer)
         if depth[s] > 0.02:
+            # 打つ時刻のずれ: 弦 s のハンマーを v·t_s だけ下から出発させる(t_s 遅れて当たる)
+            y0 = -v * t_strike[s] if t_strike[s] > 0 else 0.0
             hammers.append((s, jh, wh, M_strike, K_soft * depth[s], p.alpha_H, 0.0, 0.0, True, beta_H,
-                            0.0, -v * k))
+                            y0, y0 - v * k))
         for q in preps:
             j, wq = loc(q.pos)
             for jj, ww in ((j, wq), (j + 1, 1.0 - wq)):
