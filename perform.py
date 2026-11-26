@@ -37,6 +37,7 @@ class Note:
     preps: tuple = field(default_factory=tuple)
     una_corda: float | None = None  # ソフトペダル 0〜1(None なら soft の値を打鍵した瞬間に読む)
     voicing: float | None = None    # 整音(None なら render_performance の voicing)
+    nonlinear: object = None        # 張力の揺れ・縦振動(None なら render_performance の nonlinear)
 
 
 def _pedal_array(pedal, n, fs):
@@ -171,12 +172,16 @@ def body_part(F_audio, F_sym, fs=FS, **audio_kw):
 
 
 def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonance=1.0,
-                       string_f0s=None, tail=3.0, return_parts=False, soft=(), sostenuto=(), **audio_kw):
+                       string_f0s=None, tail=3.0, return_parts=False, soft=(), sostenuto=(), nonlinear=False,
+                       **audio_kw):
     """notes と pedal から音を書き出す(ステレオ)。audio_kw は body.to_audio にそのまま渡す。
     soft: ソフトペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC67)。打鍵した瞬間の値で効く。
     sostenuto: ソステヌートペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC66。0.5 以上で踏んでいる)。
                踏んだ瞬間に押さえている鍵だけダンパーを上げたまま保持する(_sostenuto_holds)。
                弾いた音のダンパーの時刻と、共鳴弦のダンパー(engage)の両方に効く。
+    nonlinear: 弦の幾何学的な非線形(張力の揺れ・縦振動・ファントム倍音。strings.Nonlinear)。
+               False(既定)なら以前とビット単位で同じ。True / "both"(両方)、"long"(縦振動だけ、ピッチグライドなし)、
+               "tension"(張力の揺れだけ)、strings.Nonlinear(...)。Note.nonlinear で音ごとにも
     中身は「弦(render_note)」「共鳴弦(sympathetic_part)」「響板・部屋(body_part)」の3段。
     エディタのエンジン(engine/render.py)は、弦の段を音ごとのキャッシュに置き換えて同じ段を呼ぶ。"""
     if length is None:
@@ -217,7 +222,8 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
         dur = (n - i0) / fs if td is None else min((n - i0) / fs, td - nt.t + 1.0)
         uc = nt.una_corda if nt.una_corda is not None else float(U[i0])
         pending.append((i0, nt.f0, pool.submit(render_note, nt.f0, nt.vel, dur, hold=hold, preps=nt.preps,
-                                                fs=fs, params=p, una_corda=uc)))
+                                                fs=fs, params=p, una_corda=uc,
+                                                nonlinear=nonlinear if nt.nonlinear is None else nt.nonlinear)))
         mark_held(held, active, nt, td, string_f0s, fs, nb)
     for i0, f0, fut in pending:
         x = fut.result()
