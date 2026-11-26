@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://physpiano.local/schema/project.schema.json",
+  "title": "physpiano プロジェクト(physpiano/1)",
+  "description": "docs/app_design.md の §2。画面(エディタ)とエンジンの取り決め。知らない項目は画面が消さずに保存する(additionalProperties は許す)。",
+  "type": "object",
+  "required": ["format", "id", "tempo", "meter", "tuning", "instrument", "preparations", "notes", "pedals"],
+  "properties": {
+    "format": {"const": "physpiano/1"},
+    "id": {"type": "string", "minLength": 1, "description": "プロジェクトの ID(UUID)"},
+    "engine_version": {"type": ["string", "null"], "description": "最後に保存したときのエンジンの版(hello.ok から)"},
+    "tempo": {
+      "type": "array", "minItems": 1,
+      "description": "beat の昇順。最初の点は beat 0。同じ beat が2つあれば後の点が勝つ。拍 = 4 分音符",
+      "items": {
+        "type": "object", "required": ["beat", "bpm"],
+        "properties": {
+          "beat": {"type": "number", "minimum": 0},
+          "bpm": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000}
+        }
+      }
+    },
+    "meter": {
+      "type": "array", "minItems": 1,
+      "description": "bar は 1 始まり。1 小節の拍の数 = num × 4 / den。最初の点は bar 1",
+      "items": {
+        "type": "object", "required": ["bar", "num", "den"],
+        "properties": {
+          "bar": {"type": "integer", "minimum": 1},
+          "num": {"type": "integer", "minimum": 1, "maximum": 64},
+          "den": {"enum": [1, 2, 4, 8, 16, 32]}
+        }
+      }
+    },
+    "tuning": {
+      "description": "null = 12 平均律 A4 = 440 Hz。kbm が null なら鍵 60 = 261.6256 Hz を 0 段目に 1 鍵 1 段",
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object", "required": ["scl", "kbm"],
+          "properties": {
+            "scl": {"type": "string", "minLength": 1, "description": ".scl ファイルの中身"},
+            "kbm": {"type": ["string", "null"], "description": ".kbm ファイルの中身"}
+          }
+        }
+      ]
+    },
+    "instrument": {
+      "type": "object",
+      "required": ["voicing", "warmth_db", "resonance", "room", "gain_db"],
+      "properties": {
+        "voicing": {
+          "type": "array", "minItems": 1,
+          "description": "[鍵, 値] の折れ線(鍵の昇順)。間は直線で補間、端より外は端の値",
+          "items": {
+            "type": "array", "prefixItems": [
+              {"type": "integer", "minimum": 21, "maximum": 108},
+              {"type": "number", "minimum": -1.5, "maximum": 1.5}
+            ], "minItems": 2, "maxItems": 2
+          }
+        },
+        "warmth_db": {"type": "number", "minimum": -6, "maximum": 12},
+        "resonance": {"type": "number", "minimum": 0, "maximum": 3},
+        "room": {
+          "type": "object", "required": ["wet", "room_size", "lid", "width", "brightness"],
+          "properties": {
+            "wet": {"type": "number", "minimum": 0, "maximum": 2},
+            "room_size": {"type": "number", "minimum": 0.2, "maximum": 3},
+            "lid": {"type": "number", "minimum": 0, "maximum": 1},
+            "width": {"type": "number", "minimum": 0, "maximum": 2},
+            "brightness": {"type": "number", "minimum": -6, "maximum": 6}
+          }
+        },
+        "gain_db": {"type": "number", "minimum": -60, "maximum": 24}
+      }
+    },
+    "preparations": {
+      "description": "null か {toml: 仕込み表 .toml の中身}(prep_table.py の書式)",
+      "oneOf": [
+        {"type": "null"},
+        {"type": "object", "required": ["toml"], "properties": {"toml": {"type": "string"}}}
+      ]
+    },
+    "notes": {
+      "type": "array",
+      "description": "id は一意で、編集しても変えない。同じ鍵の音符は重ねない(後の音の beat で前の音の len を切る)",
+      "items": {
+        "type": "object", "required": ["id", "beat", "len", "key", "cents", "vel"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "beat": {"type": "number", "minimum": 0},
+          "len": {"type": "number", "exclusiveMinimum": 0},
+          "key": {"type": "integer", "minimum": 21, "maximum": 108},
+          "cents": {"type": "number", "minimum": -100, "maximum": 100},
+          "vel": {"type": "integer", "minimum": 1, "maximum": 127}
+        }
+      }
+    },
+    "pedals": {
+      "type": "object", "required": ["sustain", "soft", "sostenuto"],
+      "description": "[拍, 値 0〜1] の並び(拍の昇順)。階段状。最初の点より前は 0。同じ拍の2点は並びの後が勝つ",
+      "properties": {
+        "sustain": {"$ref": "#/$defs/pedal"},
+        "soft": {"$ref": "#/$defs/pedal"},
+        "sostenuto": {"$ref": "#/$defs/pedal"}
+      }
+    }
+  },
+  "$defs": {
+    "pedal": {
+      "type": "array",
+      "items": {
+        "type": "array", "prefixItems": [
+          {"type": "number", "minimum": 0},
+          {"type": "number", "minimum": 0, "maximum": 1}
+        ], "minItems": 2, "maxItems": 2
+      }
+    }
+  }
+}

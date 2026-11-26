@@ -1,0 +1,43 @@
+{
+  "description": "docs/app_design.md §4 のメッセージの例。画面のモックとエンジンの両方がこの形でテストする。project は省略して \"<project>\" と書いてある",
+  "editor_to_engine": [
+    {"type": "hello", "client": "editor", "protocol": 1, "project_id": null},
+    {"type": "project.set", "rev": 7, "project": "<project>"},
+    {"type": "view", "start_beat": 0.0, "end_beat": 32.0},
+    {"type": "transport.play", "beat": 8.0},
+    {"type": "transport.stop"},
+    {"type": "audition", "key": 60, "cents": 0.0, "vel": 80, "len_s": 0.8},
+    {"type": "audition.stop"},
+    {"type": "export", "req": "exp-1", "start_beat": 0.0, "end_beat": 64.0}
+  ],
+  "link_to_engine": [
+    {"type": "hello", "client": "link", "protocol": 1, "project_id": "00000000-0000-4000-8000-000000000002"},
+    {"type": "link.host", "playing": true, "ppq": 12.5, "bpm": 96.0, "sample_rate": 48000, "offline": false},
+    {"type": "link.need", "start_s": 10.0, "end_s": 12.0},
+    {"type": "link.state", "project": "<project>"}
+  ],
+  "engine_to_client": [
+    {"type": "hello.ok", "engine_version": "0.1.0", "protocol": 1, "project_id": "00000000-0000-4000-8000-000000000002", "sample_rate": 48000},
+    {"type": "project.load", "rev": 12, "project": "<project>"},
+    {"type": "project.saved", "rev": 12, "project": "<project>"},
+    {"type": "tuning.keys", "rev": 7, "keys": [
+      {"key": 59, "f0": 252.2531, "cents_from_12tet": 36.8421},
+      {"key": 60, "f0": 261.6256, "cents_from_12tet": 0.0},
+      {"key": 61, "f0": 271.3463, "cents_from_12tet": -36.8421}
+    ]},
+    {"type": "status", "rev": 7, "full": true,
+     "notes": {"n1": "strings_done", "n2": "rendering", "n3": "draft", "n4": "waiting"},
+     "coverage": [[0.0, 2.0, "final"], [2.0, 4.0, "draft"], [4.0, 8.0, "empty"]],
+     "pending": 5, "eta_s": 1.8},
+    {"type": "status", "rev": 7, "full": false, "notes": {"n2": "strings_done"},
+     "coverage": [[0.0, 4.0, "final"], [4.0, 8.0, "empty"]], "pending": 3, "eta_s": 0.9},
+    {"type": "transport", "beat": 9.25, "playing": true, "engine_time": 1234.567, "latency_s": 0.04},
+    {"type": "host", "bpm": 96.0, "ppq": 12.5, "playing": true, "sample_rate": 48000},
+    {"type": "buffer", "path": "C:\\Users\\me\\AppData\\Local\\physpiano\\buffers\\00000000-0000-4000-8000-000000000002.3.ppbuf", "generation": 3, "sample_rate": 48000, "frames": 14400000},
+    {"type": "export.progress", "req": "exp-1", "fraction": 0.4},
+    {"type": "export.done", "req": "exp-1", "path": "C:\\Users\\me\\Documents\\physpiano\\exports\\曲.wav"},
+    {"type": "export.error", "req": "exp-1", "code": "render_error", "message": "弦の計算が発散した(鍵 23)"},
+    {"type": "error", "code": "invalid_project", "message": "key は 21〜108", "rev": 7, "path": "/notes/3/key"},
+    {"type": "error", "code": "replaced", "message": "別の画面が接続した"}
+  ]
+}

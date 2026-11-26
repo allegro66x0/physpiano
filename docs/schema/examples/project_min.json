@@ -1,0 +1,18 @@
+{
+  "format": "physpiano/1",
+  "id": "00000000-0000-4000-8000-000000000001",
+  "engine_version": null,
+  "tempo": [{"beat": 0, "bpm": 120}],
+  "meter": [{"bar": 1, "num": 4, "den": 4}],
+  "tuning": null,
+  "instrument": {
+    "voicing": [[21, 0.0], [108, 0.0]],
+    "warmth_db": 3.0,
+    "resonance": 1.0,
+    "room": {"wet": 0.3, "room_size": 1.0, "lid": 1.0, "width": 1.0, "brightness": 0.0},
+    "gain_db": 0.0
+  },
+  "preparations": null,
+  "notes": [],
+  "pedals": {"sustain": [], "soft": [], "sostenuto": []}
+}
