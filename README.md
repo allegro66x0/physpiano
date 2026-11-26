@@ -61,6 +61,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | perform.py | 演奏(音の並び + サスティンペダル)を書き出す。`Note(t, f0, vel, dur)`、ペダルは (時刻, 0〜1) |
 | midi_io.py / render_midi.py | MIDI(ノート + CC64・CC66・CC67)を読んで書き出す。`python render_midi.py song.mid out.wav --start 0 --end 20` |
 | tuning.py | Scala の音律(.scl)と鍵盤の割り当て(.kbm)→ 鍵ごとの周波数。`scales/` に例(12・19 平均律、1/4 コンマ・ミーントーン、5 限界の純正律、A4 = 440 Hz の .kbm)。確認は `python tests_tuning.py` |
+| stretch_lab.py / tests_stretch.py | ストレッチ調律の測定・聴き比べ(`out/stretch/report.md`)/ 確認 |
 | prep_table.py | プリペアドピアノの仕込み表(TOML)→ 鍵ごとの `Prep`。`preps/` に例。確認は `python tests_prep_table.py` |
 | tests_speed.py | 高速化の前後で音が変わっていないことの確認と、前後の時間 |
 | bass_measure.py / bass_strings.py | 低音の倍音ごとの T60・倍音レベル・アタックの帯域の測り方 / 音色の版の聴き比べ(`out/bass_strings/`)と report.md |
@@ -78,6 +79,26 @@ python render_midi.py song.mid out.wav --scl scales/ji_5limit.scl --kbm scales/a
   12 音の音律を A4 = 440 Hz に合わせたいときは `scales/a440.kbm`。
 - `.kbm` で 'x' にした鍵と、16〜5000 Hz の外になる鍵は鳴らさない(とばした数を表示する)。
 - Python から: `tu = load_tuning("x.scl", "y.kbm")` → `tu.hz(69)`、共鳴弦は `render_performance(..., string_f0s=render_midi.string_f0s_for(tu))`。
+
+### ストレッチ調律
+
+弦の倍音はインハーモニシティで高めにずれるので、12 平均律の基音ぴったりだと、和音の中で上の音の基音と下の音の倍音がずれてうなる
+(とくに低音のオクターブと高音域)。調律師と同じく、オクターブを B に合わせて広げる(`tuning.Stretch`)。
+
+```
+python render_midi.py song.mid out.wav --stretch 1            # 12 平均律 A4 = 440 Hz にストレッチ
+python render_midi.py song.mid out.wav --stretch 0.5 --scl scales/19edo.scl
+python stretch_lab.py      # ずれ・うなりの表と聴き比べ(out/stretch/、report.md)
+python tests_stretch.py    # 確認
+```
+
+- 強さ 0(なし。以前とビット単位で同じ)〜 1(計算どおり)。周波数のゆがみ f → f·2^(c(f)/1200) なので Scala の音律にもかかり、
+  基準の鍵(A4 = 440 Hz など)は動かない。共鳴弦の並びも同じストレッチになる。
+- オクターブの合わせ方(`rule="mix"`): 低音(C2 以下)は 6:3、C3 は 4:2、C4〜C5 は 4:2 と 2:1 の折衷、C6 から上は 2:1。
+  倍音は弦の差分法の格子の固有振動数(書き出した音と 0.1 セント以内)から計算する。
+- 強さ 1 のカーブ: A0 −11、C2 −4、C4 −1、C6 +3、C7 +8、C8 +21 セント。実物の Railsback カーブ(A0 で −20〜−30)より
+  低音が浅いのは、この弦の低音の B が小さい(A2 で 1.0e-4)ため。
+- Python から: `tu = tuning.stretched(tu, 1.0)`(`inharm=` は `NoteParams.inharm` と同じ値に、`fs=` は書き出しの fs に)。
 
 ## プリペアドの仕込み表
 
