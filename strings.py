@@ -784,6 +784,7 @@ class Nonlinear:
     long_f_max: float = 10000.0
     long_k_max: int = 16
     long_T60: float = 0.4
+    long_fade: tuple | None = None  # (f_全量, f_ゼロ) [Hz]: f0 がこの間で縦の重みを 1 → 0 に(対数で cos)。None なら全音域で同じ
     grid_top: float = 0.85  # 格子のいちばん高いモード / ナイキストの上限(_nl_top)
     energy: bool = False   # 診断用: 1本目の弦の離散エネルギーも書き出す(遅くなる)
 
@@ -792,6 +793,11 @@ class Nonlinear:
 # (balance.py の report.md)、聴いた感想でも「強すぎる」だったので、聴き比べの 3 段(0.1 / 0.2 / 0.35)から
 # いちばん弱い 0.1 を選んだ(2026-11-27。「tension は欲しい、long は 0.1」)
 LONG_GAIN_SOFT = 0.1
+# "soft" の縦の重みを音域で弱める: A3(220 Hz)以下は全量、A4(440 Hz)から上はなし(縦振動を解かない)。
+# 中高音では縦のモード(f_L1 ≈ 13 f0 で 6〜9 kHz)の鳴りが、ピッチのブレたノイズに聞こえた(2026-11-27、
+# C5・E5 の聴き比べ long_c5_lab.py で「縦振動なしで消える、10 倍で明らかに大きくなる」)。
+# ファントム倍音が効くのは低音〜中低音なので、そこは残す
+LONG_FADE_SOFT = (220.0, 440.0)
 
 # 既定の非線形(render_note・render_performance の nonlinear="default" がこれになる)。
 # False にすると以前(2026-11-27 まで)の既定と同じオフ
@@ -803,7 +809,7 @@ def nonlinear_config(x):
     False / None / "off" … オフ(以前とビット単位で同じ)
     True / "both"        … 両方(張力の揺れ + 縦振動)
     "default"            … NONLINEAR(既定 "soft")
-    "soft"               … 両方、縦の重みを LONG_GAIN_SOFT(0.1)に弱めたもの(既定)
+    "soft"               … 両方、縦の重みを LONG_GAIN_SOFT(0.1)に弱め、LONG_FADE_SOFT で中高音(A4 から上)は縦なし(既定)
     "long"               … 縦振動だけ(Bank & Sujbert。横の弦はオフとビット単位で同じ → ピッチグライドなし)
     "tension"            … 張力の揺れだけ(Kirchhoff–Carrier。ピッチグライドと 2 f_n、ファントム倍音はほぼなし)
     Nonlinear(...)       … そのまま"""
@@ -816,7 +822,7 @@ def nonlinear_config(x):
     if x is True or x == "both":
         return Nonlinear()
     if x == "soft":
-        return Nonlinear(long_gain=LONG_GAIN_SOFT)
+        return Nonlinear(long_gain=LONG_GAIN_SOFT, long_fade=LONG_FADE_SOFT)
     if x in ("long", "longitudinal"):
         return Nonlinear(tension=False)
     if x == "tension":
@@ -824,6 +830,29 @@ def nonlinear_config(x):
     if isinstance(x, Nonlinear):
         return x   # 両方 False でも診断(energy)に使える
     raise ValueError(f"nonlinear: {x!r}(False / True / 'both' / 'long' / 'tension' / Nonlinear(...))")
+
+
+def long_fade_weight(f0, fade):
+    """long_fade = (f_全量, f_ゼロ) のときの縦の重みの倍率(f0 の対数で cos のなめらかな 1 → 0)。"""
+    if fade is None:
+        return 1.0
+    a, b = fade
+    if f0 <= a:
+        return 1.0
+    if f0 >= b:
+        return 0.0
+    t = math.log(f0 / a) / math.log(b / a)
+    return 0.5 * (1.0 + math.cos(math.pi * t))
+
+
+def _with_long_fade(cfg, f0):
+    """long_fade を、この音の long_gain に畳み込む。重みが 0 なら縦振動を解かない(速くなる)。"""
+    if cfg is None or not cfg.longitudinal or cfg.long_fade is None:
+        return cfg
+    w = long_fade_weight(f0, cfg.long_fade)
+    if w <= 0.0:
+        return replace(cfg, longitudinal=False, long_fade=None)
+    return replace(cfg, long_gain=cfg.long_gain * w, long_fade=None)
 
 
 def _nl_top(cfg):
@@ -950,7 +979,7 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
 
     # 全弦で共通の時間刻み(os は一番細かいものに合わせる)
     os = max(tune_scheme(replace(pi, f0=p.f0 * 2 ** (c / 1200))).os for c in cents)
-    nl_cfg = nonlinear_config(nonlinear)
+    nl_cfg = _with_long_fade(nonlinear_config(nonlinear), p.f0)
     top = _nl_top(nl_cfg)
     schemes = [_tune_at(pi, fs, os, p.f0 * 2 ** (c / 1200), top) for c in cents]
     k = schemes[0].k

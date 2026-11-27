@@ -130,7 +130,7 @@ def tone_sig():
     import body
     import params
     import strings
-    return (params.TONE_VERSION, repr(strings.NONLINEAR), strings.LONG_GAIN_SOFT, body.BOARD)
+    return (params.TONE_VERSION, repr(strings.NONLINEAR), strings.LONG_GAIN_SOFT, strings.LONG_FADE_SOFT, body.BOARD)
 
 
 def string_key(f0r, vel, hold_n, dur_n, preps, voicing, una_corda, fs, mistune=(1.0, 0)):
