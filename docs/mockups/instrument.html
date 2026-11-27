@@ -68,6 +68,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .seg button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
 .right { display: flex; gap: 10px; align-items: center; }
 .seed { font-size: 12px; color: var(--dim); margin-left: 6px; white-space: nowrap; }
+.barsel { font: inherit; font-size: 12px; color: var(--text); background: transparent; border: 1px solid var(--hair); padding: 4px 4px; border-radius: 2px; max-width: 170px; }
 .seed b { font-family: var(--mono); font-weight: 400; color: var(--text); letter-spacing: 0.06em; }
 
 .stage { flex: 1; position: relative; min-height: 0; }
@@ -112,7 +113,7 @@ input[type=range]::-moz-range-thumb { width: 3px; height: 14px; background: var(
 <div class="app">
   <div class="bar">
     <span class="mark">PHYSPIANO</span>
-    <div class="tabs"><button class="tab">譜面</button><button class="tab on">楽器</button></div>
+    <div class="tabs"><a class="tab" id="toRoll" style="text-decoration:none">譜面</a><button class="tab on">楽器</button></div>
     <div class="status" id="status"></div>
     <div class="right">
       <button class="btn play" id="trial">▶ 試し弾き</button>
@@ -121,8 +122,11 @@ input[type=range]::-moz-range-thumb { width: 3px; height: 14px; background: var(
       <span class="seed" title="調律の狂いの乱数の種(mistune_seed)。同じ番号なら同じずれ方のピアノ">個体 <b id="seedNo"></b></span>
       <button class="btn" id="reseed" title="別の個体(ずれ方の違うピアノ)にする">↻</button>
       <button class="btn" id="openDetail">詳細 ▸</button>
-      <button class="btn" id="resetAll" title="いまの設定(A か B)のつまみ・整音・個体・詳細を全部既定に戻す">全リセット</button>
-      <div class="seg" id="theme"><button data-t="paper" class="on">紙</button><button data-t="night">夜</button></div>
+      <span class="seed">仕込み</span>
+      <select id="prepSel" class="barsel" title="プリペアドの仕込み表(鍵ごとに弦に挟む物体)。A / B ごとに持つ"></select>
+      <input type="file" id="prepFile" accept=".toml" hidden>
+      <button class="btn" id="resetAll" title="いまの設定(A か B)のつまみ・整音・個体・詳細・仕込みを全部既定に戻す">全リセット</button>
+      <div class="seg" id="theme"><button data-t="paper" class="on">白</button><button data-t="night">黒</button></div>
     </div>
   </div>
   <div class="stage">
@@ -171,7 +175,8 @@ const ROOM_ONLY = new Set(["warmth_db", "wet", "room_size", "lid", "width", "bri
 function defaults() {
   const d = {};
   for (const r of DETAIL) d[r.id] = r.def;
-  return { voicing: [[21, 0], [108, 0]], mistune: 1, seed: 0, mass: 1, damper: 0.25, detail: d };  // エンジンの既定と同じ
+  // prep: 仕込み表 {file, toml} か null(エンジンに preparations としてそのまま送る)
+  return { voicing: [[21, 0], [108, 0]], mistune: 1, seed: 0, mass: 1, damper: 0.25, detail: d, prep: null };  // エンジンの既定と同じ
 }
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const slots = { A: defaults(), B: defaults() };
@@ -367,6 +372,7 @@ function drawStatic() {
 
   // 動く層
   el("g", { id: "strings" }, g);
+  el("g", { id: "preps" }, g);
   el("g", { id: "hits" }, g);
   el("g", { id: "dampers" }, g);
   el("g", { id: "hammers" }, g);
@@ -681,8 +687,78 @@ function showReadout(k) {
   const cs = stringCents(k).map((c) => (c >= 0 ? "+" : "−") + Math.abs(c).toFixed(2)).join(" / ");
   const v = voicingAt(k);
   const st = pending.has(k) ? "計算し直し中(下書きで鳴る)" : "本番";
-  g.innerHTML = `<text x="${X_KEY0}" y="878" font-size="11" font-family="var(--mono)">${keyName(k).padEnd(4, " ")}  ${freq(k).toFixed(2)} Hz  ·  弦 ${nStr(k)} 本  ·  ずれ ${cs} ¢  ·  整音 ${(v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2)}  ·  ${st}</text>`;
+  const pp = (PREPS.get(k) || []).map((q) => `${q.object} @ ${q.pos.toFixed(2)}`).join(", ");
+  g.innerHTML = `<text x="${X_KEY0}" y="878" font-size="11" font-family="var(--mono)">${keyName(k).padEnd(4, " ")}  ${freq(k).toFixed(2)} Hz  ·  弦 ${nStr(k)} 本  ·  ずれ ${cs} ¢  ·  整音 ${(v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2)}  ·  ${st}${pp ? `  ·  仕込み ${pp}(試聴の音には入らない)` : ""}</text>`;
 }
+
+// ───────────────────────── 仕込み(プリペアド) ─────────────────────────
+// 物体は弦の上の位置 x/L(0 = 鍵盤側、1 = 駒)に描く。ゴム = 角の丸い四角、重り = 黒い丸、ボルト = 赤い六角(ビビる)
+let PREPS = new Map(), prepName = null;
+function prepGlyph(kind, x, y, h) {
+  if (kind === "rubber") return `<rect x="${(x - 3).toFixed(1)}" y="${(y - h / 2 - 2.5).toFixed(1)}" width="6" height="${(h + 5).toFixed(1)}" rx="2" fill="var(--case)" stroke="var(--ink)" stroke-width="1"/>`;
+  if (kind === "weight") return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.6" fill="var(--ink)"/><line x1="${(x - 2).toFixed(1)}" y1="${y.toFixed(1)}" x2="${(x + 2).toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--case)" stroke-width="0.9"/>`;
+  const pts = [];
+  for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + (i * Math.PI) / 3; pts.push(`${(x + 4 * Math.cos(a)).toFixed(1)},${(y + 4 * Math.sin(a)).toFixed(1)}`); }
+  return `<polygon points="${pts.join(" ")}" fill="var(--case)" stroke="var(--red)" stroke-width="1.1"/><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.2" fill="var(--red)"/>`;
+}
+function drawPreps() {
+  const g = document.getElementById("preps");
+  if (!g) return;
+  let html = "";
+  for (const [k, items] of PREPS) {
+    const G = GEO[k];
+    if (!G) continue;
+    const a = G.strs[0], b = G.strs[G.strs.length - 1];
+    const h = Math.abs(b.p[1] - a.p[1]);
+    items.forEach((q) => {
+      const t = q.pos * a.tb;
+      const x = (a.p[0] + b.p[0]) / 2 + G.d[0] * t, y = (a.p[1] + b.p[1]) / 2 + G.d[1] * t;
+      html += prepGlyph(q.kind, x, y, h);
+    });
+  }
+  g.innerHTML = html;
+}
+// 仕込みの選び方: なし / preps/ の例(エンジンから)/ 自分の .toml。選んだものは楽器の画面と譜面で共有(localStorage)
+let prepIndex = [];
+const PREP_KEY = "physpiano.mock.prep";
+function sharePrep(p) { try { localStorage.setItem(PREP_KEY, JSON.stringify(p)); } catch (e) { /* 使えなくてもよい */ } }
+function loadSharedPrep() { try { return JSON.parse(localStorage.getItem(PREP_KEY) || "null"); } catch (e) { return null; } }
+function syncPrepSel() {
+  const sel = document.getElementById("prepSel"), p = S().prep;
+  const opts = [`<option value="">なし</option>`];
+  for (const x of prepIndex) opts.push(`<option value="${x.file}" title="${(x.summary || "").replace(/"/g, "&quot;")}">${x.name}</option>`);
+  if (p && !prepIndex.some((x) => x.file === p.file)) opts.push(`<option value="${p.file}">${p.file}</option>`);
+  opts.push(`<option value="__file">ファイルを読む…</option>`);
+  sel.innerHTML = opts.join("");
+  sel.value = p ? p.file : "";
+}
+async function loadPrepIndex() {
+  if (!ENGINE) return syncPrepSel();
+  try { prepIndex = await (await fetch(`/preps/index.json?token=${encodeURIComponent(Q.get("token"))}`)).json(); } catch (e) { prepIndex = []; }
+  syncPrepSel();
+}
+function setPrep(p) {
+  S().prep = p;
+  if (!p) { PREPS = new Map(); prepName = null; drawPreps(); }
+  sharePrep(p);
+  syncPrepSel();
+  changed("prep");
+}
+document.getElementById("prepSel").addEventListener("change", async (e) => {
+  const v = e.target.value;
+  if (v === "__file") { document.getElementById("prepFile").click(); syncPrepSel(); return; }
+  if (!v) return setPrep(null);
+  try {
+    const toml = await (await fetch(`/preps/${encodeURIComponent(v)}?token=${encodeURIComponent(Q.get("token"))}`)).text();
+    setPrep({ file: v, toml });
+  } catch (err) { engineError = `仕込み表が読めない: ${err}`; renderStatus(); }
+});
+document.getElementById("prepFile").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  setPrep({ file: f.name, toml: await f.text() });
+  e.target.value = "";
+});
 
 // ───────────────────────── 計算し直し(モック) ─────────────────────────
 let commitTimer = null, lastCommitted = clone(S()), total = 0, playhead = 60;
@@ -695,7 +771,8 @@ function commit() {
   const a = lastCommitted, b = S();
   const keys = [];
   const roomOnly = Object.keys(b.detail).every((id) => a.detail[id] === b.detail[id] || ROOM_ONLY.has(id));
-  const global = a.mistune !== b.mistune || a.seed !== b.seed || a.mass !== b.mass || a.damper !== b.damper || !roomOnly;
+  const global = a.mistune !== b.mistune || a.seed !== b.seed || a.mass !== b.mass || a.damper !== b.damper || !roomOnly
+    || JSON.stringify(a.prep) !== JSON.stringify(b.prep);
   for (let k = K0; k <= K1; k++) {
     if (global || Math.abs(voicingAt(k, a.voicing) - voicingAt(k, b.voicing)) > 1e-3) keys.push(k);
   }
@@ -741,6 +818,8 @@ function render() {
   showReadout(readK);
   renderStatus();
   syncDetail();
+  const ps = document.getElementById("prepSel");
+  if (ps && ps.options.length && ps.value !== (S().prep ? S().prep.file : "")) syncPrepSel();   // A / B・全リセットで変わったとき
 }
 
 // ───────────────────────── 詳細(仕様書) ─────────────────────────
@@ -911,7 +990,7 @@ function projectDoc() {
       room: { wet: d.wet, room_size: d.room_size, lid: d.lid, width: d.width, brightness: d.brightness },
       gain_db: 0, tone,
     },
-    preparations: null, notes: phraseNotes(), pedals: { sustain: PHRASE_PEDAL, soft: [], sostenuto: [] },
+    preparations: S().prep ? { toml: S().prep.toml } : null, notes: phraseNotes(), pedals: { sustain: PHRASE_PEDAL, soft: [], sostenuto: [] },
   };
 }
 function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
@@ -935,6 +1014,7 @@ function updatePendingFromStatus() {
 }
 function renderEngineStatus(st) {
   const tag = engineInfo ? `エンジン ${engineInfo.engine_version} · ${(engineInfo.sample_rate / 1000).toFixed(1)} kHz` : "エンジン";
+  const tagP = S().prep && prepName ? ` · 仕込み「${prepName}」` : "";
   if (!ws || ws.readyState !== 1) { st.innerHTML = `<b>エンジンにつないでいる…</b>`; return; }
   if (engineError) { st.innerHTML = `<b style="color:var(--red)">エラー</b> — ${engineError}`; return; }
   const allFinal = coverage.length > 0 && coverage.every((c) => c[2] === "final" || c[2] === "empty");
@@ -947,7 +1027,7 @@ function renderEngineStatus(st) {
   } else if (!allFinal) {
     st.innerHTML = `<b>共鳴弦・響板を計算中</b>${eta} — ${tag}`;
   } else {
-    st.innerHTML = `<b>本番の音</b> — ${tag} · 設定 ${cur}${enginePlaying ? " · 再生中" : ""}`;
+    st.innerHTML = `<b>本番の音</b> — ${tag} · 設定 ${cur}${tagP}${enginePlaying ? " · 再生中" : ""}`;
   }
 }
 function onEngine(m) {
@@ -978,6 +1058,12 @@ function onEngine(m) {
       renderStatus();
       break;
     }
+    case "preps.keys":
+      // 鍵ごとの仕込み(エンジンが TOML を読んだ結果)
+      PREPS = new Map((m.keys || []).map((k) => [k.key, k.items]));
+      prepName = m.name;
+      drawPreps(); showReadout(readK); renderStatus();
+      break;
     case "error":
       if (m.rev != null && m.rev !== rev) return;
       engineError = `${m.code}: ${m.message}${m.path ? `(${m.path})` : ""}`;
@@ -997,6 +1083,8 @@ function connectEngine() {
   ws.onclose = () => { renderStatus(); setTimeout(connectEngine, 1000); };
 }
 connectEngine();
+slots.A.prep = loadSharedPrep();   // 譜面で選んだ仕込みを引き継ぐ
+loadPrepIndex();
 
 // ───────────────────────── 上の帯 ─────────────────────────
 document.getElementById("trial").addEventListener("click", trial);
@@ -1038,6 +1126,7 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") detail.classList.remove("open");
 });
 
+document.getElementById("toRoll").href = "roll.html" + location.search;
 drawStatic();
 buildDetail();
 render();

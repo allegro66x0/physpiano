@@ -1,0 +1,1258 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>physpiano 譜面</title>
+<style>
+:root {
+  --bg: #ecebe7;
+  --case: #f7f6f3;
+  --ink: #161616;
+  --line: #8f8e8a;
+  --hair: #bdbcb7;
+  --faint: #dcdbd6;
+  --shade: #efeeea;
+  --red: #c41e27;
+  --text: #262624;
+  --dim: #85847f;
+  --sticker: #fcfcfa;
+  --bar: #f3f2ef;
+  --mono: "Cascadia Mono", "Consolas", "SFMono-Regular", monospace;
+  font-family: "Yu Gothic UI", "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  font-size: 13px;
+  color-scheme: light;
+}
+:root[data-theme="night"] {
+  --bg: #121315;
+  --case: #18191c;
+  --ink: #e6e4de;
+  --line: #75746f;
+  --hair: #45464a;
+  --faint: #2a2b2f;
+  --shade: #1c1d20;
+  --red: #e0333b;
+  --text: #dedcd6;
+  --dim: #85847f;
+  --sticker: #1f2023;
+  --bar: #18191c;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; }
+.app { display: flex; flex-direction: column; height: 100%; }
+.bar {
+  display: flex; align-items: center; gap: 14px; padding: 0 16px; height: 44px; flex: none;
+  background: var(--bar); border-bottom: 1px solid var(--hair); white-space: nowrap;
+}
+.mark { font-family: var(--mono); letter-spacing: 0.18em; font-size: 12px; }
+.tabs { display: flex; gap: 2px; }
+.tab { padding: 6px 14px; border: 0; background: none; color: var(--dim); font: inherit; cursor: pointer; border-bottom: 2px solid transparent; text-decoration: none; }
+.tab.on { color: var(--text); border-bottom-color: var(--red); }
+.btn, .seg button, select, input[type=number] {
+  font: inherit; font-size: 12px; color: var(--text); background: transparent;
+  border: 1px solid var(--hair); padding: 4px 10px; border-radius: 2px;
+}
+.btn, .seg button { cursor: pointer; }
+.btn:hover, .seg button:hover { border-color: var(--line); }
+.btn.play { border-color: var(--red); color: var(--red); min-width: 72px; }
+.seg { display: flex; }
+.seg button { border-radius: 0; margin-left: -1px; padding: 4px 10px; }
+.seg button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+select { padding: 3px 4px; }
+input[type=number] { width: 58px; padding: 3px 4px; font-family: var(--mono); }
+.lab { font-size: 11px; color: var(--dim); }
+.grp { display: flex; align-items: center; gap: 6px; }
+.status { flex: 1; min-width: 60px; font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+.status b { color: var(--text); font-weight: 500; }
+.stage { flex: 1; position: relative; min-height: 0; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.foot {
+  flex: none; height: 30px; display: flex; align-items: center; gap: 16px; padding: 0 16px;
+  border-top: 1px solid var(--hair); background: var(--bar); font-size: 12px; white-space: nowrap; overflow: hidden;
+}
+.foot .read { font-family: var(--mono); font-size: 11.5px; color: var(--dim); flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.foot .insp { display: flex; align-items: center; gap: 8px; }
+.foot .insp[hidden] { display: none; }
+.foot .hint { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
+.foot .insp:not([hidden]) + .hint { display: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="bar">
+    <span class="mark">PHYSPIANO</span>
+    <div class="tabs"><a class="tab on">譜面</a><a class="tab" id="toInstrument">楽器</a></div>
+    <button class="btn play" id="play">▶ 再生</button>
+    <div class="seg" id="mode" title="縦の軸: 鍵盤 = 鍵ごとの行、微分音 = 音の高さそのもの(セント)"><button data-m="key" class="on">鍵盤</button><button data-m="micro">微分音</button></div>
+    <div class="grp" id="gridGrp" hidden><span class="lab">格子</span>
+      <select id="grid" title="微分音モードで音を置く高さの格子">
+        <option value="12">12 平均律</option><option value="24" selected>24(四分音)</option><option value="19">19 平均律</option>
+        <option value="31">31 平均律</option><option value="53">53 平均律</option><option value="keys">音律の鍵</option><option value="free">自由(1 ¢)</option>
+      </select></div>
+    <div class="grp"><span class="lab">音律</span>
+      <select id="tuning"><option value="12">12 平均律</option><option value="19">19 平均律</option><option value="24">24 平均律</option><option value="31">31 平均律</option></select></div>
+    <div class="grp"><span class="lab">仕込み</span><select id="prepSel" style="max-width:150px" title="プリペアドの仕込み表。楽器の画面と同じもの(どちらで選んでもよい)"></select><input type="file" id="prepFile" accept=".toml" hidden></div>
+    <div class="grp"><span class="lab">吸着</span>
+      <select id="snap"><option value="1">1/4</option><option value="0.5" selected>1/8</option><option value="0.25">1/16</option><option value="0.3333333333">1/8 三連</option><option value="0">なし</option></select></div>
+    <div class="grp"><span class="lab">テンポ</span><input type="number" id="bpm" min="20" max="300" step="1" value="96"></div>
+    <div class="status" id="status"></div>
+    <div class="seg" id="theme"><button data-t="paper" class="on">白</button><button data-t="night">黒</button></div>
+  </div>
+  <div class="stage" id="stage">
+    <canvas id="cv"></canvas>
+  </div>
+  <div class="foot">
+    <div class="read" id="read"></div>
+    <div class="insp" id="insp" hidden>
+      <span class="lab" id="selN"></span>
+      <span class="lab">強さ</span><input type="number" id="selVel" min="1" max="127" step="1">
+      <span class="lab">セント</span><input type="number" id="selCents" min="-100" max="100" step="1">
+    </div>
+    <div class="hint" id="hint"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+// ═════════════════════════ 音の高さ ═════════════════════════
+// 高さは「A0(27.5 Hz)から何セント上か」で持つ(c)。音符は key + cents(エンジンの取り決め §2.3)。
+const K0 = 21, K1 = 108;
+const NAMES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
+const BLACK = [1, 3, 6, 8, 10];
+const cOfF = (f) => 1200 * Math.log2(f / 27.5);
+const fOfC = (c) => 27.5 * 2 ** (c / 1200);
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const C_A4 = 4800;
+// c に近い 12 平均律の名前と、そこからのずれ(表示では 2.5 ¢ 未満のずれ = ストレッチ調律くらいは省く)
+function name12(c) {
+  const m = Math.round(c / 100) + 21;
+  return { midi: m, name: NAMES[m % 12] + (Math.floor(m / 12) - 1), dev: c - (m - 21) * 100 };
+}
+const fmtDev = (d) => (Math.abs(d) < 2.5 ? "" : (d > 0 ? "+" : "−") + Math.abs(d).toFixed(0));
+const fmtCents = (d) => (d >= 0 ? "+" : "−") + Math.abs(d).toFixed(d % 1 ? 1 : 0);
+function label(c) { const n = name12(nominal(c)); return n.name + (fmtDev(n.dev) ? " " + fmtDev(n.dev) : ""); }
+
+// 名目の高さ ↔ 実際の高さ。エンジンの音律にはストレッチ調律が入っている(A0 −11 ¢ 〜 C8 +21 ¢)ので、
+// 格子・音名・物差しは「そのピアノの C4」に合わせる(名目の高さ + その高さでのずれ)。
+// ずれは、エンジンの鍵の高さ − ストレッチなしで計算した鍵の高さ を鍵の間で直線に補間したもの
+let STRETCH = [];   // [[実際の c, ずれ]](c の昇順)
+function computeStretch() {
+  const loc = new Map(localKeys(S.tuning).map((k) => [k.key, cOfF(k.f0)]));
+  STRETCH = KEYS.filter((k) => loc.has(k.key)).map((k) => [k.c, k.c - loc.get(k.key)]);
+}
+function offAt(c) {
+  const t = STRETCH;
+  if (!t.length) return 0;
+  if (c <= t[0][0]) return t[0][1];
+  if (c >= t[t.length - 1][0]) return t[t.length - 1][1];
+  let lo = 0, hi = t.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (t[m][0] <= c) lo = m; else hi = m; }
+  const [ca, oa] = t[lo], [cb, ob] = t[hi];
+  return oa + (ob - oa) * (c - ca) / (cb - ca);
+}
+const nominal = (c) => c - offAt(c);
+const physical = (nc) => nc + offAt(nc);
+
+// 音律(エンジンにつながっていれば tuning.keys を使う。なければここで計算。ストレッチは入れない)
+const TUNINGS = { "12": "12 平均律", "19": "19 平均律", "24": "24 平均律", "31": "31 平均律" };
+function edoScl(n) {
+  const steps = [];
+  for (let i = 1; i < n; i++) steps.push(" " + (1200 * i / n).toFixed(6));
+  return `! ${n}edo.scl\n!\n${n} 平均律\n ${n}\n!\n${steps.join("\n")}\n 2/1\n`;
+}
+function localKeys(tid) {
+  const out = [];
+  for (let k = K0; k <= K1; k++) {
+    const f = tid === "12" ? 440 * 2 ** ((k - 69) / 12) : 261.6256 * 2 ** ((k - 60) / +tid);
+    if (f >= 16 && f <= 5000) out.push({ key: k, f0: f });
+  }
+  return out;
+}
+let KEYS = [];          // [{key, f0, c}](鍵の昇順。鳴る鍵だけ)
+let KEY_C = new Map();  // 鍵 → c
+function setKeys(list) {
+  KEYS = list.map((k) => ({ key: k.key, f0: k.f0, c: cOfF(k.f0) })).sort((a, b) => a.key - b.key);
+  KEY_C = new Map(KEYS.map((k) => [k.key, k.c]));
+  computeStretch();
+}
+const noteC = (n) => (KEY_C.has(n.key) ? KEY_C.get(n.key) + n.cents : null);
+
+// ═════════════════════════ 曲(プロジェクト) ═════════════════════════
+const S = {
+  tuning: "12", mode: "key", grid: "24", snap: 0.5, bpm: 96,
+  notes: [], sustain: [[0, 1], [7.9, 0], [8, 1], [15.9, 0]],
+  loop: { a: 0, b: 16, on: false },   // ループ(拍)。画面の中だけ(プロジェクトには入れない)
+};
+let nid = 0;
+const newId = () => "n" + (++nid);
+const sel = new Set();
+function note(beat, len, key, cents, vel) { return { id: newId(), beat, len, key, cents, vel }; }
+// はじめの例: 12 平均律の和音に、四分音・七分音っぽいずれの旋律
+function demo() {
+  const N = [];
+  const chord = (b, len, ks, v) => ks.forEach((k) => N.push(note(b, len, k, 0, v)));
+  chord(0, 4, [45, 52, 57, 60, 64], 62);
+  chord(4, 4, [41, 48, 53, 57, 60], 60);
+  chord(8, 4, [43, 50, 55, 59, 62], 62);
+  chord(12, 4, [45, 52, 57, 60, 64], 58);
+  const mel = [[0, 1, 76, 0], [1, 0.5, 74, 50], [1.5, 0.5, 74, 0], [2, 2, 72, -31], [4, 1, 77, 0], [5, 1, 76, -50], [6, 2, 72, 0],
+    [8, 1.5, 79, -14], [9.5, 0.5, 77, 0], [10, 1, 76, 0], [11, 1, 74, 50], [12, 4, 76, 0]];
+  mel.forEach(([b, l, k, c]) => N.push(note(b, l, k, c, 84)));
+  return N;
+}
+
+// 同じ鍵の音は重ならない(あとの音の beat で前の音を切る。§2.3)
+function cutOverlaps() {
+  const by = new Map();
+  for (const n of S.notes) (by.get(n.key) || by.set(n.key, []).get(n.key)).push(n);
+  const drop = new Set();
+  for (const list of by.values()) {
+    list.sort((a, b) => a.beat - b.beat);
+    for (let i = 0; i + 1 < list.length; i++) {
+      const a = list[i], b = list[i + 1];
+      if (b.beat <= a.beat + 1e-9) drop.add(a.id);
+      else if (a.beat + a.len > b.beat) a.len = b.beat - a.beat;
+    }
+  }
+  if (drop.size) S.notes = S.notes.filter((n) => !drop.has(n.id));
+}
+// 高さ c の音を鳴らす鍵を選ぶ: ±100 ¢ 以内の鍵のうち近い順に、その時間にほかの音が使っていないもの。
+// (1つの鍵 = 1組の弦は同時に1つの高さしか出せないので、近い高さを重ねたら隣の鍵の弦をずらして鳴らす)
+function assignKey(c, beat, len, selfId) {
+  const cand = KEYS.filter((k) => Math.abs(k.c - c) <= 100.0001).sort((a, b) => Math.abs(a.c - c) - Math.abs(b.c - c));
+  if (!cand.length) {
+    let best = KEYS[0];
+    for (const k of KEYS) if (Math.abs(k.c - c) < Math.abs(best.c - c)) best = k;
+    return { key: best.key, cents: clamp(c - best.c, -100, 100) };
+  }
+  const busy = (key) => S.notes.some((n) => n.id !== selfId && !sel.has(n.id) && n.key === key && n.beat < beat + len - 1e-9 && beat < n.beat + n.len - 1e-9);
+  // 仕込みは鍵(弦)に付くので、振り分け先はいちばん近い鍵と同じ仕込みの鍵だけ(音色まで変わらないように)
+  const same = cand.filter((x) => prepSig(x.key) === prepSig(cand[0].key));
+  const k = same.find((x) => !busy(x.key)) || cand[0];
+  return { key: k.key, cents: Math.round((c - k.c) * 100) / 100 };
+}
+// 仕込み(プリペアド): エンジンが鍵ごとに送ってくる物体(preps.keys)。画面は TOML を読まない
+let PREPS = new Map(), prepName = null;
+const prepSig = (key) => JSON.stringify(PREPS.get(key) || []);
+// 印: ゴム = 角の丸い四角、重り = 黒い丸、ボルト = 赤い六角(ビビる)
+function prepMark(kind, x, y, s = 1) {
+  ctx.lineWidth = 1;
+  if (kind === "rubber") {
+    ctx.fillStyle = COL.case; ctx.strokeStyle = COL.ink;
+    ctx.beginPath(); ctx.roundRect(x - 2.5 * s, y - 4 * s, 5 * s, 8 * s, 1.5 * s); ctx.fill(); ctx.stroke();
+  } else if (kind === "weight") {
+    ctx.fillStyle = COL.ink; ctx.beginPath(); ctx.arc(x, y, 3.2 * s, 0, 7); ctx.fill();
+  } else {
+    ctx.fillStyle = COL.case; ctx.strokeStyle = COL.red; ctx.beginPath();
+    for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + (i * Math.PI) / 3; ctx.lineTo(x + 3.8 * s * Math.cos(a), y + 3.8 * s * Math.sin(a)); }
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = COL.red; ctx.beginPath(); ctx.arc(x, y, 1.1 * s, 0, 7); ctx.fill();
+  }
+}
+function prepMarks(key, x, y, s) { (PREPS.get(key) || []).forEach((q, i) => prepMark(q.kind, x + i * 9 * s, y, s)); }
+
+// ═════════════════════════ 元に戻す ═════════════════════════
+const hist = [], redo = [];
+const snapshot = () => JSON.stringify({ notes: S.notes, sustain: S.sustain, bpm: S.bpm, tuning: S.tuning });
+let lastSnap = null;
+function commit() {
+  cutOverlaps();
+  const s = snapshot();
+  if (s === lastSnap) return;
+  if (lastSnap) hist.push(lastSnap);
+  if (hist.length > 200) hist.shift();
+  redo.length = 0;
+  lastSnap = s;
+  changed();
+}
+function restore(s) {
+  const o = JSON.parse(s);
+  Object.assign(S, o);
+  nid = Math.max(nid, ...S.notes.map((n) => +n.id.slice(1) || 0));
+  sel.clear();
+  lastSnap = s;
+  document.getElementById("bpm").value = S.bpm;
+  document.getElementById("tuning").value = S.tuning;
+  changed();
+}
+function undo() { if (hist.length) { redo.push(lastSnap); restore(hist.pop()); } }
+function redoIt() { if (redo.length) { hist.push(lastSnap); restore(redo.pop()); } }
+
+// ═════════════════════════ 画面の配置 ═════════════════════════
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const LEFT = 118, RULER = 34, VEL_H = 70, PED_H = 44, GAP = 10;
+let W = 0, H = 0, DPR = 1;
+const R = {};   // 領域
+const view = { beat0: -0.25, ppb: 60, rowH: 15, scrollK: 0, ppc: 0.17, cTop: 6200 };
+function layout() {
+  const r = cv.getBoundingClientRect();
+  DPR = window.devicePixelRatio || 1;
+  W = r.width; H = r.height;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  R.rollT = RULER; R.rollB = H - VEL_H - PED_H - GAP * 2;
+  R.velT = R.rollB + GAP; R.velB = R.velT + VEL_H;
+  R.pedT = R.velB + GAP; R.pedB = R.pedT + PED_H;
+}
+const xOf = (b) => LEFT + (b - view.beat0) * view.ppb;
+const bOf = (x) => view.beat0 + (x - LEFT) / view.ppb;
+// 鍵盤モード: 行は鳴る鍵だけ、高い鍵が上
+const rowsDesc = () => KEYS.slice().reverse();
+function yOfKeyRow(key) {
+  const i = KEYS.length - 1 - KEYS.findIndex((k) => k.key === key);
+  return R.rollT + i * view.rowH - view.scrollK;
+}
+function keyAtY(y) {
+  const i = Math.floor((y - R.rollT + view.scrollK) / view.rowH);
+  const rows = rowsDesc();
+  return rows[clamp(i, 0, rows.length - 1)];
+}
+// 微分音モード: 縦は高さ(セント)そのもの
+const yOfC = (c) => R.rollT + (view.cTop - c) * view.ppc;
+const cOfY = (y) => view.cTop - (y - R.rollT) / view.ppc;
+function centerC() {
+  const ym = (R.rollT + R.rollB) / 2;
+  if (S.mode === "micro") return cOfY(ym);
+  const k = keyAtY(ym);
+  return k ? k.c : C_A4;
+}
+function centerOn(c) {
+  const ym = (R.rollT + R.rollB) / 2;
+  if (S.mode === "micro") view.cTop = c + (ym - R.rollT) / view.ppc;
+  else {
+    let best = KEYS[0];
+    for (const k of KEYS) if (Math.abs(k.c - c) < Math.abs(best.c - c)) best = k;
+    const i = KEYS.length - 1 - KEYS.indexOf(best);
+    view.scrollK = i * view.rowH - (ym - R.rollT) + view.rowH / 2;
+  }
+  clampScroll();
+}
+function clampScroll() {
+  const span = R.rollB - R.rollT;
+  view.scrollK = clamp(view.scrollK, 0, Math.max(0, KEYS.length * view.rowH - span));
+  const cLo = KEYS.length ? KEYS[0].c - 150 : 0, cHi = KEYS.length ? KEYS[KEYS.length - 1].c + 150 : 9000;
+  view.cTop = clamp(view.cTop, cLo + span / view.ppc, cHi);
+  view.beat0 = Math.max(-0.5, view.beat0);
+}
+// 音符の縦の位置
+function noteY(n) {
+  if (S.mode === "micro") {
+    const c = noteC(n);
+    if (c == null) return null;
+    const h = clamp(100 * view.ppc - 2, 6, 40);   // 12 平均律の音は帯にちょうど収まる
+    return { y: yOfC(c) - h / 2, h, c };
+  }
+  if (!KEY_C.has(n.key)) return null;
+  return { y: yOfKeyRow(n.key) + 1, h: view.rowH - 2, c: noteC(n) };
+}
+
+// 微分音モードの格子(実際の c で返す)。名目の A4 を基準に、そのピアノのストレッチに合わせる
+function gridLines(c0, c1) {
+  const g = S.grid;
+  if (g === "keys") return KEYS.filter((k) => k.c >= c0 && k.c <= c1).map((k) => k.c);
+  const step = g === "free" ? 10 : 1200 / +g;
+  const n0 = nominal(c0), n1 = nominal(c1);
+  const out = [];
+  for (let i = Math.ceil((n0 - C_A4) / step); C_A4 + i * step <= n1; i++) out.push(physical(C_A4 + i * step));
+  return out;
+}
+function snapC(c, free) {
+  if (free || S.grid === "free") return Math.round(c * 100) / 100;
+  if (S.grid === "keys") {
+    let best = KEYS[0];
+    for (const k of KEYS) if (Math.abs(k.c - c) < Math.abs(best.c - c)) best = k;
+    return best.c;
+  }
+  const step = 1200 / +S.grid;
+  return physical(C_A4 + Math.round((nominal(c) - C_A4) / step) * step);
+}
+const snapB = (b, free) => (free || !S.snap ? Math.round(b * 64) / 64 : Math.round(b / S.snap) * S.snap);
+const floorB = (b) => (!S.snap ? b : Math.floor(b / S.snap + 1e-9) * S.snap);
+
+// ═════════════════════════ 描く ═════════════════════════
+let COL = {};
+function readColors() {
+  const cs = getComputedStyle(document.documentElement);
+  for (const k of ["bg", "case", "ink", "line", "hair", "faint", "shade", "red", "text", "dim", "sticker", "bar", "mono"]) COL[k] = cs.getPropertyValue("--" + k).trim();
+}
+function rgba(hex, a) {
+  const h = hex.replace("#", "");
+  const v = h.length === 3 ? h.split("").map((x) => parseInt(x + x, 16)) : [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  return `rgba(${v[0]},${v[1]},${v[2]},${a})`;
+}
+const hline = (y, x0, x1) => { ctx.beginPath(); ctx.moveTo(x0, Math.round(y) + 0.5); ctx.lineTo(x1, Math.round(y) + 0.5); ctx.stroke(); };
+const vline = (x, y0, y1) => { ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, y0); ctx.lineTo(Math.round(x) + 0.5, y1); ctx.stroke(); };
+const mono = (px) => `${px}px ${COL.mono}`;
+const BEATS_PER_BAR = 4;
+let playBeat = null, box = null, hoverId = null;
+
+function draw() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = COL.bg; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = COL.case; ctx.fillRect(LEFT, R.rollT, W - LEFT, R.rollB - R.rollT);
+  ctx.save(); ctx.beginPath(); ctx.rect(LEFT, R.rollT, W - LEFT, R.rollB - R.rollT); ctx.clip();
+  drawPitchGrid();
+  drawTimeGrid(R.rollT, R.rollB);
+  drawNotes();
+  if (S.loop.on) {   // ループの範囲の端
+    ctx.strokeStyle = rgba(COL.red, 0.5); ctx.setLineDash([2, 3]);
+    vline(xOf(S.loop.a), R.rollT, R.rollB); vline(xOf(S.loop.b), R.rollT, R.rollB);
+    ctx.setLineDash([]);
+  }
+  if (box) {
+    ctx.strokeStyle = COL.red; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
+    ctx.strokeRect(Math.min(box.x0, box.x1) + 0.5, Math.min(box.y0, box.y1) + 0.5, Math.abs(box.x1 - box.x0), Math.abs(box.y1 - box.y0));
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+  drawRuler();
+  drawGutter();
+  drawVelLane();
+  drawPedLane();
+  drawPlayhead();
+  // 縁の線
+  ctx.strokeStyle = COL.line; ctx.lineWidth = 1;
+  hline(R.rollT, 0, W); vline(LEFT, R.rollT, R.pedB);
+}
+
+function drawPitchGrid() {
+  const x0 = LEFT, x1 = W;
+  ctx.lineWidth = 1;
+  if (S.mode === "key") {
+    rowsDesc().forEach((k, i) => {
+      const y = R.rollT + i * view.rowH - view.scrollK;
+      if (y + view.rowH < R.rollT || y > R.rollB) return;
+      const n = name12(nominal(k.c));
+      if (BLACK.includes(n.midi % 12)) { ctx.fillStyle = COL.shade; ctx.fillRect(x0, y, x1 - x0, view.rowH); }
+      ctx.strokeStyle = n.midi % 12 === 0 && Math.abs(n.dev) < 30 ? COL.hair : COL.faint;
+      hline(y + view.rowH, x0, x1);
+    });
+    return;
+  }
+  // 微分音モードも見た目は鍵盤モードと同じ半音の帯(帯の中心がその鍵の高さ)。格子だけが細かくなる
+  const c0 = cOfY(R.rollB), c1 = cOfY(R.rollT);
+  eachSemitone(c0, c1, (yT, yB, m) => {
+    if (BLACK.includes(m % 12)) { ctx.fillStyle = COL.shade; ctx.fillRect(x0, yT, x1 - x0, yB - yT); }
+    ctx.strokeStyle = m % 12 === 0 ? COL.hair : COL.faint;   // C と B の境はやや濃く
+    hline(yB, x0, x1);
+  });
+  // 鳴らない高さ(音律の鍵の範囲の外)は淡く塗る
+  if (KEYS.length) {
+    ctx.fillStyle = rgba(COL.ink, 0.05);
+    const yHi = yOfC(KEYS[KEYS.length - 1].c + 100), yLo = yOfC(KEYS[0].c - 100);
+    if (yHi > R.rollT) ctx.fillRect(x0, R.rollT, x1 - x0, yHi - R.rollT);
+    if (yLo < R.rollB) ctx.fillRect(x0, yLo, x1 - x0, R.rollB - yLo);
+  }
+  // 細かい格子: 半音の中心(= 帯そのもの)以外の格子の高さを点線で。詰まりすぎたら間引く
+  const lines = gridLines(c0, c1).filter((c) => { const n = nominal(c); return Math.abs(n - Math.round(n / 100) * 100) > 0.5; });
+  const sp = S.grid === "keys" ? 4 : (S.grid === "free" ? 10 : 1200 / +S.grid) * view.ppc;
+  if (sp >= 3) {
+    ctx.strokeStyle = COL.hair; ctx.setLineDash([1, 2]);
+    lines.forEach((c) => hline(yOfC(c), x0, x1));
+    ctx.setLineDash([]);
+  }
+}
+// 見えている範囲の半音ごとに (帯の上の y, 下の y, MIDI 番号)。ストレッチに合わせた名目の高さで
+function eachSemitone(c0, c1, fn) {
+  const n0 = nominal(c0), n1 = nominal(c1);
+  for (let s = Math.floor(n0 / 100) - 1; s * 100 <= n1 + 100; s++) {
+    const m = s + 21;
+    if (m < 0) continue;
+    fn(yOfC(physical(s * 100 + 50)), yOfC(physical(s * 100 - 50)), m, s * 100);
+  }
+}
+
+function drawTimeGrid(y0, y1) {
+  const b0 = Math.floor(bOf(LEFT)), b1 = Math.ceil(bOf(W));
+  const sub = S.snap || 0.25;
+  ctx.lineWidth = 1;
+  if (sub * view.ppb >= 7) {
+    ctx.strokeStyle = COL.faint;
+    for (let b = Math.ceil(b0 / sub) * sub; b <= b1; b += sub) if (Math.abs(b - Math.round(b)) > 1e-6) vline(xOf(b), y0, y1);
+  }
+  for (let b = Math.max(0, b0); b <= b1; b++) {
+    ctx.strokeStyle = b % BEATS_PER_BAR === 0 ? COL.line : COL.hair;
+    vline(xOf(b), y0, y1);
+  }
+}
+
+function noteState(n) { return ENGINE ? noteStates[n.id] : "strings_done"; }
+function drawNotes() {
+  ctx.lineWidth = 1;
+  const xr = W + 4;
+  // 微分音モードで同じ鍵を共有している音(ずらしている弦)は、細い線で鍵の位置とつなぐ
+  for (const n of S.notes) {
+    const g = noteY(n);
+    if (!g) continue;
+    const x0 = xOf(n.beat), x1 = xOf(n.beat + n.len);
+    if (x1 < LEFT - 2 || x0 > xr || g.y + g.h < R.rollT || g.y > R.rollB) continue;
+    const w = Math.max(3, x1 - x0 - 1);
+    const st = noteState(n);
+    const pend = st && st !== "strings_done" && st !== "silent";
+    const on = playing.has(n.id), isSel = sel.has(n.id);
+    const a = 0.12 + 0.5 * (n.vel / 127);
+    ctx.fillStyle = isSel ? rgba(COL.red, 0.16 + 0.3 * (n.vel / 127)) : rgba(COL.ink, pend ? a * 0.55 : a);
+    if (on) ctx.fillStyle = rgba(COL.red, 0.75);
+    ctx.fillRect(x0, g.y, w, g.h);
+    ctx.strokeStyle = isSel || on ? COL.red : COL.ink;
+    if (pend) ctx.setLineDash([3, 2]);
+    ctx.strokeRect(x0 + 0.5, g.y + 0.5, w - 1, g.h - 1);
+    ctx.setLineDash([]);
+    // 頭(打鍵の位置)
+    ctx.fillStyle = isSel || on ? COL.red : COL.ink;
+    ctx.fillRect(x0, g.y, 2, g.h);
+    // 仕込んだ鍵で鳴る音は、末尾に小さな印(仕込みの音色になる)
+    if (PREPS.has(n.key) && w > 14 && g.h >= 7) prepMark(PREPS.get(n.key)[0].kind, x0 + w - 6, g.y + g.h / 2, Math.min(0.8, g.h / 14));
+    // 鍵盤モード: セントのずれを小さな印で(行の中で上下に)
+    if (S.mode === "key" && Math.abs(n.cents) >= 0.5) {
+      const yy = g.y + g.h / 2 - (n.cents / 100) * (g.h / 2);
+      ctx.fillStyle = COL.red;
+      ctx.beginPath(); ctx.moveTo(x0 + 3, yy - 3); ctx.lineTo(x0 + 7, yy); ctx.lineTo(x0 + 3, yy + 3); ctx.fill();
+    }
+    // 文字(入るときだけ)
+    const txt = S.mode === "micro" ? label(g.c) : (Math.abs(n.cents) >= 0.5 ? fmtCents(n.cents) + "¢" : "");
+    if (txt && w > 30 && g.h >= 9) {
+      ctx.font = mono(Math.min(10, g.h - 2));
+      ctx.fillStyle = isSel || on ? COL.red : COL.text;
+      ctx.textBaseline = "middle";
+      const tx = x0 + (S.mode === "key" && Math.abs(n.cents) >= 0.5 ? 10 : 6);
+      if (ctx.measureText(txt).width < w - 10) ctx.fillText(txt, tx, g.y + g.h / 2 + 0.5);
+    }
+  }
+}
+
+function drawRuler() {
+  ctx.fillStyle = COL.bar; ctx.fillRect(LEFT, 0, W - LEFT, RULER);
+  ctx.fillStyle = COL.bg; ctx.fillRect(0, 0, LEFT, RULER);
+  const b0 = Math.floor(bOf(LEFT)), b1 = Math.ceil(bOf(W));
+  ctx.strokeStyle = COL.line; ctx.lineWidth = 1;
+  // ループ(上半分の帯): 入っていれば赤、切れていれば灰色
+  {
+    const L = S.loop, xa = Math.max(LEFT, xOf(L.a)), xb = xOf(L.b);
+    if (xb > LEFT) {
+      ctx.fillStyle = L.on ? rgba(COL.red, 0.22) : rgba(COL.ink, 0.08);
+      ctx.fillRect(xa, 2, xb - xa, 9);
+      ctx.fillStyle = L.on ? COL.red : COL.line;
+      ctx.fillRect(xa, 2, xb - xa, 1.5);
+      if (xOf(L.a) >= LEFT) ctx.fillRect(xOf(L.a), 2, 1.5, 9);
+      ctx.fillRect(xb - 1.5, 2, 1.5, 9);
+    }
+  }
+  ctx.font = mono(10.5); ctx.textBaseline = "alphabetic";
+  for (let b = Math.max(0, b0); b <= b1; b++) {
+    const x = xOf(b);
+    if (x < LEFT) continue;
+    const bar = b % BEATS_PER_BAR === 0;
+    vline(x, bar ? 13 : RULER - 8, RULER - 3);
+    if (bar) { ctx.fillStyle = COL.text; ctx.fillText(String(b / BEATS_PER_BAR + 1), x + 4, 25); }
+  }
+  // 計算の進み具合(coverage): 実線 = 本番、点線 = 下書き・古い本番
+  if (ENGINE && coverage.length) {
+    ctx.lineWidth = 2;
+    for (const [sb, eb, st] of coverage) {
+      if (st === "empty") continue;
+      ctx.strokeStyle = st === "final" ? COL.ink : COL.line;
+      ctx.setLineDash(st === "final" ? [] : [3, 3]);
+      ctx.beginPath(); ctx.moveTo(Math.max(LEFT, xOf(sb)), RULER - 1.5); ctx.lineTo(xOf(eb), RULER - 1.5); ctx.stroke();
+    }
+    ctx.setLineDash([]); ctx.lineWidth = 1;
+  }
+  ctx.font = `10px ${getComputedStyle(document.body).fontFamily}`;
+  ctx.fillStyle = COL.dim;
+  ctx.fillText(S.mode === "micro" ? "高さ [¢]" : "鍵", 10, 21);
+}
+
+function drawGutter() {
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, R.rollT, LEFT, R.rollB - R.rollT); ctx.clip();
+  ctx.fillStyle = COL.bg; ctx.fillRect(0, R.rollT, LEFT, R.rollB - R.rollT);
+  ctx.lineWidth = 1; ctx.textBaseline = "middle";
+  if (S.mode === "key") {
+    // 鍵盤(12 平均律の名前に近い鍵を白・黒で)+ 音名・12 平均律からのずれ
+    rowsDesc().forEach((k, i) => {
+      const y = R.rollT + i * view.rowH - view.scrollK;
+      if (y + view.rowH < R.rollT || y > R.rollB) return;
+      const n = name12(nominal(k.c)), black = BLACK.includes(n.midi % 12);
+      ctx.fillStyle = black ? COL.ink : COL.case;
+      ctx.fillRect(4, y + 0.5, black ? 34 : 50, view.rowH - 1);
+      ctx.strokeStyle = COL.hair; ctx.strokeRect(4.5, y + 0.5, 50, view.rowH - 1);
+      if (view.rowH >= 9) {
+        ctx.font = mono(9.5);
+        ctx.fillStyle = COL.text;
+        ctx.fillText(n.name, 60, y + view.rowH / 2 + 0.5);
+        const d = fmtDev(n.dev);
+        // 名目の 12 平均律からのずれ(音律でずれた鍵。ストレッチの分は除いてある)
+        if (d) { ctx.fillStyle = COL.red; ctx.fillText(d, 92, y + view.rowH / 2 + 0.5); }
+      }
+      if (PREPS.has(k.key)) prepMarks(k.key, 46, y + view.rowH / 2, Math.min(1, view.rowH / 13));   // 鍵の上(黒鍵より奥)に
+    });
+  } else {
+    // 鍵盤モードと同じピアノの鍵盤(12 平均律の半音の帯)。右端に細かい格子の目盛り
+    const c0 = cOfY(R.rollB), c1 = cOfY(R.rollT);
+    eachSemitone(c0, c1, (yT, yB, m) => {
+      const h = yB - yT, black = BLACK.includes(m % 12);
+      ctx.fillStyle = black ? COL.ink : COL.case;
+      ctx.fillRect(4, yT + 0.5, black ? 34 : 50, h - 1);
+      ctx.strokeStyle = COL.hair; ctx.strokeRect(4.5, yT + 0.5, 50, h - 1);
+      if (h >= 9 || m % 12 === 0) {
+        ctx.font = mono(9.5);
+        ctx.fillStyle = m % 12 === 0 ? COL.text : COL.dim;
+        ctx.fillText(NAMES[m % 12] + (Math.floor(m / 12) - 1), 60, (yT + yB) / 2 + 0.5);
+      }
+    });
+    const lines = gridLines(c0, c1).filter((c) => { const n = nominal(c); return Math.abs(n - Math.round(n / 100) * 100) > 0.5; });
+    const sp = S.grid === "keys" ? 4 : (S.grid === "free" ? 10 : 1200 / +S.grid) * view.ppc;
+    if (sp >= 3) { ctx.strokeStyle = COL.line; lines.forEach((c) => hline(yOfC(c), LEFT - 7, LEFT - 1)); }
+    // 12 平均律にない音律の鍵(19 平均律など)は赤い印
+    for (const k of KEYS) {
+      const y = yOfC(k.c);
+      if (y < R.rollT - 4 || y > R.rollB + 4 || Math.abs(name12(nominal(k.c)).dev) < 2.5) continue;
+      ctx.fillStyle = COL.red;
+      ctx.beginPath(); ctx.moveTo(LEFT - 9, y); ctx.lineTo(LEFT - 14, y - 3); ctx.lineTo(LEFT - 14, y + 3); ctx.fill();
+    }
+    // 仕込んだ鍵の印(その鍵の高さに)
+    for (const [key] of PREPS) {
+      if (!KEY_C.has(key)) continue;
+      const y = yOfC(KEY_C.get(key));
+      if (y > R.rollT - 6 && y < R.rollB + 6) prepMarks(key, 46, y, Math.min(1, 100 * view.ppc / 13));
+    }
+  }
+  ctx.restore();
+}
+
+function drawVelLane() {
+  const t = R.velT, b = R.velB;
+  ctx.fillStyle = COL.case; ctx.fillRect(LEFT, t, W - LEFT, b - t);
+  ctx.save(); ctx.beginPath(); ctx.rect(LEFT, t, W - LEFT, b - t); ctx.clip();
+  drawTimeGrid(t, b);
+  ctx.strokeStyle = COL.faint; hline(t + (b - t) * (1 - 64 / 127), LEFT, W);
+  for (const n of S.notes) {
+    const x = xOf(n.beat) + 1;
+    if (x < LEFT - 4 || x > W + 4) continue;
+    const y = b - 3 - (b - t - 8) * (n.vel / 127);
+    const c = sel.has(n.id) ? COL.red : COL.ink;
+    ctx.strokeStyle = c; ctx.fillStyle = c;
+    vline(x, y, b - 2);
+    ctx.beginPath(); ctx.arc(Math.round(x) + 0.5, y, 2.6, 0, 7); ctx.fill();
+  }
+  ctx.restore();
+  ctx.fillStyle = COL.dim; ctx.font = `11px ${getComputedStyle(document.body).fontFamily}`; ctx.textBaseline = "middle";
+  ctx.fillText("強さ", 12, (t + b) / 2);
+  ctx.strokeStyle = COL.hair; ctx.strokeRect(LEFT + 0.5, t + 0.5, W - LEFT - 1, b - t - 1);
+}
+
+function pedalAt(b, pts = S.sustain) { let v = 0; for (const [pb, pv] of pts) if (pb <= b) v = pv; return v; }
+function drawPedLane() {
+  const t = R.pedT, b = R.pedB;
+  ctx.fillStyle = COL.case; ctx.fillRect(LEFT, t, W - LEFT, b - t);
+  ctx.save(); ctx.beginPath(); ctx.rect(LEFT, t, W - LEFT, b - t); ctx.clip();
+  drawTimeGrid(t, b);
+  const yv = (v) => b - 4 - (b - t - 8) * v;
+  const pts = [[bOf(LEFT) - 1, pedalAt(bOf(LEFT) - 1)], ...S.sustain.filter((p) => p[0] > bOf(LEFT) - 1 && p[0] < bOf(W) + 1), [bOf(W) + 1, 0]];
+  ctx.beginPath();
+  let v = pts[0][1];
+  ctx.moveTo(xOf(pts[0][0]), yv(v));
+  for (let i = 1; i < pts.length; i++) { const x = xOf(pts[i][0]); ctx.lineTo(x, yv(v)); v = pts[i][1]; ctx.lineTo(x, yv(v)); }
+  ctx.strokeStyle = COL.ink; ctx.lineWidth = 1.2; ctx.stroke();
+  ctx.lineTo(xOf(pts[pts.length - 1][0]), b); ctx.lineTo(xOf(pts[0][0]), b); ctx.closePath();
+  ctx.fillStyle = rgba(COL.ink, 0.07); ctx.fill();
+  ctx.restore();
+  ctx.lineWidth = 1;
+  ctx.fillStyle = COL.dim; ctx.font = `11px ${getComputedStyle(document.body).fontFamily}`; ctx.textBaseline = "middle";
+  ctx.fillText("ペダル", 12, (t + b) / 2);
+  ctx.strokeStyle = COL.hair; ctx.strokeRect(LEFT + 0.5, t + 0.5, W - LEFT - 1, b - t - 1);
+}
+
+function drawPlayhead() {
+  if (playBeat == null) return;
+  const x = xOf(playBeat);
+  if (x < LEFT || x > W) return;
+  ctx.strokeStyle = COL.red; ctx.lineWidth = 1;
+  vline(x, 4, R.pedB);
+  ctx.fillStyle = COL.red;
+  ctx.beginPath(); ctx.moveTo(x - 4, 4); ctx.lineTo(x + 5, 4); ctx.lineTo(x + 0.5, 10); ctx.fill();
+}
+let rafPending = false;
+function redraw() { if (!rafPending) { rafPending = true; requestAnimationFrame(() => { rafPending = false; draw(); }); } }
+
+// ═════════════════════════ 触る ═════════════════════════
+function hitNote(x, y) {
+  for (let i = S.notes.length - 1; i >= 0; i--) {
+    const n = S.notes[i], g = noteY(n);
+    if (!g) continue;
+    const x0 = xOf(n.beat), x1 = xOf(n.beat + n.len);
+    const pad = g.h < 9 ? 2 : 0;
+    if (x >= x0 && x <= x1 && y >= g.y - pad && y <= g.y + g.h + pad) return { n, edge: x > x1 - Math.min(7, (x1 - x0) / 3) };
+  }
+  return null;
+}
+// ある高さ(微分音)・鍵(鍵盤)に置くときの key と cents
+function placeAt(y, beat, len, selfId, free, keepCents) {
+  if (S.mode === "micro") return assignKey(snapC(cOfY(y), free), beat, len, selfId);
+  const k = keyAtY(y);
+  return { key: k.key, cents: keepCents ?? 0 };
+}
+let drag = null;
+cv.addEventListener("contextmenu", (e) => e.preventDefault());
+cv.addEventListener("pointerdown", (e) => {
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  try { cv.setPointerCapture(e.pointerId); } catch (err) { /* つかめない指(合成したイベントなど)はそのまま */ }
+  audio();
+  if (y < RULER && x > LEFT) {
+    const b = Math.max(0, snapB(bOf(x)));
+    if (y < 13) { drag = { kind: "loop", b0: b, moved: false }; return; }   // 上半分: ドラッグでループの範囲
+    seek(b);   // 下半分: 再生位置
+    return;
+  }
+  if (x > LEFT && y >= R.velT && y <= R.velB) return velDown(x, y, e);
+  if (x > LEFT && y >= R.pedT && y <= R.pedB) return pedDown(x, y, e);
+  if (x < LEFT && y > R.rollT && y < R.rollB) {   // 左の鍵盤・物差しで試聴
+    if (S.mode === "key") { const k = keyAtY(y); if (k) audition(k.key, 0, 90); }
+    else { const p = assignKey(snapC(cOfY(y), e.altKey), 0, 0, null); audition(p.key, p.cents, 90); }
+    return;
+  }
+  if (!(x > LEFT && y > R.rollT && y < R.rollB)) return;
+  const h = hitNote(x, y);
+  if (e.button === 2) {
+    // 右ボタン: ドラッグで範囲選択(Shift・Ctrl で今の選択に足す)。ドラッグせずに離したら、音の上ならその音を選ぶ
+    box = { x0: x, y0: y, x1: x, y1: y, add: e.shiftKey || e.ctrlKey ? new Set(sel) : new Set(), right: true, hit: h ? h.n.id : null };
+    return;
+  }
+  if (h) {
+    if (e.shiftKey || e.ctrlKey) { sel.has(h.n.id) ? sel.delete(h.n.id) : sel.add(h.n.id); redraw(); syncInspector(); return; }
+    if (!sel.has(h.n.id)) { sel.clear(); sel.add(h.n.id); }
+    const orig = S.notes.filter((n) => sel.has(n.id)).map((n) => ({ ...n, c: noteC(n) }));
+    drag = { kind: h.edge ? "len" : "move", x0: x, y0: y, b0: bOf(x), orig, lead: h.n.id, heard: null };
+    syncInspector(); redraw();
+    return;
+  }
+  if (e.shiftKey || e.ctrlKey) { box = { x0: x, y0: y, x1: x, y1: y, add: new Set(sel) }; return; }
+  // 何もないところ: 置いて、右へドラッグで長さ
+  sel.clear();
+  const beat = Math.max(0, S.snap ? floorB(bOf(x)) : snapB(bOf(x))), len = S.snap || 0.5;
+  const p = placeAt(y, beat, len, null, e.altKey);
+  const n = note(beat, len, p.key, p.cents, lastVel);
+  S.notes.push(n); sel.add(n.id);
+  drag = { kind: "new", x0: x, y0: y, b0: beat, orig: [{ ...n, c: noteC(n) }], lead: n.id };
+  audition(n.key, n.cents, n.vel);
+  syncInspector(); redraw();
+});
+cv.addEventListener("pointermove", (e) => {
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  readout(x, y);
+  if (box) { box.x1 = x; box.y1 = y; boxSelect(); redraw(); return; }
+  if (!drag) { cv.style.cursor = cursorAt(x, y); return; }
+  if (drag.kind === "loop") {
+    const b = Math.max(0, snapB(bOf(x)));
+    if (b !== drag.b0) { drag.moved = true; S.loop = { a: Math.min(drag.b0, b), b: Math.max(drag.b0, b), on: true }; redraw(); }
+    return;
+  }
+  if (drag.kind === "vel") return velMove(x, y, e);
+  if (drag.kind === "ped") return pedMove(x, y, e);
+  const db = bOf(x) - drag.b0;
+  if (drag.kind === "len" || drag.kind === "new") {
+    for (const o of drag.orig) {
+      const n = S.notes.find((q) => q.id === o.id);
+      if (!n) continue;
+      const end = drag.kind === "new" ? Math.max(o.beat + (S.snap || 0.0625), snapB(o.beat + o.len + db - (S.snap || 0), e.altKey) + (S.snap || 0))
+        : snapB(o.beat + o.len + db, e.altKey);
+      n.len = Math.max(S.snap || 0.0625, end - o.beat);
+    }
+    redraw(); return;
+  }
+  // 動かす: 時間は吸着、高さは鍵盤なら行、微分音なら格子
+  const lead = drag.orig.find((o) => o.id === drag.lead);
+  const nb = Math.max(0, snapB(lead.beat + db, e.altKey));
+  const dB = nb - lead.beat;
+  let dC = 0, dRow = 0;
+  if (S.mode === "micro") dC = snapC(lead.c + (drag.y0 - y) / view.ppc, e.altKey) - lead.c;
+  else dRow = Math.round((drag.y0 - y) / view.rowH);
+  for (const o of drag.orig) {
+    const n = S.notes.find((q) => q.id === o.id);
+    if (!n) continue;
+    n.beat = Math.max(0, o.beat + dB);
+    if (S.mode === "micro") {
+      const p = assignKey(o.c + dC, n.beat, n.len, n.id);
+      n.key = p.key; n.cents = p.cents;
+    } else {
+      const i = KEYS.findIndex((k) => k.key === o.key);
+      const k = KEYS[clamp(i + dRow, 0, KEYS.length - 1)];
+      n.key = k.key; n.cents = o.cents;
+    }
+  }
+  const ln = S.notes.find((q) => q.id === drag.lead);
+  const sig = ln ? ln.key + "/" + ln.cents.toFixed(1) : null;
+  if (ln && sig !== drag.heard && (dC || dRow)) { drag.heard = sig; audition(ln.key, ln.cents, ln.vel, 0.4); }
+  redraw();
+});
+cv.addEventListener("pointerup", () => {
+  if (box) {
+    if (box.right && Math.hypot(box.x1 - box.x0, box.y1 - box.y0) < 3) {
+      if (!(box.add.size)) sel.clear();
+      if (box.hit) sel.add(box.hit);
+    }
+    box = null; redraw(); syncInspector(); return;
+  }
+  if (drag && drag.kind === "loop") {
+    // ドラッグせずにループの帯をクリックしたら入り切り
+    if (!drag.moved && drag.b0 >= S.loop.a && drag.b0 <= S.loop.b) S.loop.on = !S.loop.on;
+    drag = null; redraw(); return;
+  }
+  if (drag) { drag = null; commit(); syncInspector(); }
+});
+function cursorAt(x, y) {
+  if (y < RULER) return "pointer";
+  if (x < LEFT) return "pointer";
+  if (y > R.rollB) return "crosshair";
+  const h = hitNote(x, y);
+  return h ? (h.edge ? "ew-resize" : "grab") : "crosshair";
+}
+function boxSelect() {
+  const xa = Math.min(box.x0, box.x1), xb = Math.max(box.x0, box.x1), ya = Math.min(box.y0, box.y1), yb = Math.max(box.y0, box.y1);
+  sel.clear(); box.add.forEach((i) => sel.add(i));
+  for (const n of S.notes) {
+    const g = noteY(n);
+    if (!g) continue;
+    if (xOf(n.beat + n.len) >= xa && xOf(n.beat) <= xb && g.y + g.h >= ya && g.y <= yb) sel.add(n.id);
+  }
+}
+// 強さのレーン: いちばん近い棒をつかむ(選んでいる音の棒なら、選んだ音をまとめて)
+let lastVel = 84;
+function velDown(x, y, e) {
+  let best = null, bd = 8;
+  for (const n of S.notes) { const d = Math.abs(xOf(n.beat) - x); if (d < bd) { bd = d; best = n; } }
+  if (!best) return;
+  const group = (sel.has(best.id) ? S.notes.filter((n) => sel.has(n.id)) : [best]).map((n) => ({ n, v0: n.vel }));
+  if (!sel.has(best.id)) { sel.clear(); sel.add(best.id); }
+  drag = { kind: "vel", group, base: best.vel, y0: y };
+  velMove(x, y, e);
+}
+function velMove(x, y) {
+  const v = Math.round(clamp((R.velB - 3 - y) / (R.velB - R.velT - 8) * 127, 1, 127));
+  const d = v - drag.base;
+  for (const g of drag.group) g.n.vel = clamp(Math.round(g.v0 + d), 1, 127);
+  lastVel = v;
+  syncInspector(); redraw();
+}
+// ペダルのレーン: ドラッグした範囲を、その高さの値に(0.05 刻み)。右ドラッグで 0
+function pedDown(x, y, e) {
+  const v = e.button === 2 ? 0 : Math.round(clamp((R.pedB - 4 - y) / (R.pedB - R.pedT - 8), 0, 1) * 20) / 20;
+  const b = Math.max(0, S.snap ? floorB(bOf(x)) : bOf(x));
+  drag = { kind: "ped", v, b0: b, orig: JSON.parse(JSON.stringify(S.sustain)) };
+  pedMove(x, y, e);
+}
+function pedMove(x) {
+  const b1 = Math.max(0, S.snap ? floorB(bOf(x)) + S.snap : bOf(x));
+  const a = Math.min(drag.b0, b1), b = Math.max(drag.b0 + (S.snap || 0.0625), b1);
+  const pts = drag.orig.filter((p) => p[0] < a - 1e-9 || p[0] > b + 1e-9);
+  const after = pedalAt(b, drag.orig);
+  pts.push([a, drag.v], [b, after]);
+  pts.sort((p, q) => p[0] - q[0]);
+  const clean = [];
+  for (const p of pts) if (!clean.length || clean[clean.length - 1][1] !== p[1]) clean.push([+p[0].toFixed(4), p[1]]);
+  S.sustain = clean;
+  redraw();
+}
+// ホイール(Studio One に合わせて):
+//   ホイール = 縦に送る / Shift+ホイール・サイドホイール = 横に送る
+//   Ctrl+ホイール = 縦の拡大 / Ctrl+サイドホイール・Ctrl+Shift+ホイール = 横の拡大(どちらもマウスの位置を中心に)
+cv.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const side = Math.abs(e.deltaX) > Math.abs(e.deltaY);   // サイドホイール(横の回転)。Shift+ホイールを横にするブラウザもある
+  const d = side ? e.deltaX : e.deltaY;
+  if (e.ctrlKey && (side || e.shiftKey)) {
+    const b = bOf(x);
+    view.ppb = clamp(view.ppb * Math.exp(-d * 0.0015), 12, 400);
+    view.beat0 = b - (Math.max(x, LEFT) - LEFT) / view.ppb;
+  } else if (e.ctrlKey || e.altKey) {
+    const ya = clamp(y, R.rollT, R.rollB);
+    if (S.mode === "micro") {
+      const c = cOfY(ya);
+      view.ppc = clamp(view.ppc * Math.exp(-d * 0.0015), 0.04, 2.5);
+      view.cTop = c + (ya - R.rollT) / view.ppc;
+    } else {
+      const row = (ya - R.rollT + view.scrollK) / view.rowH;   // マウスの下の行を動かさない
+      view.rowH = clamp(view.rowH * Math.exp(-d * 0.0015), 6, 40);
+      view.scrollK = row * view.rowH - (ya - R.rollT);
+    }
+  } else if (e.shiftKey || side) {
+    view.beat0 += (e.deltaX || e.deltaY) / view.ppb;
+  } else if (S.mode === "micro") view.cTop -= e.deltaY / view.ppc * 0.6;
+  else view.scrollK += e.deltaY * 0.6;
+  clampScroll(); redraw();
+}, { passive: false });
+
+// 選んだ音の高さを動かす。steps = 格子の数(鍵盤モードは鍵の数)、oct = オクターブ、fine = 1 ¢ ずつ
+function transpose(steps, oct = 0, fine = false) {
+  const ns = S.notes.filter((q) => sel.has(q.id));
+  if (!ns.length) return;
+  const nearestKey = (c) => { let b = KEYS[0]; for (const k of KEYS) if (Math.abs(k.c - c) < Math.abs(b.c - c)) b = k; return b; };
+  for (const n of ns) {
+    const c = noteC(n);
+    if (c == null) continue;
+    if (S.mode === "key") {
+      // 鍵盤: 鍵を動かし、セントのずれはそのまま。オクターブは「1200 ¢ 上(下)にいちばん近い鍵」(19 平均律などでも)
+      const k = oct ? nearestKey(KEY_C.get(n.key) + 1200 * oct) : KEYS[clamp(KEYS.findIndex((q) => q.key === n.key) + steps, 0, KEYS.length - 1)];
+      n.key = k.key;
+      continue;
+    }
+    let nc;
+    if (oct) nc = c + 1200 * oct;
+    else if (fine || S.grid === "free") nc = c + steps;
+    else if (S.grid === "keys") { const i = KEYS.indexOf(nearestKey(c)); nc = KEYS[clamp(i + steps, 0, KEYS.length - 1)].c; }
+    else nc = snapC(c + steps * (1200 / +S.grid));
+    const p = assignKey(nc, n.beat, n.len, n.id);
+    n.key = p.key; n.cents = p.cents;
+  }
+  const f = ns[0];
+  audition(f.key, f.cents, f.vel, 0.4);
+  commit(); syncInspector();
+}
+function deleteSelected() { S.notes = S.notes.filter((n) => !sel.has(n.id)); sel.clear(); commit(); syncInspector(); }
+
+// 複製・コピー・貼り付け。音は「先頭からの拍」と高さ(c)で持ち、置くときに鍵を選び直す
+// (同じ時刻に同じ鍵がぶつかれば、ほかと同じく隣の鍵の弦をずらす)
+let clip = null;   // {span, notes: [{db, len, key, cents, c, vel}]}
+function selectedClip() {
+  const ns = S.notes.filter((n) => sel.has(n.id) && noteC(n) != null).sort((a, b) => a.beat - b.beat);
+  if (!ns.length) return null;
+  const b0 = ns[0].beat, end = Math.max(...ns.map((n) => n.beat + n.len));
+  return { span: end - b0, b0, notes: ns.map((n) => ({ db: n.beat - b0, len: n.len, key: n.key, cents: n.cents, c: noteC(n), vel: n.vel })) };
+}
+function placeClip(cl, at) {
+  sel.clear();
+  const added = [];
+  for (const q of cl.notes) {
+    const beat = at + q.db;
+    // 同じ鍵が空いていればそのまま、ふさがっていれば高さを保って別の鍵へ
+    const busy = S.notes.some((n) => n.key === q.key && n.beat < beat + q.len - 1e-9 && beat < n.beat + n.len - 1e-9);
+    const p = busy ? assignKey(q.c, beat, q.len, null) : { key: q.key, cents: q.cents };
+    const n = note(beat, q.len, p.key, p.cents, q.vel);
+    S.notes.push(n); added.push(n);
+  }
+  added.forEach((n) => sel.add(n.id));
+  commit(); syncInspector();
+  return added;
+}
+// D: 選んだ範囲のすぐ後ろに複製(範囲の長さを吸着の格子で切り上げた分ずらす)。複製したほうが選ばれる
+function duplicateSelected() {
+  const cl = selectedClip();
+  if (!cl) return;
+  const step = S.snap || 0.0625;
+  placeClip(cl, cl.b0 + Math.max(step, Math.ceil(cl.span / step - 1e-9) * step));
+}
+function copySelected(cut) {
+  const cl = selectedClip();
+  if (!cl) return;
+  clip = cl;
+  if (cut) deleteSelected();
+}
+// Ctrl+V: 再生位置に貼る(再生位置がなければ曲の頭)
+function paste() { if (clip) placeClip(clip, Math.max(0, playBeat ?? 0)); }
+
+// キー操作(Studio One に合わせたもの): Q 消す / D 複製 / Ctrl+C・X・V コピー・切り取り・貼り付け(再生位置へ)/
+// Z・X 1 格子下・上 / Shift+Z・X 1 オクターブ / R ループの頭へ / / ループの入り切り
+window.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  const k = e.key.toLowerCase();
+  if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+  else if (e.ctrlKey && k === "z") { e.preventDefault(); e.shiftKey ? redoIt() : undo(); }
+  else if (e.ctrlKey && k === "y") { e.preventDefault(); redoIt(); }
+  else if (e.ctrlKey && k === "a") { e.preventDefault(); S.notes.forEach((n) => sel.add(n.id)); redraw(); syncInspector(); }
+  else if (e.ctrlKey && k === "c") { e.preventDefault(); copySelected(false); }
+  else if (e.ctrlKey && k === "x") { e.preventDefault(); copySelected(true); }
+  else if (e.ctrlKey && k === "v") { e.preventDefault(); paste(); }
+  else if (e.ctrlKey || e.altKey || e.metaKey) return;
+  else if (k === "q" || e.key === "Delete" || e.key === "Backspace") deleteSelected();
+  else if (k === "d") duplicateSelected();
+  else if (k === "z" || k === "x") transpose(k === "x" ? 1 : -1, e.shiftKey ? (k === "x" ? 1 : -1) : 0);
+  else if (e.key === "ArrowUp" || e.key === "ArrowDown") { if (sel.size) { e.preventDefault(); transpose(e.key === "ArrowUp" ? 1 : -1, 0, e.shiftKey); } }
+  else if (k === "r") toLoopStart();
+  else if (e.key === "/") { S.loop.on = !S.loop.on; redraw(); }
+  else if (e.key === "Escape") { sel.clear(); redraw(); syncInspector(); }
+  else if (e.key === "Tab") { e.preventDefault(); setMode(S.mode === "key" ? "micro" : "key"); }
+});
+
+// 下の帯: いま触っている高さ・時刻 / 選んだ音の強さ・セント
+function readout(x, y) {
+  const el = document.getElementById("read");
+  if (x < LEFT || y < R.rollT || y > R.rollB) { el.textContent = ""; return; }
+  const b = bOf(x), bar = Math.floor(b / BEATS_PER_BAR) + 1, bt = (b % BEATS_PER_BAR) + 1;
+  const h = hitNote(x, y);
+  if (h) {
+    const c = noteC(h.n), k = KEYS.find((q) => q.key === h.n.key);
+    const pp = (PREPS.get(h.n.key) || []).map((q) => `${q.object} @ ${q.pos.toFixed(2)}`).join(", ");
+    el.textContent = `${label(c)} · ${fOfC(c).toFixed(2)} Hz · 鍵 ${h.n.key}(${label(k.c)})${Math.abs(h.n.cents) >= 0.01 ? " を " + fmtCents(h.n.cents) + "¢" : ""} · 強さ ${h.n.vel} · ${bar} 小節 ${bt.toFixed(2)} 拍 · 長さ ${h.n.len} 拍${pp ? ` · 仕込み ${pp}` : ""}`;
+    return;
+  }
+  const c = S.mode === "micro" ? snapC(cOfY(y)) : keyAtY(y).c;
+  el.textContent = `${label(c)} · ${fOfC(c).toFixed(2)} Hz · ${bar} 小節 ${bt.toFixed(2)} 拍`;
+}
+function syncInspector() {
+  const ins = document.getElementById("insp");
+  const ns = S.notes.filter((n) => sel.has(n.id));
+  ins.hidden = !ns.length;
+  if (!ns.length) return;
+  document.getElementById("selN").textContent = `選んだ音 ${ns.length} 個`;
+  const same = (f) => ns.every((n) => f(n) === f(ns[0])) ? f(ns[0]) : "";
+  const v = document.getElementById("selVel"), c = document.getElementById("selCents");
+  if (document.activeElement !== v) v.value = same((n) => n.vel);
+  if (document.activeElement !== c) c.value = same((n) => Math.round(n.cents));
+}
+document.getElementById("selVel").addEventListener("change", (e) => {
+  const v = clamp(+e.target.value || 1, 1, 127);
+  S.notes.forEach((n) => { if (sel.has(n.id)) n.vel = v; }); commit();
+});
+document.getElementById("selCents").addEventListener("change", (e) => {
+  const c = clamp(+e.target.value || 0, -100, 100);
+  S.notes.forEach((n) => { if (sel.has(n.id)) n.cents = c; }); commit();
+  const f = S.notes.find((n) => sel.has(n.id)); if (f) audition(f.key, f.cents, f.vel, 0.5);
+});
+
+// ═════════════════════════ 上の帯 ═════════════════════════
+function setMode(m) {
+  const c = centerC();
+  S.mode = m;
+  document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
+  document.getElementById("gridGrp").hidden = m !== "micro";
+  centerOn(c);
+  updateHint(); redraw();
+}
+document.querySelectorAll("#mode button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.m)));
+document.getElementById("grid").addEventListener("change", (e) => { S.grid = e.target.value; redraw(); });
+document.getElementById("snap").addEventListener("change", (e) => { S.snap = +e.target.value; redraw(); });
+document.getElementById("bpm").addEventListener("change", (e) => { S.bpm = clamp(+e.target.value || 96, 20, 300); e.target.value = S.bpm; commit(); });
+document.getElementById("tuning").addEventListener("change", (e) => {
+  // 音律を変えても音符の key・cents はそのまま(鍵の高さが変わる)。鳴らない鍵の音符は消えずに残る
+  const c = centerC();
+  S.tuning = e.target.value;
+  if (!ENGINE) setKeys(localKeys(S.tuning));
+  centerOn(c);
+  commit();
+});
+document.querySelectorAll("#theme button").forEach((b) => b.addEventListener("click", () => {
+  document.documentElement.setAttribute("data-theme", b.dataset.t);
+  document.querySelectorAll("#theme button").forEach((x) => x.classList.toggle("on", x === b));
+  readColors(); redraw();
+}));
+document.getElementById("play").addEventListener("click", togglePlay);
+function updateHint() {
+  const h = document.getElementById("hint");
+  h.textContent = S.mode === "micro"
+    ? "右ドラッグで選ぶ · Q 消す · D 複製 · Ctrl+C/X/V · Z/X 格子 1 つ下・上 · Shift+Z/X 1 オクターブ · R ループの頭 · / ループ · 置くと格子に吸着(Alt で自由)· 近い高さを重ねると隣の鍵の弦をずらす · Ctrl+ホイール 縦の拡大 · Ctrl+Shift+ホイール(サイドホイール)横の拡大 · Tab で鍵盤"
+    : "右ドラッグで選ぶ · Q 消す · D 複製 · Ctrl+C/X/V · Z/X 1 鍵下・上 · Shift+Z/X 1 オクターブ · R ループの頭 · / ループ(目盛りの上半分をドラッグで範囲)· 赤い印はセントのずれ · Ctrl+ホイール 縦の拡大 · Ctrl+Shift+ホイール(サイドホイール)横の拡大 · Tab で微分音";
+  h.title = h.textContent;
+}
+
+// ═════════════════════════ 音(エンジン / 仮の音) ═════════════════════════
+const Q = new URLSearchParams(location.search);
+let ENGINE = false, ws = null, rev = 0, engineInfo = null, engineError = null, enginePlaying = false;
+let noteStates = {}, coverage = [];
+const playing = new Set();   // 鳴っている音符(赤く)
+const PROJECT_ID = (crypto.randomUUID && crypto.randomUUID()) || "00000000-0000-4000-8000-0000000000bb";
+function projectDoc() {
+  return {
+    format: "physpiano/1", id: PROJECT_ID, engine_version: engineInfo ? engineInfo.engine_version : null,
+    tempo: [{ beat: 0, bpm: S.bpm }], meter: [{ bar: 1, num: 4, den: 4 }],
+    tuning: S.tuning === "12" ? null : { scl: edoScl(+S.tuning), kbm: null },
+    instrument: { voicing: [[21, 0], [108, 0]], warmth_db: 3, resonance: 1,
+      room: { wet: 0.3, room_size: 1, lid: 1, width: 1, brightness: 0 }, gain_db: 0 },
+    preparations: S.prep ? { toml: S.prep.toml } : null,
+    notes: S.notes.map((n) => ({ id: n.id, beat: +n.beat.toFixed(6), len: +n.len.toFixed(6), key: n.key, cents: +n.cents.toFixed(2), vel: n.vel })),
+    pedals: { sustain: S.sustain, soft: [], sostenuto: [] },
+  };
+}
+const send = (m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
+let sendTimer = null;
+function changed() {
+  syncInspector(); redraw();
+  if (!ENGINE) return;
+  clearTimeout(sendTimer);
+  sendTimer = setTimeout(() => { rev += 1; noteStates = {}; coverage = []; send({ type: "project.set", rev, project: projectDoc() }); renderStatus(); }, 100);   // §4: 100 ms まとめる
+}
+function renderStatus() {
+  const st = document.getElementById("status");
+  const n = S.notes.length;
+  if (!ENGINE) { st.innerHTML = `<b>仮の音</b> — エンジンなし(WebAudio)· 音符 ${n}`; return; }
+  if (!ws || ws.readyState !== 1) { st.innerHTML = "<b>エンジンにつないでいる…</b>"; return; }
+  if (engineError) { st.innerHTML = `<b style="color:var(--red)">エラー</b> — ${engineError}`; return; }
+  const done = S.notes.filter((q) => ["strings_done", "silent"].includes(noteStates[q.id])).length;
+  const fin = coverage.length && coverage.every((c) => c[2] === "final" || c[2] === "empty");
+  const tp = S.prep && prepName ? ` · 仕込み「${prepName}」(試聴・下書きの音には入らない)` : "";
+  st.innerHTML = (done < n ? `<b>弦を計算中</b> ${done} / ${n} 音 — その間は下書きの音` : fin ? `<b>本番の音</b> — 音符 ${n}` : "<b>共鳴弦・響板を計算中</b>") + tp;
+}
+function onEngine(m) {
+  if (m.type === "hello.ok") { engineInfo = m; changed(); }
+  else if (m.type === "tuning.keys") { const c = centerC(); setKeys(m.keys); centerOn(c); redraw(); }
+  else if (m.type === "preps.keys") { PREPS = new Map((m.keys || []).map((k) => [k.key, k.items])); prepName = m.name; renderStatus(); redraw(); }
+  else if (m.type === "status") {
+    if (m.rev !== rev) return;
+    if (m.full) noteStates = {};
+    Object.assign(noteStates, m.notes || {});
+    coverage = m.coverage || coverage;
+    renderStatus(); redraw();
+  } else if (m.type === "transport") {
+    enginePlaying = m.playing;
+    document.getElementById("play").textContent = m.playing ? "■ 止める" : "▶ 再生";
+    playBeat = m.playing ? m.beat - (m.latency_s || 0) * S.bpm / 60 : playBeat;
+    playing.clear();
+    if (m.playing) for (const n of S.notes) if (playBeat >= n.beat && playBeat < n.beat + n.len) playing.add(n.id);
+    // ループ: 終わりまで来たら頭から再生し直す(エンジンにループはないので、画面から送る)
+    if (m.playing && S.loop.on && playBeat >= S.loop.b && !loopJump) {
+      loopJump = true;
+      send({ type: "transport.play", beat: S.loop.a });
+      setTimeout(() => (loopJump = false), 200);
+    }
+    redraw();
+  } else if (m.type === "error") {
+    if (m.rev != null && m.rev !== rev) return;
+    engineError = `${m.code}: ${m.message}${m.path ? `(${m.path})` : ""}`; renderStatus();
+  }
+}
+function connectEngine() {
+  if (!(location.protocol.startsWith("http") && Q.get("port") && Q.get("token"))) return;
+  ENGINE = true;
+  ws = new WebSocket(`ws://${location.hostname}:${Q.get("port")}/ws?token=${encodeURIComponent(Q.get("token"))}`);
+  ws.onopen = () => { send({ type: "hello", client: "editor", protocol: 1, project_id: PROJECT_ID }); renderStatus(); };
+  ws.onmessage = (ev) => { try { onEngine(JSON.parse(ev.data)); } catch (err) { console.error(err); } };
+  ws.onclose = () => { renderStatus(); setTimeout(connectEngine, 1000); };
+}
+// 仮の音
+let actx = null, master = null;
+function audio() {
+  if (ENGINE) return null;
+  if (!actx) {
+    actx = new AudioContext();
+    const comp = actx.createDynamicsCompressor();
+    master = actx.createGain(); master.gain.value = 0.2;
+    master.connect(comp); comp.connect(actx.destination);
+  }
+  if (actx.state === "suspended") actx.resume();
+  return actx;
+}
+function voice(f, vel, t0, dur, hold) {
+  const out = actx.createGain(); out.connect(master);
+  const T60 = clamp(20 * (f / 27.5) ** -0.55, 0.4, 20);
+  for (let p = 1; p <= Math.min(8, Math.floor(6000 / f)); p++) {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.frequency.value = f * p * Math.sqrt(1 + 1e-4 * p * p);
+    const a = (vel / 127) ** 1.5 * 0.4 / p ** 1.6;
+    g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(a, t0 + 0.004);
+    g.gain.setTargetAtTime(0, t0 + 0.005, T60 / 6.9 / (1 + 0.3 * (p - 1)));
+    o.connect(g); g.connect(out); o.start(t0); o.stop(t0 + dur + 1.5);
+  }
+  if (!hold) out.gain.setTargetAtTime(0, t0 + dur, 0.05);
+}
+function audition(key, cents, vel, len = 0.8) {
+  if (ENGINE) { send({ type: "audition", key, cents: +cents.toFixed(2), vel, len_s: len }); return; }
+  if (!KEY_C.has(key)) return;
+  audio(); voice(fOfC(KEY_C.get(key) + cents), vel, actx.currentTime, len, false);
+}
+let localPlay = null, loopJump = false;
+// R: ループの頭へ(ループがなければ曲の頭へ)。再生中ならそこから鳴らし直す
+function toLoopStart() { seek(S.loop.b > S.loop.a ? S.loop.a : 0); }
+function togglePlay() { (ENGINE ? enginePlaying : localPlay) ? stopPlay() : startPlay(playBeat ?? 0); }
+function seek(b) { const was = ENGINE ? enginePlaying : !!localPlay; playBeat = b; if (was) { stopPlay(); startPlay(b); } redraw(); }
+function startPlay(b) {
+  if (ENGINE) { send({ type: "transport.play", beat: b }); return; }
+  audio();
+  const t0 = actx.currentTime + 0.05, spb = 60 / S.bpm;
+  const loopEnd = S.loop.on && b < S.loop.b ? S.loop.b : Infinity;
+  for (const n of S.notes) {
+    if (n.beat + n.len <= b || n.beat >= loopEnd || !KEY_C.has(n.key)) continue;
+    const st = Math.max(0, n.beat - b) * spb, dur = (Math.min(n.beat + n.len, loopEnd) - Math.max(b, n.beat)) * spb;
+    const end = n.beat + n.len, held = pedalAt(end) >= 0.5 && end < loopEnd;
+    voice(fOfC(noteC(n)), n.vel, t0 + st, held ? dur + 1.5 : dur, held);
+  }
+  const endB = loopEnd < Infinity ? loopEnd : Math.max(...S.notes.map((n) => n.beat + n.len), b) + 2;
+  localPlay = { t0, b0: b, endB };
+  document.getElementById("play").textContent = "■ 止める";
+  tickLocal();
+}
+function stopPlay() {
+  if (ENGINE) { send({ type: "transport.stop" }); return; }
+  if (actx) { master.disconnect(); master = actx.createGain(); master.gain.value = 0.2; const comp = actx.createDynamicsCompressor(); master.connect(comp); comp.connect(actx.destination); }
+  localPlay = null; playing.clear();
+  document.getElementById("play").textContent = "▶ 再生";
+  redraw();
+}
+function tickLocal() {
+  if (!localPlay) return;
+  playBeat = localPlay.b0 + Math.max(0, actx.currentTime - localPlay.t0) * S.bpm / 60;
+  playing.clear();
+  for (const n of S.notes) if (playBeat >= n.beat && playBeat < n.beat + n.len) playing.add(n.id);
+  if (playBeat > localPlay.endB) {
+    const loop = S.loop.on && localPlay.endB === S.loop.b;
+    stopPlay();
+    if (loop) startPlay(S.loop.a);
+    return;
+  }
+  redraw();
+  requestAnimationFrame(tickLocal);
+}
+
+// ═════════════════════════ 仕込み表を選ぶ ═════════════════════════
+// なし / preps/ の例(エンジンから)/ 自分の .toml。楽器の画面と localStorage で共有する
+const PREP_KEY = "physpiano.mock.prep";
+let prepIndex = [];
+function loadSharedPrep() { try { return JSON.parse(localStorage.getItem(PREP_KEY) || "null"); } catch (e) { return null; } }
+function sharePrep(p) { try { localStorage.setItem(PREP_KEY, JSON.stringify(p)); } catch (e) { /* 使えなくてもよい */ } }
+function syncPrepSel() {
+  const el = document.getElementById("prepSel"), p = S.prep;
+  const opts = [`<option value="">なし</option>`];
+  for (const x of prepIndex) opts.push(`<option value="${x.file}" title="${(x.summary || "").replace(/"/g, "&quot;")}">${x.name}</option>`);
+  if (p && !prepIndex.some((x) => x.file === p.file)) opts.push(`<option value="${p.file}">${p.file}</option>`);
+  opts.push(`<option value="__file">ファイルを読む…</option>`);
+  el.innerHTML = opts.join("");
+  el.value = p ? p.file : "";
+}
+async function loadPrepIndex() {
+  if (ENGINE) {
+    try { prepIndex = await (await fetch(`/preps/index.json?token=${encodeURIComponent(Q.get("token"))}`)).json(); } catch (e) { prepIndex = []; }
+  }
+  syncPrepSel();
+}
+function setPrep(p, share = true) {
+  S.prep = p;
+  if (!p) { PREPS = new Map(); prepName = null; }
+  if (share) sharePrep(p);
+  syncPrepSel(); changed();
+}
+document.getElementById("prepSel").addEventListener("change", async (e) => {
+  const v = e.target.value;
+  if (v === "__file") { document.getElementById("prepFile").click(); syncPrepSel(); return; }
+  if (!v) return setPrep(null);
+  try { setPrep({ file: v, toml: await (await fetch(`/preps/${encodeURIComponent(v)}?token=${encodeURIComponent(Q.get("token"))}`)).text() }); }
+  catch (err) { engineError = `仕込み表が読めない: ${err}`; renderStatus(); }
+});
+document.getElementById("prepFile").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (f) setPrep({ file: f.name, toml: await f.text() });
+  e.target.value = "";
+});
+// 楽器の画面(別のタブ)で選び直したら、こちらも合わせる
+window.addEventListener("storage", (e) => { if (e.key === PREP_KEY) setPrep(loadSharedPrep(), false); });
+
+// ═════════════════════════ はじめ ═════════════════════════
+document.getElementById("toInstrument").href = "instrument.html" + location.search;
+readColors();
+setKeys(localKeys("12"));
+S.notes = demo();
+lastSnap = snapshot();
+layout();
+centerOn(C_A4 - 300);
+updateHint();
+connectEngine();
+S.prep = loadSharedPrep();   // 楽器の画面で選んだ仕込みを引き継ぐ
+loadPrepIndex();
+renderStatus();
+syncInspector();
+draw();
+window.addEventListener("resize", () => { const c = centerC(); layout(); centerOn(c); draw(); });
+window.physpianoRoll = { S, view, KEYS: () => KEYS, setMode };
+</script>
+</body>
+</html>

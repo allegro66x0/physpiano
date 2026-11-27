@@ -196,6 +196,7 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 | `project.load` | `rev`, `project` | エンジン → 画面。Link から来た版など。画面はこれに置き換え、以後 `rev` をこの値から増やす |
 | `project.saved` | `rev`, `project` | エンジン → Link(DAW の保存用。最新の版を渡す) |
 | `tuning.keys` | `rev`, `keys: [{key, f0, cents_from_12tet}]` | 音律が変わったとき(と接続したとき)。鳴る鍵だけ、鍵の昇順 |
+| `preps.keys` | `rev`, `name`, `description`, `notices`, `keys: [{key, items: [{object, kind, pos, K?, R?, mass?, gap?}]}]` | 仕込み表が変わったとき(と画面が hello したあとの最初の `project.set`)。画面は TOML を読まず、これで物体を描く |
 | `status` | `rev`, `full`, `notes`, `coverage`, `pending`, `eta_s` | 下の 4.3 |
 | `transport` | `beat`, `playing`, `engine_time`, `latency_s` | スタンドアロン再生の位置(20 Hz)。画面は `engine_time` と `latency_s` で位置をなめらかに動かす |
 | `host` | `bpm`, `ppq`, `playing`, `sample_rate` | DAW の状態(画面に出す。テンポがずれていたら警告) |
@@ -389,6 +390,14 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 - `long` は縦振動(ファントム倍音)の強さの倍率で、既定の弦の非線形の縦の重みにかける。音域の弱め方(A4 から上はなし)は
   そのままなので、A4 より下だけに効く。0 で縦振動なし。
 - 下書きは、ダンパーの速さだけ変えたときは作り直さない(離したあとの減衰を鳴らすときにかける)。
+
+### 仕込み(プリペアド)
+- 上の帯の「仕込み」で、なし / `preps/` の例(エンジンが `/preps/index.json`・`/preps/<名前>.toml` で配る。token が要る)/ 自分の .toml を選ぶ。
+  `preparations: {toml}` としてそのまま送る。A / B ごとに持つ(仕込みありとなしを聴き比べられる)。
+- 鍵ごとの物体はエンジンの `preps.keys` で受け、弦の上の位置 x/L に描く: ゴム = 角の丸い四角、重り = 黒い丸、ボルト = 赤い六角(ビビる)。
+- 試聴(下書き)の音には仕込みが入らない(§3.6)。画面にそう出す。
+- 譜面(ピアノロール)も同じ仕込みを使う: 鍵盤の鍵と、仕込んだ鍵で鳴る音符の末尾に同じ印。微分音で隣の鍵に振り分けるときは、
+  いちばん近い鍵と同じ仕込みの鍵だけを選ぶ(物体は鍵に付くので、別の仕込みの鍵に移ると音色まで変わるため)。
 
 ### エンジンにつなぐ
 エンジンは `/mockups/instrument.html` を配る(port・token を URL に付けてリダイレクト)。そこから開くと WebSocket でつながり、

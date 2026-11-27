@@ -149,6 +149,8 @@ python tests_engine.py [--bench]       # 確認(と速さ)
 - 楽器の画面の試作(`docs/mockups/instrument.html`)もエンジンが配る: 起動時に表示する
   `http://127.0.0.1:<port>/mockups/instrument.html?port=…&token=…` を開くとエンジンにつながり、試聴・試し弾き・つまみが
   本番の音になる(ファイルを直接開いたときは WebAudio の仮の音)。
+- 仕込み表: エンジンが `preps/` を `/preps/index.json`・`/preps/<名前>.toml` で配り(token が要る)、`project.set` の
+  `preparations` を読んだら鍵ごとの物体を `preps.keys` で画面に送る(画面は TOML を読まない)。
 - 弦の音色のつまみはプロジェクトの `instrument.tone`(`hammer_mass`・`damper_t60`・`sustain`・`prompt`・`strike`・`inharm`・`long`。
   省くと既定)。共鳴弦には効かない。`long` は縦振動の強さの倍率(A4 より下だけに効く。0 でなし)。
 - 音量は正規化しない: `gain_db = 0` で C4・vel 100 の単音のピークが −12 dBFS(`engine/render.py` の `CAL_GAIN`)。
