@@ -464,6 +464,16 @@ async def _test_server():
                 assert r.status == 403
             async with s.get(f"{base}/", allow_redirects=False) as r:
                 assert r.status == 302 and r.headers["Location"] == f"/?port={eng.port}&token={eng.token}"
+            # 仕込み表の例(preps/)。token が要る
+            async with s.get(f"{base}/preps/index.json") as r:
+                assert r.status == 403
+            async with s.get(f"{base}/preps/index.json?token={eng.token}") as r:
+                idx = await r.json()
+                assert {"cage_mid.toml", "bass_weights.toml", "muted_treble.toml"} <= {x["file"] for x in idx}
+            async with s.get(f"{base}/preps/cage_mid.toml?token={eng.token}") as r:
+                assert r.status == 200 and "prep" in await r.text()
+            async with s.get(f"{base}/preps/..%2Fstrings.py?token={eng.token}") as r:
+                assert r.status == 404
             ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
             c = _Client(ws)
             await c.send(type="view", start_beat=0, end_beat=8)
@@ -489,6 +499,12 @@ async def _test_server():
             m = await c.recv_until(lambda m: m["type"] == "tuning.keys")
             k61 = m["keys"][40]   # 19 平均律で鍵 61 は 12 平均律より 36.84 セント低い(messages.json の例)
             assert m["rev"] == 2 and k61["key"] == 61 and abs(k61["cents_from_12tet"] + 36.8421) < 1e-3
+            # 鍵ごとの仕込み(D3 にボルト、F3 にゴム)
+            m = await c.recv_until(lambda m: m["type"] == "preps.keys")
+            assert m["rev"] == 2 and m["name"] == "例"
+            pk = {k["key"]: k["items"] for k in m["keys"]}
+            assert set(pk) == {50, 53} and pk[50][0]["kind"] == "bolt" and pk[50][0]["pos"] == 0.15
+            assert pk[53][0]["object"] == "rubber" and "K" in pk[53][0]
             first = await c.recv_until(lambda m: m["type"] == "status")
             assert first["rev"] == 2 and first["full"] is True and set(first["notes"]) == {"n1", "n2", "n3", "n4"}
             notes = dict(first["notes"])

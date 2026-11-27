@@ -28,7 +28,7 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from . import ENGINE_VERSION, PROTOCOL, ROOT
-from .project import ProjectError, compile_project, make_tuning, sample_of, tuning_keys
+from .project import ProjectError, compile_project, make_tuning, prep_keys, sample_of, tuning_keys
 
 STATUS_HZ = 5
 TRANSPORT_HZ = 20
@@ -93,6 +93,7 @@ class Engine:
         self.rev = None
         self.project_id = None
         self._sent_tuning = None   # 最後に送った tuning.keys の中身
+        self._sent_preps = 0       # 最後に送った preps.keys の仕込み表(0 = まだ送っていない)
         self._last_status = {}     # ws → (rev, notes, coverage, pending)
         self.runner = None
         self.state_path = state_dir() / "engine.json"
@@ -166,6 +167,28 @@ class Engine:
         if p.parent != base or not p.is_file():
             raise web.HTTPNotFound()
         return web.FileResponse(p)
+
+    async def handle_preps(self, request):
+        """preps/ の仕込み表(画面の「仕込み」で選ぶ例)。token が要る。
+        /preps/index.json → [{file, name, description, summary}]、/preps/<名前>.toml → 中身(そのまま)"""
+        if request.query.get("token") != self.token:
+            return web.Response(status=403, text="token が違う")
+        name = request.match_info["name"]
+        base = (ROOT / "preps").resolve()
+        if name == "index.json":
+            from prep_table import load_prep_table
+            out = []
+            for p in sorted(base.glob("*.toml")):
+                try:
+                    t = load_prep_table(p)
+                    out.append({"file": p.name, "name": t.name, "description": t.description, "summary": t.summary()})
+                except Exception as e:  # noqa: BLE001
+                    out.append({"file": p.name, "name": p.stem, "description": f"読めない: {e}", "summary": ""})
+            return web.json_response(out)
+        p = (base / name).resolve()
+        if p.parent != base or p.suffix != ".toml" or not p.is_file():
+            raise web.HTTPNotFound()
+        return web.Response(text=p.read_text(encoding="utf-8"), content_type="text/plain", charset="utf-8")
 
     # --- WebSocket ----------------------------------------------------------------
     async def handle_ws(self, request):
@@ -252,6 +275,7 @@ class Engine:
             return await self._bad(ws, "client は \"editor\" か \"link\"")
         state["hello"] = True
         state["client"] = client
+        self._sent_preps = 0   # 新しい画面には、次の project.set で仕込みを送り直す
         if client == "editor":
             old, self.ws = self.ws, ws
             if old is not None and old is not ws and not old.closed:
@@ -283,6 +307,10 @@ class Engine:
         if self._sent_tuning != cp.tuning_sig:
             self._sent_tuning = cp.tuning_sig
             await self._send(ws, {"type": "tuning.keys", "rev": rev, "keys": cp.keys})
+        if self._sent_preps != cp.preps_sig:
+            # 鍵ごとの仕込み(画面は TOML を読まずにこれで描く)。表が変わったときだけ
+            self._sent_preps = cp.preps_sig
+            await self._send(ws, {"type": "preps.keys", "rev": rev, **prep_keys(cp.prep_table)})
         for nid, err in cp.silent.items():
             await self._send(ws, err.to_msg(rev=rev))
         self.renderer.submit(rev, cp)
@@ -436,6 +464,7 @@ class Engine:
         app.router.add_get("/ws", self.handle_ws)
         app.router.add_get("/", self.handle_root)
         app.router.add_get("/mockups/{name}", self.handle_mockup)
+        app.router.add_get("/preps/{name}", self.handle_preps)
         if self.static_dir.is_dir():
             app.router.add_get("/{path:.+}", self.handle_static)
         return app

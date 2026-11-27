@@ -400,6 +400,28 @@ def make_preps(spec):
         raise ProjectError("prep_error", str(e), "/preparations/toml") from None
 
 
+def prep_keys(pt) -> dict:
+    """仕込み表 → 画面に送る中身(preps.keys)。鍵ごとの物体(名前・種類・位置 x/L と主な値)。
+    画面は TOML を読まず、これで鍵盤・弦の上に物体を描く(音律の tuning.keys と同じ考え方)。"""
+    if pt is None:
+        return {"name": None, "description": "", "notices": [], "keys": []}
+    keys = []
+    for m in sorted(pt.entries):
+        items = []
+        for s in pt.entries[m]:
+            q = s.prep
+            it = {"object": s.object, "kind": s.kind, "pos": round(float(q.pos), 6)}
+            if s.kind == "rubber":
+                it.update(K=float(q.K), R=float(q.R))
+            else:
+                it.update(mass=float(q.mass))
+                if s.kind == "bolt":
+                    it.update(gap=float(q.gap))
+            items.append(it)
+        keys.append({"key": int(m), "items": items})
+    return {"name": pt.name, "description": pt.description, "notices": [str(x) for x in pt.notices], "keys": keys}
+
+
 def prep_numbers(preps) -> tuple:
     """Prep の tuple → 数の tuple(キャッシュの鍵に使う)。"""
     return tuple((q.pos, q.K, q.R, q.mass, q.Kc, q.Rc, q.gap, q.alpha) for q in preps)
