@@ -439,9 +439,11 @@ class CNote:
                 self.mistune, self.tone)
 
 
-# 弦の音色のつまみ(instrument.tone)→ params.NoteParams の引数。None は NoteParams の既定のまま
+# 弦の音色のつまみ(instrument.tone)→ params.NoteParams の引数。None は NoteParams の既定のまま。
+# 引数が None の項目は NoteParams ではなく render_note(nonlinear=)に渡す(tone_nonlinear)
 TONE_KEYS = (("hammer_mass", "hammer_mass", 1.0), ("damper_t60", "T60_release", 0.25), ("sustain", "sustain", 1.0),
-             ("prompt", "prompt", None), ("strike", "strike", 1.0), ("inharm", "inharm", 1.0))
+             ("prompt", "prompt", None), ("strike", "strike", 1.0), ("inharm", "inharm", 1.0),
+             ("long", None, 1.0))
 
 
 def read_tone(inst) -> tuple:
@@ -454,7 +456,7 @@ def tone_kwargs(tone: tuple, release=True) -> dict:
     """read_tone の tuple → NoteParams の引数(既定と同じ値は入れない)。release=False ならダンパー(T60_release)を除く(下書き用)。"""
     kw = {}
     for (name, arg, d), v in zip(TONE_KEYS, tone or ()):
-        if v is None or v == d or (arg == "T60_release" and not release):
+        if arg is None or v is None or v == d or (arg == "T60_release" and not release):
             continue
         kw[arg] = v
     return kw
@@ -463,6 +465,27 @@ def tone_kwargs(tone: tuple, release=True) -> dict:
 def tone_release(tone: tuple) -> float:
     """ダンパーが降りたあとの T60 [s]。"""
     return float(tone[1]) if tone and tone[1] is not None else 0.25
+
+
+def tone_long(tone: tuple) -> float:
+    """縦振動(ファントム倍音)の強さの倍率(instrument.tone.long。1 = 既定の strings.NONLINEAR のまま)。"""
+    return float(tone[6]) if tone and len(tone) > 6 and tone[6] is not None else 1.0
+
+
+def tone_nonlinear(tone: tuple):
+    """render_note(nonlinear=) に渡すもの。縦の倍率が 1 なら "default"(strings.NONLINEAR のまま)。
+    それ以外は既定の設定の long_gain に倍率をかける(音域の弱め方 long_fade はそのまま。0 なら縦振動なし)。"""
+    g = tone_long(tone)
+    if g == 1.0:
+        return "default"
+    from dataclasses import replace
+    import strings
+    base = strings.nonlinear_config("default")
+    if base is None or not base.longitudinal:
+        return "default"   # 既定で縦振動を解いていなければ、倍率をかけるものがない
+    if g <= 0.0:
+        return replace(base, longitudinal=False)
+    return replace(base, long_gain=base.long_gain * g)
 
 
 @dataclass

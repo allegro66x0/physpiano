@@ -340,6 +340,32 @@ def test_tone():
     assert np.max(np.abs(slow[tail])) > 10 * np.max(np.abs(fast[tail]))
     db.tone = compile_project({**d, "instrument": {**d["instrument"], "tone": {"hammer_mass": 1.5}}}, fs).tone
     assert not db.has(f, 70, 0.0)
+    with legacy_defaults.current():   # 縦振動は今の既定(soft)にしかない
+        _tone_long(d, fs)
+
+
+def _tone_long(d, fs):
+    """縦振動の倍率(instrument.tone.long): 1 は省くのと同じ、3・0 は音が変わる。下書きも作り直す。
+    A4 から上は縦がないので、倍率を変えても音は同じ。"""
+    y0, _ = render.render_offline(compile_project(d, fs), fs, render.StringCache())
+    y1, _ = render.render_offline(compile_project({**d, "instrument": {**d["instrument"], "tone": {"long": 1.0}}}, fs),
+                                  fs, render.StringCache())
+    assert np.array_equal(y0, y1)
+    for g in (3.0, 0.0):
+        cp = compile_project({**d, "instrument": {**d["instrument"], "tone": {"long": g}}}, fs)
+        assert render.change_time(compile_project(d, fs), cp) == (0.0, False)
+        y2, _ = render.render_offline(cp, fs, render.StringCache())
+        assert not np.array_equal(y0[: len(y2)], y2[: len(y0)]), g
+    db2 = DraftBank(fs)
+    db2.render(110.0, 70, 0.0)
+    db2.render(523.25, 70, 0.0)
+    x110, x523 = db2.note_force(110.0, 70, 0.0), db2.note_force(523.25, 70, 0.0)
+    db2.tone = compile_project({**d, "instrument": {**d["instrument"], "tone": {"long": 3.0}}}, fs).tone
+    assert not db2.has(110.0, 70, 0.0)
+    db2.render(110.0, 70, 0.0)
+    db2.render(523.25, 70, 0.0)
+    assert not np.array_equal(x110, db2.note_force(110.0, 70, 0.0))
+    assert np.array_equal(x523, db2.note_force(523.25, 70, 0.0))
 
 
 def test_calibration():

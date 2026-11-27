@@ -160,6 +160,8 @@ const DETAIL = [
   { g: "弦", id: "prompt", name: "二段減衰の初め", min: 0.2, max: 1.4, def: 0.6, step: 0.05, fmt: (v) => v.toFixed(2) },
   { g: "弦", id: "strike", name: "打弦位置", min: 0.7, max: 1.4, def: 1, step: 0.02, fmt: (v) => "×" + v.toFixed(2) },
   { g: "弦", id: "inharm", name: "弦の硬さ", min: 0, max: 3, def: 1, step: 0.05, fmt: (v) => "×" + v.toFixed(2) },
+  { g: "弦", id: "long", name: "縦振動", min: 0, max: 3, def: 1, step: 0.05, fmt: (v) => (v === 0 ? "なし" : "×" + v.toFixed(2)),
+    title: "縦振動(ファントム倍音)の強さ。A4 より下だけに効く(上は C5 あたりのノイズを避けるため、いつもなし)" },
   { g: "弦", id: "nonlinear", name: "弦の非線形", options: ["soft", "off", "tension", "long", "both"], def: "soft" },
   { g: "版", id: "tone_version", name: "音色の版", options: ["4", "3", "2", "1"], def: "4" },
   { g: "版", id: "board", name: "響板の版", options: ["v3", "v2", "v1"], def: "v3" },
@@ -751,10 +753,10 @@ function buildDetail() {
     if (r.options) {
       html += `<div class="row" data-id="${r.id}"><span>${r.name}</span><select>${r.options.map((o) => `<option>${o}</option>`).join("")}</select><span class="rst" title="既定に戻す"></span></div>`;
     } else {
-      html += `<div class="row" data-id="${r.id}"><span>${r.name}</span><input type="range" min="${r.min}" max="${r.max}" step="${r.step}"><span class="v"></span><span class="rst" title="既定に戻す"></span></div>`;
+      html += `<div class="row" data-id="${r.id}"${r.title ? ` title="${r.title}"` : ""}><span>${r.name}</span><input type="range" min="${r.min}" max="${r.max}" step="${r.step}"><span class="v"></span><span class="rst" title="既定に戻す"></span></div>`;
     }
   }
-  html += `<div class="hint">部屋・低音のふくらみ・響板の版は響板と部屋の段だけ計算し直す(すぐ)。弦にかかるもの(余韻・二段減衰・打弦位置・硬さ・非線形・音色の版・ストレッチ)は全部の音の弦を計算し直す。</div>`;
+  html += `<div class="hint">部屋・低音のふくらみ・響板の版は響板と部屋の段だけ計算し直す(すぐ)。弦にかかるもの(余韻・二段減衰・打弦位置・硬さ・縦振動・非線形・音色の版・ストレッチ)は全部の音の弦を計算し直す。縦振動は A4 より下の音だけに効く。弦の非線形・音色の版・響板の版は、まだエンジンが読まない。</div>`;
   detail.innerHTML = html;
   detail.querySelector("#closeDetail").addEventListener("click", () => detail.classList.remove("open"));
   detail.querySelectorAll(".row").forEach((row) => {
@@ -898,7 +900,7 @@ function phraseNotes() {
 function projectDoc() {
   const s = S(), d = s.detail;
   const tone = { hammer_mass: +s.mass.toFixed(4), damper_t60: +s.damper.toFixed(4), sustain: d.sustain, strike: d.strike,
-    inharm: d.inharm, nonlinear: d.nonlinear, version: +d.tone_version, board: d.board };
+    inharm: d.inharm, long: d.long, nonlinear: d.nonlinear, version: +d.tone_version, board: d.board };
   if (Math.abs(d.prompt - 0.6) > 1e-9) tone.prompt = d.prompt;   // 省くと strings.PROMPT
   return {
     format: "physpiano/1", id: PROJECT_ID, engine_version: engineInfo ? engineInfo.engine_version : null,

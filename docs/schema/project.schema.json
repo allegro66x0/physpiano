@@ -75,7 +75,8 @@
             "sustain": {"type": "number", "minimum": 0.25, "maximum": 4, "description": "余韻の長さの倍率。省くと 1"},
             "prompt": {"type": "number", "exclusiveMinimum": 0, "maximum": 1.45, "description": "二段減衰の初めの速さ(T60 = prompt × T60_low)。省くと strings.PROMPT(0.6)"},
             "strike": {"type": "number", "minimum": 0.5, "maximum": 2, "description": "打弦位置の倍率。省くと 1"},
-            "inharm": {"type": "number", "minimum": 0, "maximum": 5, "description": "弦の硬さ(インハーモニシティ B)の倍率。省くと 1"}
+            "inharm": {"type": "number", "minimum": 0, "maximum": 5, "description": "弦の硬さ(インハーモニシティ B)の倍率。省くと 1"},
+            "long": {"type": "number", "minimum": 0, "maximum": 5, "description": "縦振動(ファントム倍音)の強さの倍率。既定の弦の非線形(strings.NONLINEAR)の縦の重みにかける。音域の弱め方(A4 から上はなし)はそのまま。0 で縦振動なし。省くと 1"}
           }
         },
         "resonance": {"type": "number", "minimum": 0, "maximum": 3},

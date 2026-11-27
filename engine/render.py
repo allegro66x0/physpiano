@@ -42,7 +42,7 @@ import numpy as np
 
 from . import ENGINE_VERSION, threads
 from .draft import LEVELS, DraftBank, bracket, round_f0
-from .project import Compiled, prep_numbers, sample_of, tone_kwargs
+from .project import Compiled, prep_numbers, sample_of, tone_kwargs, tone_nonlinear
 
 # gain_db = 0 のとき C4・vel 100 の単音のピークが −12 dBFS になる定数(上の docstring)
 # 0.01849 は音色の版 1・響板 v1・非線形なし(エンジン 0.1)の値。0.2 の既定の音は 1.7 dB 小さいので合わせ直した
@@ -146,7 +146,7 @@ def render_string(job: Job, fs: int) -> np.ndarray:
     hold = None if job.hold_n is None else (job.hold_n + 0.5) / fs
     x = render_note(job.f0r, cn.speed, (job.dur_n + 0.5) / fs, hold=hold, preps=cn.preps, fs=fs,
                     params=NoteParams(job.f0r, voicing=cn.voicing, mistune=cn.mistune[0], mistune_seed=cn.mistune[1],
-                                      **tone_kwargs(cn.tone)),
+                                      **tone_kwargs(cn.tone)), nonlinear=tone_nonlinear(cn.tone),
                     una_corda=cn.una_corda)
     if not np.all(np.isfinite(x)):
         raise FloatingPointError(f"弦の計算が発散した(鍵 {cn.key})")

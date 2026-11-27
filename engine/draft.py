@@ -60,12 +60,13 @@ class DraftBank:
 
     # --- 鍵と出し入れ -------------------------------------------------------
     def key(self, f0, level, voicing):
-        from .project import tone_kwargs
+        from .project import tone_kwargs, tone_long
         from .render import tone_sig
         mis = (float(self.mistune[0]), int(self.mistune[1]))
         # ダンパー(T60_release)は鳴らすときにかけるので、鍵には入れない
         tk = tuple(sorted(tone_kwargs(self.tone, release=False).items()))
-        return (round_f0(f0), int(level), round(float(voicing), 6), self.fs, ENGINE_VERSION, tone_sig(), mis, tk)
+        return (round_f0(f0), int(level), round(float(voicing), 6), self.fs, ENGINE_VERSION, tone_sig(), mis, tk,
+                tone_long(self.tone))
 
     def has(self, f0, level, voicing) -> bool:
         with self._lock:
@@ -91,13 +92,14 @@ class DraftBank:
         from midi_io import velocity_to_speed
         from params import NoteParams
         from strings import render_note
+        from .project import tone_nonlinear
         k = self.key(f0, level, voicing)
         with self._lock:
             if k in self._d:
                 return
         f = k[0]
         p = NoteParams(f, voicing=voicing, mistune=k[6][0], mistune_seed=k[6][1], **dict(k[7]))
-        x = render_note(f, velocity_to_speed(level), DRAFT_S, fs=self.fs, params=p)
+        x = render_note(f, velocity_to_speed(level), DRAFT_S, fs=self.fs, params=p, nonlinear=tone_nonlinear(self.tone))
         x = bridge_coupling(x, f, fs=self.fs).astype(np.float32)
         self.renders += 1
         self._put(k, x)
@@ -125,7 +127,7 @@ class DraftBank:
             best, bd = None, None
             lf = math.log2(f0)
             for kk, xx in self._d.items():
-                if kk[1] != level or kk[3] != self.fs or kk[6] != k[6] or kk[7] != k[7]:
+                if kk[1] != level or kk[3] != self.fs or kk[6:] != k[6:]:
                     continue
                 d = abs(math.log2(kk[0]) - lf) + (0.0 if kk[2] == k[2] else 0.01)
                 if d <= MAX_RATE_OCT and (bd is None or d < bd):
