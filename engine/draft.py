@@ -54,11 +54,13 @@ class DraftBank:
         self._bytes = 0
         self._lock = threading.Lock()
         self.renders = 0
+        self.mistune = (1.0, 0)   # 調律の狂い (強さ, 種)。エンジンが今のプロジェクトの値を入れる
 
     # --- 鍵と出し入れ -------------------------------------------------------
     def key(self, f0, level, voicing):
         from .render import tone_sig
-        return (round_f0(f0), int(level), round(float(voicing), 6), self.fs, ENGINE_VERSION, tone_sig())
+        mis = (float(self.mistune[0]), int(self.mistune[1]))
+        return (round_f0(f0), int(level), round(float(voicing), 6), self.fs, ENGINE_VERSION, tone_sig(), mis)
 
     def has(self, f0, level, voicing) -> bool:
         with self._lock:
@@ -89,7 +91,8 @@ class DraftBank:
             if k in self._d:
                 return
         f = k[0]
-        x = render_note(f, velocity_to_speed(level), DRAFT_S, fs=self.fs, params=NoteParams(f, voicing=voicing))
+        p = NoteParams(f, voicing=voicing, mistune=k[6][0], mistune_seed=k[6][1])
+        x = render_note(f, velocity_to_speed(level), DRAFT_S, fs=self.fs, params=p)
         x = bridge_coupling(x, f, fs=self.fs).astype(np.float32)
         self.renders += 1
         self._put(k, x)
@@ -117,7 +120,7 @@ class DraftBank:
             best, bd = None, None
             lf = math.log2(f0)
             for kk, xx in self._d.items():
-                if kk[1] != level or kk[3] != self.fs:
+                if kk[1] != level or kk[3] != self.fs or kk[6] != k[6]:
                     continue
                 d = abs(math.log2(kk[0]) - lf) + (0.0 if kk[2] == k[2] else 0.01)
                 if d <= MAX_RATE_OCT and (bd is None or d < bd):

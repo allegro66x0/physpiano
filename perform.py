@@ -180,7 +180,8 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
     tone: 弾いた音の NoteParams に渡す音色の値の dict(None = すべて既定)。例:
           {"sustain": 1.6, "detune": 0.0, "prompt": 0.4, "strike": 0.7, "inharm": 3.0,
            "hammer_mass": 1.4, "T60_release": 0.6}(意味は params.NoteParams)。
-          共鳴弦(sympathetic.build_bank)は voicing と、tone の版の loss2・sym_tune2 だけが効く。
+          共鳴弦(sympathetic.build_bank)は voicing と、tone の版の loss2・sym_tune2、調律の狂い(mistune・
+          mistune_seed)だけが効く。
     soft: ソフトペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC67)。打鍵した瞬間の値で効く。
     sostenuto: ソステヌートペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC66。0.5 以上で踏んでいる)。
                踏んだ瞬間に押さえている鍵だけダンパーを上げたまま保持する(_sostenuto_holds)。
@@ -205,9 +206,12 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
     # 倍音の周波数を弾いた弦の格子にそろえる直し(sym_tune2)も同じ
     p_t = NoteParams(440.0, **(tone or {}))
     loss2, tune2 = bool(p_t.loss2), bool(p_t.sym_tune2)
-    key = (tuple(np.round(string_f0s, 4)), fs, voicing) + ((("loss2", loss2, tune2),) if (loss2 or tune2) else ())
+    # 調律の狂い(tone の mistune)も弾いた弦と同じずれにする
+    mis = (float(p_t.mistune), int(p_t.mistune_seed))
+    key = (tuple(np.round(string_f0s, 4)), fs, voicing) + ((("loss2", loss2, tune2),) if (loss2 or tune2) else ())         + ((("mistune",) + mis,) if mis != (1.0, 0) else ())
     if key not in _BANK_CACHE:
-        _BANK_CACHE[key] = build_bank(string_f0s, fs, voicing, loss2=loss2, tune2=tune2)
+        _BANK_CACHE[key] = build_bank(string_f0s, fs, voicing, loss2=loss2, tune2=tune2,
+                                      mistune=mis[0], mistune_seed=mis[1])
     bank = _BANK_CACHE[key]
     G = len(string_f0s)
     nb = (n + BLOCK - 1) // BLOCK

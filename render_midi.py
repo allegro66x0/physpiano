@@ -77,6 +77,9 @@ if __name__ == "__main__":
     ap.add_argument("--stretch", type=float, default=DEFAULT_STRETCH,
                     help=f"ストレッチ調律の強さ(0 = なし、1 = 弦のインハーモニシティから計算したとおり。既定 {DEFAULT_STRETCH:g})。"
                          "--scl にもかかる")
+    ap.add_argument("--mistune", type=float, default=1.0,
+                    help="調律の狂い(0 = 調律したて、1 = ふつう(既定)、2 = しばらく調律していない、3〜4 = ホンキートンク)")
+    ap.add_argument("--mistune-seed", type=int, default=0, help="調律の狂いの乱数の種(ピアノの個体)")
     ap.add_argument("--tail", type=float, default=3.0)
     a = ap.parse_args()
     if a.kbm and not a.scl:
@@ -108,6 +111,10 @@ if __name__ == "__main__":
         kw["string_f0s"] = string_f0s_for(tu)
         print(f"音律: {tu.name}(共鳴弦 {len(kw['string_f0s'])} 本)")
     t = time.time()
+    if a.mistune != 1.0 or a.mistune_seed:
+        if not 0.0 <= a.mistune <= 4.0:
+            ap.error("--mistune は 0〜4")
+        kw["tone"] = {"mistune": a.mistune, "mistune_seed": a.mistune_seed}
     y = render_performance(notes, pedal, voicing=a.voicing, resonance=a.resonance, tail=a.tail, soft=soft,
                           sostenuto=sostenuto, **kw)
     save_wav(a.out, y)

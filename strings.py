@@ -244,6 +244,53 @@ def unison_layout(f0: float, n: int | None = None, detune: float = 1.0) -> list[
     return base + [(-0.5 + 0.37 * i) * d for i in range(n - 3)]
 
 
+# 調律の狂い(NoteParams.mistune)。m = 1 で以前と同じ(ずれ 0)
+MISTUNE_KEY_CENTS = 2.5      # 鍵全体のずれの標準偏差 [セント] / (m − 1)
+MISTUNE_STRING_CENTS = 0.8   # 弦ごとの不揃いの標準偏差 [セント] / (m − 1)
+
+
+def mistune_spread(m: float) -> float:
+    """調律の狂い m → ユニゾンのずれ幅にかける倍率。0 → 0.3(調律したて)、1 → 1、2 → 4.5、3 → 11。"""
+    m = max(0.0, float(m))
+    if m <= 1.0:
+        return 0.3 + 0.7 * m
+    e = m - 1.0
+    return 1.0 + 2.0 * e + 1.5 * e * e
+
+
+def mistune_offsets(f0: float, n: int, m: float, seed: int = 0) -> list[float]:
+    """調律の狂い m > 1 で各弦に足すずれ [セント](鍵全体のずれ + 弦ごとの不揃い)。m ≤ 1 なら 0。
+    乱数は (seed, f0 を 1 セント刻みにした番号) で決まるので、同じ鍵はいつも同じずれになる
+    (cents で 1 セント近く動かした音は、隣の番号の乱数になることがある)。"""
+    e = max(0.0, float(m) - 1.0)
+    if e == 0.0:
+        return [0.0] * n
+    b = int(round(1200 * math.log2(f0 / 440.0))) + 100000
+    rng = np.random.default_rng([int(seed) & 0xFFFFFFFF, b])
+    key = rng.normal(0.0, MISTUNE_KEY_CENTS * e)
+    per = rng.normal(0.0, MISTUNE_STRING_CENTS * e, size=8)[:n]
+    if n > 1:
+        per = per - per.mean()   # 弦ごとの不揃いは鍵の高さを動かさない(鍵全体のずれは key だけ)
+    else:
+        per = per * 0.0
+    return [float(key + c) for c in per]
+
+
+def string_cents(p, n: int | None = None) -> list[float]:
+    """NoteParams p の各弦のずれ [セント](ユニゾンの並び × detune × 調律の狂い + 狂いの乱数)。
+    render_note と共鳴弦(sympathetic.build_bank)で同じものを使う。mistune = 1 なら unison_layout と同じ。"""
+    m = float(getattr(p, "mistune", 1.0))
+    dt = float(getattr(p, "detune", 1.0))
+    if n is None:
+        ns = getattr(p, "n_strings", None)
+        n = int(ns) if ns else None
+    if m == 1.0:
+        return unison_layout(p.f0, n, detune=dt)
+    base = unison_layout(p.f0, n, detune=dt * mistune_spread(m))
+    off = mistune_offsets(p.f0, len(base), m, int(getattr(p, "mistune_seed", 0)))
+    return [c + o for c, o in zip(base, off)]
+
+
 # ----------------------------------------------------------------------------
 # 離散化の設計: 格子幅・減衰係数・音程補正
 # ----------------------------------------------------------------------------
@@ -885,11 +932,8 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     平均の力 [N]。
     """
     p = params or NoteParams(f0)
-    dt = float(getattr(p, "detune", 1.0))  # ユニゾンのずれ幅の倍率(NoteParams.detune)
-    cents = list(detune_cents) if detune_cents is not None else unison_layout(p.f0, detune=dt)
-    ns = getattr(p, "n_strings", None)
-    if detune_cents is None and ns:
-        cents = unison_layout(p.f0, int(ns), detune=dt)
+    # 各弦のずれ(ユニゾンの並び × NoteParams.detune、調律の狂い NoteParams.mistune。string_cents)
+    cents = list(detune_cents) if detune_cents is not None else string_cents(p)
     # フェルトのヒステリシス係数 β [s](params に beta_H があれば使う。既定 0 = 従来どおり)
     beta_H = float(getattr(p, "beta_H", 0.0) or 0.0) if hammer_beta is None else float(hammer_beta)
     S = len(cents)

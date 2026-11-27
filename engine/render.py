@@ -133,9 +133,9 @@ def tone_sig():
     return (params.TONE_VERSION, repr(strings.NONLINEAR), strings.LONG_GAIN_SOFT, body.BOARD)
 
 
-def string_key(f0r, vel, hold_n, dur_n, preps, voicing, una_corda, fs):
+def string_key(f0r, vel, hold_n, dur_n, preps, voicing, una_corda, fs, mistune=(1.0, 0)):
     return (f0r, int(vel), hold_n, int(dur_n), prep_numbers(preps), round(float(voicing), 9),
-            float(una_corda), int(fs), ENGINE_VERSION, tone_sig())
+            float(una_corda), int(fs), ENGINE_VERSION, tone_sig(), (float(mistune[0]), int(mistune[1])))
 
 
 def render_string(job: Job, fs: int) -> np.ndarray:
@@ -145,7 +145,8 @@ def render_string(job: Job, fs: int) -> np.ndarray:
     cn = job.cn
     hold = None if job.hold_n is None else (job.hold_n + 0.5) / fs
     x = render_note(job.f0r, cn.speed, (job.dur_n + 0.5) / fs, hold=hold, preps=cn.preps, fs=fs,
-                    params=NoteParams(job.f0r, voicing=cn.voicing), una_corda=cn.una_corda)
+                    params=NoteParams(job.f0r, voicing=cn.voicing, mistune=cn.mistune[0], mistune_seed=cn.mistune[1]),
+                    una_corda=cn.una_corda)
     if not np.all(np.isfinite(x)):
         raise FloatingPointError(f"弦の計算が発散した(鍵 {cn.key})")
     if job.hold_n is None:
@@ -212,7 +213,7 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
         else:
             hold_n, dur_n = j - i0, j - i0 + rel
         td = None if j is None else j / fs
-        key = string_key(f0r, cn.vel, hold_n, dur_n, cn.preps, cn.voicing, cn.una_corda, fs)
+        key = string_key(f0r, cn.vel, hold_n, dur_n, cn.preps, cn.voicing, cn.una_corda, fs, cn.mistune)
         jobs.append(Job(cn, i0, hold_n, dur_n, td, f0r, key))
     n = max([jb.i0 + jb.dur_n for jb in jobs] + [0]) + int(1.0 * fs)
     G = len(sf)
@@ -225,7 +226,7 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
     engage = perform.damper_engage(P[:n], held, sos, nb)
     gate = 1.0 - active
     sym_sig = (fs, n, tuple((jb.key, jb.i0) for jb in jobs), engage.tobytes(), gate.tobytes(),
-               tuple(np.round(sf, 6)), tuple(np.round(cp.string_voicing, 6)), cp.resonance)
+               tuple(np.round(sf, 6)), tuple(np.round(cp.string_voicing, 6)), cp.resonance, cp.mistune)
     return Plan(fs, n, jobs, engage, gate, sym_sig)
 
 
@@ -235,17 +236,19 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
 _BANKS: OrderedDict = OrderedDict()
 
 
-def string_bank(f0s, voicings, fs):
-    """共鳴弦の並び。整音が鍵ごとに違うときは、1 本ずつ作ってつなぐ(sympathetic.build_bank はスカラーの整音)。"""
+def string_bank(f0s, voicings, fs, mistune=(1.0, 0)):
+    """共鳴弦の並び。整音が鍵ごとに違うときは、1 本ずつ作ってつなぐ(sympathetic.build_bank はスカラーの整音)。
+    mistune: 調律の狂い (強さ, 種)。弾いた弦と同じずれ"""
     from sympathetic import StringBank, build_bank
-    k = (tuple(np.round(f0s, 6)), tuple(np.round(voicings, 6)), fs, tone_sig())
+    mk = dict(mistune=float(mistune[0]), mistune_seed=int(mistune[1]))
+    k = (tuple(np.round(f0s, 6)), tuple(np.round(voicings, 6)), fs, tone_sig(), tuple(mk.values()))
     if k in _BANKS:
         _BANKS.move_to_end(k)
         return _BANKS[k]
     if len(set(np.round(voicings, 9))) <= 1:
-        bank = build_bank(np.asarray(f0s, float), fs, float(voicings[0]) if len(voicings) else 0.0)
+        bank = build_bank(np.asarray(f0s, float), fs, float(voicings[0]) if len(voicings) else 0.0, **mk)
     else:
-        parts = [build_bank([float(f)], fs, float(v)) for f, v in zip(f0s, voicings)]
+        parts = [build_bank([float(f)], fs, float(v), **mk) for f, v in zip(f0s, voicings)]
         bank = StringBank(np.asarray(f0s, float),
                           np.concatenate([p.group + g for g, p in enumerate(parts)]).astype(np.int64),
                           np.concatenate([p.cos_th for p in parts]), np.concatenate([p.r_free for p in parts]),
@@ -296,7 +299,7 @@ def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None)
             F_raw[jb.i0:jb.i0 + len(x)] += x
             F_audio[jb.i0:jb.i0 + len(x)] += bridge_coupling(x, jb.f0r, fs=fs)
         if len(cp.string_f0s) and plan.jobs:
-            bank = string_bank(cp.string_f0s, cp.string_voicing, fs)
+            bank = string_bank(cp.string_f0s, cp.string_voicing, fs, cp.mistune)
             threads.apply_numba()
             F_sym = perform.sympathetic_part(F_raw, bank, plan.engage, plan.gate, fs, cp.resonance)
         else:
@@ -359,7 +362,7 @@ def change_time(old: Compiled | None, new: Compiled):
     """old → new で音が変わる最初の時刻 [s](0 = 全部、None = 変わらない)と、響板・部屋のつまみだけの変更か。"""
     if old is None:
         return 0.0, False
-    if (old.tuning_sig != new.tuning_sig or old.resonance != new.resonance
+    if (old.tuning_sig != new.tuning_sig or old.resonance != new.resonance or old.mistune != new.mistune
             or not np.array_equal(old.string_voicing, new.string_voicing)):
         return 0.0, False
     ts = []
@@ -495,6 +498,7 @@ class Renderer:
 
     def _render_rev(self, rev, cp: Compiled):
         fs = self.fs
+        self.drafts.mistune = cp.mistune
         t_start = time.perf_counter()
         prev_cp, prev_audio = self._prev if self._prev is not None else (None, None)
         t_c, knobs_only = change_time(prev_cp, cp)
@@ -653,6 +657,8 @@ class Renderer:
         if kf is None:
             return None
         voicing = voicing_at(cp.voicing, key) if cp is not None else 0.0
+        if cp is not None:
+            self.drafts.mistune = cp.mistune
         f0 = kf * 2 ** (cents / 1200)
         lo, hi, _ = bracket(vel)
         need = [(kf, lv, voicing) for lv in {lo, hi} if not self.drafts.has(kf, lv, voicing)]

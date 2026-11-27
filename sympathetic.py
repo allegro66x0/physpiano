@@ -29,7 +29,7 @@ import numpy as np
 from numba import get_num_threads, njit, prange
 
 from params import FS, NoteParams
-from strings import default_bridge, internal_params, unison_layout, _loss_coeffs
+from strings import default_bridge, internal_params, string_cents, unison_layout, _loss_coeffs
 
 BLOCK = 64  # ダンパーの状態を更新する間隔 [サンプル]
 PAR_MIN_THREADS = 4  # numba のスレッドがこれ以上あれば _run_coupled_par(モードを組に分けて並列)を使う
@@ -71,23 +71,25 @@ def _grid_partials(ip, fc, fs, os_, nmax):
     return out
 
 
-def build_bank(f0s, fs=FS, voicing=0.0, fmax=10000.0, kmax=40, loss2=None, tune2=None) -> StringBank:
+def build_bank(f0s, fs=FS, voicing=0.0, fmax=10000.0, kmax=40, loss2=None, tune2=None,
+               mistune=1.0, mistune_seed=0) -> StringBank:
     """共鳴弦のモードの並び。
     loss2 : 弦の減衰の直し(strings.end_loss_layer と同じ形の損失を、モードの減衰に strings.end_loss_modal で
             入れる)。None なら NoteParams の版(params.TONE_VERSION)の値。False なら以前とビット単位で同じ
     tune2 : 倍音の周波数を弾いた弦とそろえる(NoteParams.sym_tune2。None なら版の値)。
             False(版 1〜3)は n·f0·√(1 + B n²) で、基音が f0·√(1 + B) と弾いた弦より高い(C6 +1.9、C7 +4.8 セント)。
             また弾いた弦(差分法)の倍音は格子の分散で連続の式より少し低い(C5 の 4 倍音で −2.8 セント)。
-            True では弾いた弦と同じ格子(strings._tune_at、同じ os)の固有振動数を使う"""
+            True では弾いた弦と同じ格子(strings._tune_at、同じ os)の固有振動数を使う
+    mistune, mistune_seed : 調律の狂い(NoteParams.mistune)。弾いた弦と同じずれ(strings.string_cents)"""
     from dataclasses import replace
     k = 1.0 / fs
     grp, cth, rf, gn = [], [], [], []
     sig_d = []
     for g, f0 in enumerate(f0s):
-        p = NoteParams(float(f0), voicing=voicing)
+        p = NoteParams(float(f0), voicing=voicing, mistune=float(mistune), mistune_seed=int(mistune_seed))
         l2 = bool(getattr(p, "loss2", False)) if loss2 is None else bool(loss2)
         t2 = bool(getattr(p, "sym_tune2", False)) if tune2 is None else bool(tune2)
-        cents = unison_layout(p.f0, p.n_strings)
+        cents = string_cents(p, p.n_strings)
         ip = internal_params(p)
         gamma = 2 * p.f0
         kappa = gamma * math.sqrt(p.B) / math.pi

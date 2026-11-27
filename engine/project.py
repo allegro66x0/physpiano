@@ -425,6 +425,7 @@ class CNote:
     preps: tuple
     voicing: float
     una_corda: float
+    mistune: tuple = (1.0, 0)   # 調律の狂い (instrument.mistune, mistune_seed)
 
     def to_note(self):
         from perform import Note
@@ -460,6 +461,7 @@ class Compiled:
     prep_table: object = None
     tuning_sig: tuple = ()
     preps_sig: str | None = None
+    mistune: tuple = (1.0, 0)       # 調律の狂い (instrument.mistune, mistune_seed)
     extra: dict = field(default_factory=dict)
 
     def perform_notes(self):
@@ -480,6 +482,7 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
     pt = make_preps(doc["preparations"])
     inst = doc["instrument"]
     poly = inst["voicing"]
+    mis = (float(inst.get("mistune", 1.0)), int(inst.get("mistune_seed", 0)))
     soft_pts = doc["pedals"]["soft"]
 
     lens = cut_overlaps(doc["notes"])
@@ -506,7 +509,7 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
         uc = round(pedal_value(soft_pts, beat) * UNA_CORDA_STEPS) / UNA_CORDA_STEPS
         notes.append(CNote(nid, i, key, beat, lb, t, dur, f0, cents, int(nd["vel"]),
                            velocity_to_speed(int(nd["vel"])), pt.preps(key) if pt else (),
-                           voicing_at(poly, key), uc))
+                           voicing_at(poly, key), uc, mis))
     notes.sort(key=lambda n: (n.t, n.index))
     skeys = [k["key"] for k in keys]
     return Compiled(
@@ -521,4 +524,5 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
         gain_db=float(inst["gain_db"]), prep_table=pt,
         tuning_sig=tuple((k["key"], k["f0"]) for k in keys),
         preps_sig=None if doc["preparations"] is None else doc["preparations"]["toml"],
+        mistune=mis,
     )
