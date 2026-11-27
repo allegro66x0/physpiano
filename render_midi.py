@@ -10,7 +10,7 @@
 割り当てのない鍵('x')と、周波数が F_MIN〜F_MAX の外になる鍵は鳴らさない。
 
 --stretch 0〜1 でストレッチ調律(tuning.Stretch。弦のインハーモニシティに合わせてオクターブを広げる。
-1 で計算どおり、0 = なしは以前とビット単位で同じ)。--scl の音律にもかかり、共鳴弦の並びも同じストレッチになる。
+1 で計算どおり(既定、tuning.DEFAULT_STRETCH)、0 = なしは以前とビット単位で同じ)。--scl の音律にもかかり、共鳴弦の並びも同じストレッチになる。
 --scl なしなら 12 平均律 A4 = 440 Hz を基準にする。
 
 --prep でプリペアドピアノの仕込み表(prep_table.py、TOML)を使う。物体は鍵(MIDI 番号)に付くので、
@@ -25,7 +25,7 @@ from body import save_wav
 from midi_io import read_midi, velocity_to_speed
 from perform import Note, render_performance
 from prep_table import PrepTableError, load_prep_table
-from tuning import KeyMap, equal_temperament, load_tuning, stretched
+from tuning import DEFAULT_STRETCH, KeyMap, equal_temperament, load_tuning, stretched
 
 # 弦のパラメータは 27.5〜4186 Hz の文献値を端で止めて使う。これより外は物理的にも計算上も怪しいので鳴らさない
 F_MIN = 16.0
@@ -74,8 +74,9 @@ if __name__ == "__main__":
     ap.add_argument("--kbm", default=None, help="Scala の鍵盤割り当て(.kbm)。省くと MIDI 60 = 261.6256 Hz、1鍵1段")
     ap.add_argument("--no-sostenuto", action="store_true", help="MIDI の CC66(ソステヌートペダル)を使わない")
     ap.add_argument("--prep", default=None, help="プリペアドピアノの仕込み表(.toml、prep_table.py)。物体は鍵に付く")
-    ap.add_argument("--stretch", type=float, default=0.0,
-                    help="ストレッチ調律の強さ(0 = なし、1 = 弦のインハーモニシティから計算したとおり)。--scl にもかかる")
+    ap.add_argument("--stretch", type=float, default=DEFAULT_STRETCH,
+                    help=f"ストレッチ調律の強さ(0 = なし、1 = 弦のインハーモニシティから計算したとおり。既定 {DEFAULT_STRETCH:g})。"
+                         "--scl にもかかる")
     ap.add_argument("--tail", type=float, default=3.0)
     a = ap.parse_args()
     if a.kbm and not a.scl:

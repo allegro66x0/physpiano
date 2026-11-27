@@ -184,6 +184,11 @@ def equal_temperament(n=12, period_cents=1200.0, kbm: KeyMap | None = None) -> T
 
 
 
+# 既定のストレッチの強さ(render_midi の --stretch と、エディタの instrument.stretch を省いたとき)。
+# 2026-11-27 の聴き比べで「ストレッチ結構いい」→ 1(計算どおり)。0 にすると以前と同じ平均律そのまま
+DEFAULT_STRETCH = 1.0
+
+
 def stretched(tuning: Tuning, strength: float = 1.0, **kw) -> Tuning:
     """tuning にストレッチをかけた写し。kw は Stretch の項目(rule・inharm・fs・partials)。strength 0 でなし。"""
     return replace(tuning, stretch=Stretch(float(strength), **kw) if strength else None)

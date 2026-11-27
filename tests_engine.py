@@ -30,10 +30,12 @@ threads.configure(lower_priority=False)
 
 import numpy as np  # noqa: E402
 
-from engine import render  # noqa: E402
+from engine import ENGINE_VERSION, render  # noqa: E402
 from engine.draft import DraftBank, bracket  # noqa: E402
 from engine.project import (ProjectError, TempoMap, bar_start_beats, compile_project, cut_overlaps,  # noqa: E402
                             pedal_value, sample_of, validate, voicing_at)
+import legacy_defaults  # noqa: E402  以前の既定(版 1・響板 v1・非線形なし・ストレッチなし)で比べる
+legacy_defaults.pin()
 
 EX = HERE / "docs" / "schema" / "examples"
 
@@ -299,6 +301,11 @@ def test_cache_hits():
 
 
 def test_calibration():
+    with legacy_defaults.current():   # 較正は今の既定の音で
+        _calibration()
+
+
+def _calibration():
     d = load("project_min.json")
     d["notes"] = [{"id": "c4", "beat": 0, "len": 2.0, "key": 60, "cents": 0.0, "vel": 100}]   # 120 bpm で 1 秒
     y, _ = render.render_offline(compile_project(d, 44100), 44100)
@@ -396,7 +403,7 @@ async def _test_server():
             assert m["type"] == "error" and m["code"] == "bad_request"
             await c.send(type="hello", client="editor", protocol=1, project_id=None)
             m = await c.recv_until(lambda m: m["type"] == "hello.ok")
-            assert m == {"type": "hello.ok", "engine_version": "0.1.0", "protocol": 1, "project_id": None,
+            assert m == {"type": "hello.ok", "engine_version": ENGINE_VERSION, "protocol": 1, "project_id": None,
                          "sample_rate": eng.fs}
             m = await c.recv_until(lambda m: m["type"] == "tuning.keys")
             assert len(m["keys"]) == 88 and m["keys"][48]["key"] == 69 and m["keys"][48]["f0"] == 440.0

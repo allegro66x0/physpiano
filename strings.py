@@ -742,19 +742,29 @@ class Nonlinear:
 
 
 # "soft"(tension + 弱めた long)の縦の重み。long_gain = 1 では縦の力が 2.5〜6 kHz を +13〜25 dB 足して
-# (balance.py の report.md)、聴いた感想でも「強すぎる」だったので、聴き比べの 3 段(0.1 / 0.2 / 0.35)の中ほど
-LONG_GAIN_SOFT = 0.2
+# (balance.py の report.md)、聴いた感想でも「強すぎる」だったので、聴き比べの 3 段(0.1 / 0.2 / 0.35)から
+# いちばん弱い 0.1 を選んだ(2026-11-27。「tension は欲しい、long は 0.1」)
+LONG_GAIN_SOFT = 0.1
+
+# 既定の非線形(render_note・render_performance の nonlinear="default" がこれになる)。
+# False にすると以前(2026-11-27 まで)の既定と同じオフ
+NONLINEAR = "soft"
 
 
 def nonlinear_config(x):
     """render_note(nonlinear=x) の x → Nonlinear か None(オフ)。
     False / None / "off" … オフ(以前とビット単位で同じ)
     True / "both"        … 両方(張力の揺れ + 縦振動)
-    "soft"               … 両方、縦の重みを LONG_GAIN_SOFT に弱めたもの(既定の候補)
+    "default"            … NONLINEAR(既定 "soft")
+    "soft"               … 両方、縦の重みを LONG_GAIN_SOFT(0.1)に弱めたもの(既定)
     "long"               … 縦振動だけ(Bank & Sujbert。横の弦はオフとビット単位で同じ → ピッチグライドなし)
     "tension"            … 張力の揺れだけ(Kirchhoff–Carrier。ピッチグライドと 2 f_n、ファントム倍音はほぼなし)
     Nonlinear(...)       … そのまま"""
-    if x is None or x is False or x == "off":
+    if isinstance(x, str) and x == "default":
+        if isinstance(NONLINEAR, str) and NONLINEAR == "default":
+            raise ValueError('strings.NONLINEAR に "default" は入れられない')
+        return nonlinear_config(NONLINEAR)
+    if x is None or x is False or (isinstance(x, str) and x == "off"):
         return None
     if x is True or x == "both":
         return Nonlinear()
@@ -833,7 +843,7 @@ def _nl_setup(nonlinear, p, schemes, k, os, fs, Nmax, nsteps):
 def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
                 params: NoteParams | None = None, return_info=False,
                 detune_cents=None, bridge: Bridge | None = None, hammer_spread=0.01,
-                hammer_beta=None, una_corda=0.0, nonlinear=False):
+                hammer_beta=None, una_corda=0.0, nonlinear="default"):
     """1音を合成して、弦が駒に加える力 [N](全弦の合計)を返す(body.to_audio に渡す)。
 
     f0       : 音高 [Hz](微分音なら好きな値)
@@ -862,8 +872,8 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
                   - ハンマー全体の質量は同じなので、打つ弦が減った分 1本あたりの質量が増える
                   - 普段弦が当たらない溝のない柔らかい面で打つ → フェルト ×10^(−SOFT_FELT·u)
                 打たれない弦も駒を通じて共鳴して鳴る(una corda 独特の響き)。
-    nonlinear : 幾何学的な非線形(張力の揺れ・縦振動・ファントム倍音)。False(既定)なら以前と
-                ビット単位で同じ。True / "both" で両方、"soft" で両方(縦の重み LONG_GAIN_SOFT)、"long" で縦振動だけ(ピッチグライドなし)、
+    nonlinear : 幾何学的な非線形(張力の揺れ・縦振動・ファントム倍音)。"default"(既定)なら NONLINEAR
+                (= "soft")。False なら以前とビット単位で同じ。True / "both" で両方、"soft" で両方(縦の重み LONG_GAIN_SOFT)、"long" で縦振動だけ(ピッチグライドなし)、
                 "tension" で張力の揺れだけ、Nonlinear(...) で細かく(nonlinear_config、NONLINEAR_DOC)。
                 return_info=True のときは (out, p, sc, hf, nl) を返し、nl は縦の力などの dict
 

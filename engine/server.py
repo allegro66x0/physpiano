@@ -249,7 +249,7 @@ class Engine:
         await self._send(ws, {"type": "hello.ok", "engine_version": ENGINE_VERSION, "protocol": PROTOCOL,
                               "project_id": pid, "sample_rate": self.fs})
         # 接続したときの鍵の表(プロジェクトがまだなければ 12 平均律)
-        keys = self.cp.keys if self.cp is not None else tuning_keys(make_tuning(None))
+        keys = self.cp.keys if self.cp is not None else tuning_keys(make_tuning(None, fs=self.fs))
         await self._send(ws, {"type": "tuning.keys", "rev": self.rev if self.rev is not None else 0, "keys": keys})
         if ws is self.ws:
             self._last_status.pop(ws, None)

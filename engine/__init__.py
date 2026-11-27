@@ -18,7 +18,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-ENGINE_VERSION = "0.1.0"
+ENGINE_VERSION = "0.2.0"  # 0.2: 既定の音(版 4・響板 v3・非線形 soft)とストレッチ調律
 PROTOCOL = 1
 
 ROOT = Path(__file__).resolve().parent.parent

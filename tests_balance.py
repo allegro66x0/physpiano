@@ -27,6 +27,8 @@ from params import FS, NoteParams
 from perform import Note, render_performance
 from strings import default_bridge, end_loss_layer, end_loss_modal, internal_params, tune_scheme
 from sympathetic import build_bank, piano_keys
+import legacy_defaults  # noqa: E402  以前の既定(版 1・響板 v1・非線形なし・ストレッチなし)で比べる
+legacy_defaults.pin()
 
 REF_COMMIT = "ae89824"
 HERE = Path(__file__).resolve().parent
@@ -43,6 +45,10 @@ def check(cond, msg):
 JOB = r'''
 import sys, numpy as np
 sys.path.insert(0, sys.argv[1])
+try:
+    import legacy_defaults; legacy_defaults.pin()
+except ImportError:
+    pass
 from params import NoteParams
 import body
 from strings import render_note

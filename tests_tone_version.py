@@ -21,6 +21,8 @@ import numpy as np
 import params
 import strings
 from params import FS, NoteParams, Prep
+import legacy_defaults  # noqa: E402  以前の既定(版 1・響板 v1・非線形なし・ストレッチなし)で比べる
+legacy_defaults.pin()
 
 HERE = Path(__file__).parent
 

@@ -21,6 +21,8 @@ import midi_io
 import perform
 import strings
 from params import FS, NoteParams
+import legacy_defaults  # noqa: E402  以前の既定(版 1・響板 v1・非線形なし・ストレッチなし)で比べる
+legacy_defaults.pin()
 
 ROOT = Path(__file__).resolve().parent
 REF_COMMIT = "3fe7ce3"

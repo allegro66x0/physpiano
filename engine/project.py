@@ -346,8 +346,19 @@ def voicing_at(polyline, key: float) -> float:
 # ----------------------------------------------------------------------------
 # 音律・仕込み
 # ----------------------------------------------------------------------------
-def make_tuning(spec):
-    """tuning の項目 → tuning.Tuning。読めなければ ProjectError(tuning_error)。"""
+def make_tuning(spec, stretch=None, fs: int = 44100):
+    """tuning の項目 → tuning.Tuning。読めなければ ProjectError(tuning_error)。
+    stretch: ストレッチ調律の強さ(instrument.stretch。None なら tuning.DEFAULT_STRETCH、0 でなし)"""
+    from tuning import DEFAULT_STRETCH, stretched
+    s = DEFAULT_STRETCH if stretch is None else float(stretch)
+    tu = _base_tuning(spec)
+    try:
+        return stretched(tu, s, fs=fs) if s else tu
+    except ValueError as e:
+        raise ProjectError("invalid_project", str(e), "/instrument/stretch") from None
+
+
+def _base_tuning(spec):
     from tuning import KeyMap, Tuning, equal_temperament, parse_kbm, parse_scl
     if spec is None:
         # 12 平均律 A4(鍵 69)= 440 Hz
@@ -463,7 +474,7 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
     from midi_io import velocity_to_speed
     validate(doc)
     tm = TempoMap(doc["tempo"])
-    tu = make_tuning(doc["tuning"])
+    tu = make_tuning(doc["tuning"], doc["instrument"].get("stretch"), fs)
     keys = tuning_keys(tu)
     key_f0 = {k["key"]: float(tu.hz(k["key"])) for k in keys}
     pt = make_preps(doc["preparations"])

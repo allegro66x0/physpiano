@@ -41,7 +41,9 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | `to_audio(..., warmth_db=)`(省くと `body.WARMTH_DB`) | 低音のふくらみ | 100〜300 Hz を持ち上げる量 [dB](既定 3) |
 | `to_audio(..., brightness=, wet=, room_size=, lid=, width=)` | 響板・部屋 | 1 kHz より上の傾き、残響の量、部屋の大きさ、蓋、ステレオ幅 |
 | `NoteParams(f0, sustain=, detune=, prompt=, strike=, inharm=, hammer_mass=, T60_release=)` / `render_performance(..., tone={...})` | 候補(聴き比べ中) | 余韻の長さ・ユニゾンのずれ・二段減衰の初期の速さ・打弦位置・弦の硬さ(B)・ハンマーの重さの倍率と、ダンパーの T60。既定値なら出力は前とビット単位で同じ(`python tests_tone_knobs.py`)。共鳴弦には効かない |
-| `params.TONE_VERSION`(1 / 2 / 3)/ `NoteParams(f0, tone=, loss2=, hammer2=, beta_H=, strike_spread=)` / `render_performance(..., tone={"tone": 3})` | 低音の音色の版(聴き比べ中) | 1 = 今の音(既定、ビット単位で同じ)、2 = 弦の減衰(駒のコンダクタンスの周波数特性で中くらいの倍音が基音より長く残らない)+ ハンマー(全体の質量 / 弦の本数、A1〜A2 のフェルト、打弦位置 1/8.6)、3 = 2 + 複弦を打つ時刻のずれ 0.15 ms(アタックの 2〜5 kHz の一瞬の山を消す)。1つずつ上書きもできる。測定と聴き比べは `python bass_strings.py`(`out/bass_strings/report.md`)、確認は `python tests_tone_version.py`。共鳴弦には効かない |
+| `params.TONE_VERSION`(1〜4、既定 4)/ `NoteParams(f0, tone=, loss2=, hammer2=, hammer_pos2=, beta_H=, strike_spread=, sym_tune2=)` / `render_performance(..., tone={"tone": 1})` | 音色の版 | 4(既定。2026-11-27 から)= 弦の減衰の直し + 打弦位置 1/8.6 + 複弦を打つ時刻のずれ 0.15 ms(アタックのピック感を消す) + 共鳴弦の減衰と倍音の周波数の直し。1 = 以前の音(ビット単位で同じ)、2 = 減衰 + ハンマー(フェルトを硬く。腰高になる)、3 = 2 + 時刻のずれ。1つずつ上書きもできる。測定は `python bass_strings.py`・`python balance.py`(`out/tone_lab/balance/`)、確認は `python tests_tone_version.py` |
+| `body.BOARD`("v1" / "v2" / "v3"、既定 "v3")/ `to_audio(..., board=)` | 響板の版 | v3(既定)= モードの山谷と減衰を実物に寄せ、高域の持ち上げと中低音の「ドン」はなし。v1 = 以前の響板、v2 = v3 + 高域の持ち上げ(腰高) |
+| `strings.NONLINEAR`(既定 "soft")/ `render_performance(..., nonlinear=)` / `Note.nonlinear` | 弦の非線形 | "soft"(既定)= 張力の揺れ(ピッチグライド)+ 縦振動(ファントム倍音)を重み 0.1 で。False = 以前どおりオフ、"tension" / "long" / "both" / `strings.Nonlinear(...)`。弦の計算は 2〜3 倍遅くなる |
 | `velocity_to_speed(vel, lo=0.6, hi=5.5)` | タッチの幅 | pp と ff のハンマーの速さ [m/s] |
 | `render_performance(..., resonance=1.0)` | 共鳴弦 | ペダルを踏んだときの共鳴の強さ(物理どおり = 1、0 で共鳴なし) |
 | `render_performance(..., soft=[(t, 0〜1)])` / `Note(una_corda=)` | ソフトペダル | 打つ弦が減り(3本→2本、2本弦は1本を浅く)、フェルトの柔らかい面で打つ。MIDI の CC67。`render_midi.py --soft 1` で固定 |
@@ -66,6 +68,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | tests_speed.py | 高速化の前後で音が変わっていないことの確認と、前後の時間 |
 | bass_measure.py / bass_strings.py | 低音の倍音ごとの T60・倍音レベル・アタックの帯域の測り方 / 音色の版の聴き比べ(`out/bass_strings/`)と report.md |
 | tests_tone_version.py | 音色の版: 既定が版を足す前(3fe7ce3)とビット単位で同じこと、切り替え、版 2・3 の音程・単調な減衰・アタック |
+| tests_defaults.py / legacy_defaults.py | 今の既定(版 4・響板 v3・非線形 soft・ストレッチ 1)の確認 / 以前の既定に戻す `pin()`(以前のコミットとビット単位で比べるテストが頭で呼ぶ) |
 
 ## 音律(Scala)
 
@@ -86,13 +89,14 @@ python render_midi.py song.mid out.wav --scl scales/ji_5limit.scl --kbm scales/a
 (とくに低音のオクターブと高音域)。調律師と同じく、オクターブを B に合わせて広げる(`tuning.Stretch`)。
 
 ```
-python render_midi.py song.mid out.wav --stretch 1            # 12 平均律 A4 = 440 Hz にストレッチ
+python render_midi.py song.mid out.wav                        # 既定で 12 平均律 A4 = 440 Hz にストレッチ 1
+python render_midi.py song.mid out.wav --stretch 0            # ストレッチなし
 python render_midi.py song.mid out.wav --stretch 0.5 --scl scales/19edo.scl
 python stretch_lab.py      # ずれ・うなりの表と聴き比べ(out/stretch/、report.md)
 python tests_stretch.py    # 確認
 ```
 
-- 強さ 0(なし。以前とビット単位で同じ)〜 1(計算どおり)。周波数のゆがみ f → f·2^(c(f)/1200) なので Scala の音律にもかかり、
+- 強さ 0(なし。以前とビット単位で同じ)〜 1(計算どおり。**既定**、`tuning.DEFAULT_STRETCH`。エディタではプロジェクトの `instrument.stretch`)。周波数のゆがみ f → f·2^(c(f)/1200) なので Scala の音律にもかかり、
   基準の鍵(A4 = 440 Hz など)は動かない。共鳴弦の並びも同じストレッチになる。
 - オクターブの合わせ方(`rule="mix"`): 低音(C2 以下)は 6:3、C3 は 4:2、C4〜C5 は 4:2 と 2:1 の折衷、C6 から上は 2:1。
   倍音は弦の差分法の格子の固有振動数(書き出した音と 0.1 セント以内)から計算する。

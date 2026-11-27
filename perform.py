@@ -174,7 +174,7 @@ def body_part(F_audio, F_sym, fs=FS, **audio_kw):
 
 def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonance=1.0,
                        string_f0s=None, tail=3.0, return_parts=False, soft=(), sostenuto=(), tone=None,
-                       nonlinear=False,
+                       nonlinear="default",
                        **audio_kw):
     """notes と pedal から音を書き出す(ステレオ)。audio_kw は body.to_audio にそのまま渡す。
     tone: 弾いた音の NoteParams に渡す音色の値の dict(None = すべて既定)。例:
@@ -186,7 +186,8 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
                踏んだ瞬間に押さえている鍵だけダンパーを上げたまま保持する(_sostenuto_holds)。
                弾いた音のダンパーの時刻と、共鳴弦のダンパー(engage)の両方に効く。
     nonlinear: 弦の幾何学的な非線形(張力の揺れ・縦振動・ファントム倍音。strings.Nonlinear)。
-               False(既定)なら以前とビット単位で同じ。True / "both"(両方)、"soft"(両方、縦の重み 0.2)、"long"(縦振動だけ、ピッチグライドなし)、
+               "default"(既定)なら strings.NONLINEAR(= "soft")。False なら以前とビット単位で同じ。
+               True / "both"(両方)、"soft"(両方、縦の重み 0.1)、"long"(縦振動だけ、ピッチグライドなし)、
                "tension"(張力の揺れだけ)、strings.Nonlinear(...)。Note.nonlinear で音ごとにも変えられる。
     中身は「弦(render_note)」「共鳴弦(sympathetic_part)」「響板・部屋(body_part)」の3段。
     エディタのエンジン(engine/render.py)は、弦の段を音ごとのキャッシュに置き換えて同じ段を呼ぶ。"""
@@ -200,7 +201,7 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
         _, string_f0s = piano_keys()
     string_f0s = np.asarray(string_f0s, float)
     # 共鳴弦の減衰の直し(loss2)は弾いた弦の版にそろえる(tone で版 4 を選べば共鳴弦にも入る)。
-    # 版 1(既定)なら False で、以前とビット単位で同じ
+    # 版 1 なら False で、以前とビット単位で同じ
     # 倍音の周波数を弾いた弦の格子にそろえる直し(sym_tune2)も同じ
     p_t = NoteParams(440.0, **(tone or {}))
     loss2, tune2 = bool(p_t.loss2), bool(p_t.sym_tune2)

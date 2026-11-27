@@ -25,6 +25,8 @@ import strings
 import sympathetic
 from params import FS, Prep
 from perform import Note, render_performance
+import legacy_defaults  # noqa: E402  以前の既定(版 1・響板 v1・非線形なし・ストレッチなし)で比べる
+legacy_defaults.pin()
 
 TOL = 1e-6
 

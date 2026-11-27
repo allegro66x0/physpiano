@@ -103,19 +103,20 @@ _T60H = _curve([1.6, 1.7, 1.8, 2.0, 1.6, 1.1, 0.6, 0.3])
 #   strike_spread : 複弦を打つ時刻のずれ [s](1本目から最後の弦まで。0 なら同時)
 # TONE_VERSION はその組み合わせの名前(TONE_PRESETS)。NoteParams(tone=) で音ごとにも選べ、
 # NoteParams(loss2=…, hammer2=…, beta_H=…, strike_spread=…) で1つずつ上書きできる。
-#   1 : 今までの音(既定。ビット単位で以前と同じ)
+#   1 : 以前の音(2026-11-27 まで の既定。ビット単位で以前と同じ)
 #   2 : 損失 + ハンマー
 #   3 : 損失 + ハンマー + 打つ時刻のずれ 0.15 ms(ヒステリシスは G2 のアタックの 2〜5 kHz を減らさず、
 #       持続音を暗くするだけだったので入れない。bass_strings.py の report.md)
 #   4 : 損失 + 打弦位置だけ(hammer_pos2)+ 打つ時刻のずれ 0.15 ms。版 3 の hammer2 は 1〜6 kHz を
 #       +2〜5 dB 上げて腰高にしていた(フェルトを硬く・1本あたりを軽くした分。balance.py の report.md)ので、
 #       質量・フェルト・指数は版 1 のまま、8 番目の倍音が消えないようにする打弦位置 1/8.6 だけを残す
+#       (既定。2026-11-27 の聴き比べで決めた)
 # hammer_pos2 : 打弦位置だけを版 2 の値(_XH2)にする(hammer2 が True なら hammer2 のほうが効く)
 # sym_tune2   : 共鳴弦(sympathetic.build_bank)の倍音の周波数を弾いた弦の格子にそろえる(版 4。
 #               版 1〜3 の共鳴弦は基音が f0·√(1+B) と高く、格子の分散も入っていない)
 #   版 4 の共鳴弦は loss2 も弾いた弦と同じ形(perform.render_performance が tone の版から選ぶ)
 # ----------------------------------------------------------------------------
-TONE_VERSION = 1
+TONE_VERSION = 4
 TONE_PRESETS = {
     1: dict(loss2=False, hammer2=False, beta_H=0.0, strike_spread=0.0),
     2: dict(loss2=True, hammer2=True, beta_H=0.0, strike_spread=0.0),

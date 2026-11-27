@@ -125,9 +125,9 @@ def test_render_midi_cli():
         _write_midi(mid, [(0, 1, 36, 80), (0, 1, 48, 80), (0, 1, 60, 70), (0, 1, 84, 70)])
         _, h_def = _cli(mid, Path(d) / "a.wav")
         _, h_0 = _cli(mid, Path(d) / "b.wav", "--stretch", "0")
-        assert h_def == h_0                                      # --stretch 0 は既定とビット単位で同じ
         out, h_1 = _cli(mid, Path(d) / "c.wav", "--stretch", "1")
-        assert h_1 != h_def and "ストレッチ 1" in out and "共鳴弦 88 本" in out, out
+        assert h_def == h_1 and h_0 != h_def                     # 既定は --stretch 1(tuning.DEFAULT_STRETCH)
+        assert "ストレッチ 1" in out and "共鳴弦 88 本" in out, out
         out, _ = _cli(mid, Path(d) / "e.wav", "--stretch", "0.5", "--scl", str(SC / "19edo.scl"))
         assert "ストレッチ 0.5" in out, out
 

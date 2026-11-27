@@ -45,7 +45,8 @@ from .draft import LEVELS, DraftBank, bracket, round_f0
 from .project import Compiled, prep_numbers, sample_of
 
 # gain_db = 0 のとき C4・vel 100 の単音のピークが −12 dBFS になる定数(上の docstring)
-CAL_GAIN = 0.01849
+# 0.01849 は音色の版 1・響板 v1・非線形なし(エンジン 0.1)の値。0.2 の既定の音は 1.7 dB 小さいので合わせ直した
+CAL_GAIN = 0.02255
 CAL_PEAK_DBFS = -12.0
 
 MAX_FREE_S = 30.0    # ダンパーが降りないときの弦の長さの上限 [s]
@@ -124,9 +125,17 @@ class Job:
     key: tuple
 
 
+def tone_sig():
+    """弦の音を決める全体の既定(音色の版・弦の非線形・響板の版)。キャッシュの鍵に入れる。"""
+    import body
+    import params
+    import strings
+    return (params.TONE_VERSION, repr(strings.NONLINEAR), strings.LONG_GAIN_SOFT, body.BOARD)
+
+
 def string_key(f0r, vel, hold_n, dur_n, preps, voicing, una_corda, fs):
     return (f0r, int(vel), hold_n, int(dur_n), prep_numbers(preps), round(float(voicing), 9),
-            float(una_corda), int(fs), ENGINE_VERSION)
+            float(una_corda), int(fs), ENGINE_VERSION, tone_sig())
 
 
 def render_string(job: Job, fs: int) -> np.ndarray:
@@ -229,7 +238,7 @@ _BANKS: OrderedDict = OrderedDict()
 def string_bank(f0s, voicings, fs):
     """共鳴弦の並び。整音が鍵ごとに違うときは、1 本ずつ作ってつなぐ(sympathetic.build_bank はスカラーの整音)。"""
     from sympathetic import StringBank, build_bank
-    k = (tuple(np.round(f0s, 6)), tuple(np.round(voicings, 6)), fs)
+    k = (tuple(np.round(f0s, 6)), tuple(np.round(voicings, 6)), fs, tone_sig())
     if k in _BANKS:
         _BANKS.move_to_end(k)
         return _BANKS[k]

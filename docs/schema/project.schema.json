@@ -60,6 +60,8 @@
           }
         },
         "warmth_db": {"type": "number", "minimum": -6, "maximum": 12},
+        "stretch": {"type": "number", "minimum": 0, "maximum": 2,
+                    "description": "ストレッチ調律の強さ(0 = なし、1 = 弦のインハーモニシティから計算したとおり)。省くと 1(tuning.DEFAULT_STRETCH)。tuning の音律にもかかる"},
         "resonance": {"type": "number", "minimum": 0, "maximum": 3},
         "room": {
           "type": "object", "required": ["wet", "room_size", "lid", "width", "brightness"],

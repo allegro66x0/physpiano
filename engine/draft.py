@@ -57,7 +57,8 @@ class DraftBank:
 
     # --- 鍵と出し入れ -------------------------------------------------------
     def key(self, f0, level, voicing):
-        return (round_f0(f0), int(level), round(float(voicing), 6), self.fs, ENGINE_VERSION)
+        from .render import tone_sig
+        return (round_f0(f0), int(level), round(float(voicing), 6), self.fs, ENGINE_VERSION, tone_sig())
 
     def has(self, f0, level, voicing) -> bool:
         with self._lock:

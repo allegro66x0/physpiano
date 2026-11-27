@@ -21,6 +21,8 @@ import perform
 from params import FS
 from perform import Note, render_performance
 from strings import render_note
+import legacy_defaults  # noqa: E402  以前の既定(版 1・響板 v1・非線形なし・ストレッチなし)で比べる
+legacy_defaults.pin()
 
 REF_COMMIT = "3fe7ce3"
 HERE = Path(__file__).parent
