@@ -155,6 +155,18 @@ class Engine:
             raise web.HTTPNotFound()
         return web.FileResponse(p)
 
+    async def handle_mockup(self, request):
+        """docs/mockups/ の画面の試作(例 /mockups/instrument.html)。/ と同じく port・token を URL に付けて開かせる。"""
+        q = request.query
+        name = request.match_info["name"]
+        if q.get("token") != self.token or q.get("port") != str(self.port):
+            raise web.HTTPFound(f"/mockups/{name}?port={self.port}&token={self.token}")
+        base = (ROOT / "docs" / "mockups").resolve()
+        p = (base / name).resolve()
+        if p.parent != base or not p.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(p)
+
     # --- WebSocket ----------------------------------------------------------------
     async def handle_ws(self, request):
         if request.query.get("token") != self.token:
@@ -423,6 +435,7 @@ class Engine:
         app = web.Application(middlewares=[self._guard], client_max_size=64 << 20)
         app.router.add_get("/ws", self.handle_ws)
         app.router.add_get("/", self.handle_root)
+        app.router.add_get("/mockups/{name}", self.handle_mockup)
         if self.static_dir.is_dir():
             app.router.add_get("/{path:.+}", self.handle_static)
         return app
@@ -472,6 +485,7 @@ async def serve(**kw):
     from . import threads
     print(f"physpiano engine {ENGINE_VERSION}  fs={eng.fs}  threads={threads.count()}")
     print(f"  画面: {eng.url}")
+    print(f"  楽器の画面の試作: http://127.0.0.1:{eng.port}/mockups/instrument.html?port={eng.port}&token={eng.token}")
     print(f"  ws:   ws://127.0.0.1:{eng.port}/ws?token={eng.token}")
     print(f"  状態: {eng.state_path}")
     if not eng.static_dir.is_dir():

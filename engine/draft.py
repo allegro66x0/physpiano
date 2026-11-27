@@ -6,7 +6,8 @@
     - 強さは近い 2 段を混ぜる(段の外は端の段を音量だけ変えて使う)
     - 周波数が合わないもの(`cents`、音律を変えた直後、まだ下書きのない鍵)は、近い周波数の下書きを
       再生速度で変えて使う(1 オクターブ以内)
-    - ダンパー: 降りるサンプルから先に T60 = 0.25 s の減衰をかけ、1 秒で切る。降りなければ最後の 0.5 秒をフェード
+    - ダンパー: 降りるサンプルから先に T60 = 0.25 s(instrument.tone.damper_t60)の減衰をかけ、1 秒で切る。
+      降りなければ最後の 0.5 秒をフェード
 - 共鳴弦・ソフトペダル・仕込みは入らない(下書きの限界)。
 - メモリだけに持つ(LRU)。ディスクに残すのは後回し。
 
@@ -55,12 +56,16 @@ class DraftBank:
         self._lock = threading.Lock()
         self.renders = 0
         self.mistune = (1.0, 0)   # 調律の狂い (強さ, 種)。エンジンが今のプロジェクトの値を入れる
+        self.tone = ()            # 弦の音色のつまみ(project.read_tone)。エンジンが今のプロジェクトの値を入れる
 
     # --- 鍵と出し入れ -------------------------------------------------------
     def key(self, f0, level, voicing):
+        from .project import tone_kwargs
         from .render import tone_sig
         mis = (float(self.mistune[0]), int(self.mistune[1]))
-        return (round_f0(f0), int(level), round(float(voicing), 6), self.fs, ENGINE_VERSION, tone_sig(), mis)
+        # ダンパー(T60_release)は鳴らすときにかけるので、鍵には入れない
+        tk = tuple(sorted(tone_kwargs(self.tone, release=False).items()))
+        return (round_f0(f0), int(level), round(float(voicing), 6), self.fs, ENGINE_VERSION, tone_sig(), mis, tk)
 
     def has(self, f0, level, voicing) -> bool:
         with self._lock:
@@ -91,7 +96,7 @@ class DraftBank:
             if k in self._d:
                 return
         f = k[0]
-        p = NoteParams(f, voicing=voicing, mistune=k[6][0], mistune_seed=k[6][1])
+        p = NoteParams(f, voicing=voicing, mistune=k[6][0], mistune_seed=k[6][1], **dict(k[7]))
         x = render_note(f, velocity_to_speed(level), DRAFT_S, fs=self.fs, params=p)
         x = bridge_coupling(x, f, fs=self.fs).astype(np.float32)
         self.renders += 1
@@ -120,7 +125,7 @@ class DraftBank:
             best, bd = None, None
             lf = math.log2(f0)
             for kk, xx in self._d.items():
-                if kk[1] != level or kk[3] != self.fs or kk[6] != k[6]:
+                if kk[1] != level or kk[3] != self.fs or kk[6] != k[6] or kk[7] != k[7]:
                     continue
                 d = abs(math.log2(kk[0]) - lf) + (0.0 if kk[2] == k[2] else 0.01)
                 if d <= MAX_RATE_OCT and (bd is None or d < bd):
@@ -165,7 +170,8 @@ class DraftBank:
             end = min(len(y), hold_n + int(RELEASE_S * fs))
             t = np.arange(end - hold_n) / fs
             y = y[:end].copy()
-            y[hold_n:] *= np.exp(-3 * math.log(10) * t / RELEASE_T60)
+            from .project import tone_release
+            y[hold_n:] *= np.exp(-3 * math.log(10) * t / tone_release(self.tone))
         else:
             nf = min(len(y), int(FADE_S * fs))
             y = y.copy()

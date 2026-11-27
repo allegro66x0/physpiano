@@ -66,6 +66,18 @@
                          "description": "調律の狂いの乱数の種(ピアノの個体。どの鍵がずれるかが変わる)。省くと 0"},
         "stretch": {"type": "number", "minimum": 0, "maximum": 2,
                     "description": "ストレッチ調律の強さ(0 = なし、1 = 弦のインハーモニシティから計算したとおり)。省くと 1(tuning.DEFAULT_STRETCH)。tuning の音律にもかかる"},
+        "tone": {
+          "type": "object",
+          "description": "弦の音色のつまみ(docs/app_design.md §8.7)。どれも省くと既定(params.NoteParams と同じ)。共鳴弦には効かない。知らない項目(nonlinear・version・board など、まだエンジンが読まないもの)は無視する",
+          "properties": {
+            "hammer_mass": {"type": "number", "minimum": 0.25, "maximum": 4, "description": "ハンマーの重さの倍率。省くと 1"},
+            "damper_t60": {"type": "number", "minimum": 0.02, "maximum": 5, "description": "ダンパーが降りたあとの T60 [s](ダンパーの速さ)。省くと 0.25"},
+            "sustain": {"type": "number", "minimum": 0.25, "maximum": 4, "description": "余韻の長さの倍率。省くと 1"},
+            "prompt": {"type": "number", "exclusiveMinimum": 0, "maximum": 1.45, "description": "二段減衰の初めの速さ(T60 = prompt × T60_low)。省くと strings.PROMPT(0.6)"},
+            "strike": {"type": "number", "minimum": 0.5, "maximum": 2, "description": "打弦位置の倍率。省くと 1"},
+            "inharm": {"type": "number", "minimum": 0, "maximum": 5, "description": "弦の硬さ(インハーモニシティ B)の倍率。省くと 1"}
+          }
+        },
         "resonance": {"type": "number", "minimum": 0, "maximum": 3},
         "room": {
           "type": "object", "required": ["wet", "room_size", "lid", "width", "brightness"],

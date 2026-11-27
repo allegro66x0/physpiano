@@ -121,6 +121,7 @@ input[type=range]::-moz-range-thumb { width: 3px; height: 14px; background: var(
       <span class="seed" title="調律の狂いの乱数の種(mistune_seed)。同じ番号なら同じずれ方のピアノ">個体 <b id="seedNo"></b></span>
       <button class="btn" id="reseed" title="別の個体(ずれ方の違うピアノ)にする">↻</button>
       <button class="btn" id="openDetail">詳細 ▸</button>
+      <button class="btn" id="resetAll" title="いまの設定(A か B)のつまみ・整音・個体・詳細を全部既定に戻す">全リセット</button>
       <div class="seg" id="theme"><button data-t="paper" class="on">紙</button><button data-t="night">夜</button></div>
     </div>
   </div>
@@ -168,7 +169,7 @@ const ROOM_ONLY = new Set(["warmth_db", "wet", "room_size", "lid", "width", "bri
 function defaults() {
   const d = {};
   for (const r of DETAIL) d[r.id] = r.def;
-  return { voicing: [[21, 0], [108, 0]], mistune: 1, seed: 4217, mass: 1, damper: 0.25, detail: d };
+  return { voicing: [[21, 0], [108, 0]], mistune: 1, seed: 0, mass: 1, damper: 0.25, detail: d };  // エンジンの既定と同じ
 }
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const slots = { A: defaults(), B: defaults() };
@@ -697,6 +698,7 @@ function commit() {
     if (global || Math.abs(voicingAt(k, a.voicing) - voicingAt(k, b.voicing)) > 1e-3) keys.push(k);
   }
   lastCommitted = clone(b);
+  if (ENGINE) { sendProject(); return; }   // エンジンにつながっていれば、計算の進み具合は status で来る
   if (keys.length === 0) { roomRebuild = Date.now(); renderStatus(); return; }
   for (const k of keys) pending.add(k);
   total = pending.size;
@@ -705,7 +707,7 @@ function commit() {
 let roomRebuild = 0;
 // 弦の計算(モック): 再生位置に近い鍵から先に、1 鍵 25 ms くらい
 setInterval(() => {
-  if (pending.size === 0) return;
+  if (ENGINE || pending.size === 0) return;
   const order = [...pending].sort((x, y) => Math.abs(x - playhead) - Math.abs(y - playhead));
   for (const k of order.slice(0, 2)) pending.delete(k);
   if (pending.size === 0) total = 0;
@@ -715,6 +717,7 @@ setInterval(() => {
 
 function renderStatus() {
   const st = document.getElementById("status");
+  if (ENGINE) return renderEngineStatus(st);
   if (pending.size) {
     const done = total - pending.size;
     st.innerHTML = `<b>弦を計算し直し中</b><span class="prog"><i style="width:${(100 * done / total).toFixed(0)}%"></i></span>${done} / ${total} 鍵 — 終わるまでは下書きの音で鳴る`;
@@ -826,9 +829,17 @@ function light(k, on) {
   drawStrings(); drawHammers(); drawDampers();
 }
 function pressKey(k, e) {
-  audio();
-  const svgP = svgPoint(e);
   const vel = 90;
+  if (ENGINE) {
+    // エンジンの試聴(下書きの音。共鳴弦・ペダルなし)。長さは決めて送る(1 秒押さえて離した音)
+    send({ type: "audition", key: k, cents: 0, vel, len_s: 1.0 });
+    playhead = k;
+    light(k, true);
+    showReadout(k);
+    setTimeout(() => light(k, false), 1000);
+    return;
+  }
+  audio();
   const vc = voice(k, vel, ctx.currentTime);
   playhead = k;
   light(k, true);
@@ -851,6 +862,11 @@ const PHRASE = [
 ];
 let trialTimers = [];
 function trial() {
+  if (ENGINE) {
+    // 試し弾きのフレーズはエンジンのプロジェクトそのもの。頭から再生する(本番ができていなければ下書きで鳴る)
+    send(enginePlaying ? { type: "transport.stop" } : { type: "transport.play", beat: 0 });
+    return;
+  }
   audio();
   trialTimers.forEach(clearTimeout); trialTimers = [];
   const t0 = ctx.currentTime + 0.08;
@@ -863,6 +879,123 @@ function trial() {
   }
 }
 
+// ───────────────────────── エンジン(python -m engine)─────────────────────────
+// エンジンが配ったページ(/mockups/instrument.html?port=…&token=…)なら WebSocket でつなぐ。
+// つながらなければ仮の音(WebAudio)のまま動く。
+const Q = new URLSearchParams(location.search);
+let ENGINE = false;
+let ws = null, rev = 0, enginePlaying = false, engineInfo = null, engineError = null;
+let noteState = {}, coverage = [], engPending = 0, etaS = null, keysTotal = 0;
+const PROJECT_ID = (crypto.randomUUID && crypto.randomUUID()) || "00000000-0000-4000-8000-0000000000aa";
+// 試し弾きのペダル(和音ごとに踏み替える)。拍 = 秒(60 bpm)
+const PHRASE_PEDAL = [[0, 1], [1.95, 0], [2.0, 1], [3.95, 0], [4.0, 1], [5.5, 0], [5.6, 1], [8.0, 0]];
+
+function phraseNotes() {
+  const out = [];
+  PHRASE.forEach(([t, ks, vel, dur], i) => ks.forEach((k) => out.push({ id: `p${i}_${k}`, beat: t, len: dur, key: k, cents: 0, vel })));
+  return out;
+}
+function projectDoc() {
+  const s = S(), d = s.detail;
+  const tone = { hammer_mass: +s.mass.toFixed(4), damper_t60: +s.damper.toFixed(4), sustain: d.sustain, strike: d.strike,
+    inharm: d.inharm, nonlinear: d.nonlinear, version: +d.tone_version, board: d.board };
+  if (Math.abs(d.prompt - 0.6) > 1e-9) tone.prompt = d.prompt;   // 省くと strings.PROMPT
+  return {
+    format: "physpiano/1", id: PROJECT_ID, engine_version: engineInfo ? engineInfo.engine_version : null,
+    tempo: [{ beat: 0, bpm: 60 }], meter: [{ bar: 1, num: 4, den: 4 }], tuning: null,
+    instrument: {
+      voicing: s.voicing.map(([k, v]) => [k, +v.toFixed(4)]), warmth_db: d.warmth_db, stretch: d.stretch,
+      mistune: +s.mistune.toFixed(4), mistune_seed: s.seed, resonance: d.resonance,
+      room: { wet: d.wet, room_size: d.room_size, lid: d.lid, width: d.width, brightness: d.brightness },
+      gain_db: 0, tone,
+    },
+    preparations: null, notes: phraseNotes(), pedals: { sustain: PHRASE_PEDAL, soft: [], sostenuto: [] },
+  };
+}
+function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+function sendProject() {
+  rev += 1;
+  noteState = {}; coverage = []; engineError = null;
+  send({ type: "project.set", rev, project: projectDoc() });
+  renderStatus();
+}
+// 音符の状態 → 鍵ごとの「計算し直し中」(その鍵の音符がひとつでも strings_done でなければ)
+function updatePendingFromStatus() {
+  pending.clear();
+  const byKey = {};
+  for (const n of phraseNotes()) (byKey[n.key] = byKey[n.key] || []).push(n.id);
+  keysTotal = Object.keys(byKey).length;
+  for (const k in byKey) {
+    if (byKey[k].some((id) => !["strings_done", "silent"].includes(noteState[id]))) pending.add(+k);
+  }
+  total = keysTotal;
+  drawStrings();
+}
+function renderEngineStatus(st) {
+  const tag = engineInfo ? `エンジン ${engineInfo.engine_version} · ${(engineInfo.sample_rate / 1000).toFixed(1)} kHz` : "エンジン";
+  if (!ws || ws.readyState !== 1) { st.innerHTML = `<b>エンジンにつないでいる…</b>`; return; }
+  if (engineError) { st.innerHTML = `<b style="color:var(--red)">エラー</b> — ${engineError}`; return; }
+  const allFinal = coverage.length > 0 && coverage.every((c) => c[2] === "final" || c[2] === "empty");
+  const eta = etaS != null ? ` · 残り約 ${Math.max(1, Math.round(etaS))} s` : "";
+  if (coverage.length === 0) {
+    st.innerHTML = `<b>エンジンに送った</b> — ${tag}`;
+  } else if (pending.size) {
+    const done = keysTotal - pending.size;
+    st.innerHTML = `<b>弦を計算中</b><span class="prog"><i style="width:${(100 * done / Math.max(1, keysTotal)).toFixed(0)}%"></i></span>${done} / ${keysTotal} 鍵${eta} — その間は下書きの音 · ${tag}`;
+  } else if (!allFinal) {
+    st.innerHTML = `<b>共鳴弦・響板を計算中</b>${eta} — ${tag}`;
+  } else {
+    st.innerHTML = `<b>本番の音</b> — ${tag} · 設定 ${cur}${enginePlaying ? " · 再生中" : ""}`;
+  }
+}
+function onEngine(m) {
+  switch (m.type) {
+    case "hello.ok":
+      engineInfo = m;
+      sendProject();
+      break;
+    case "status":
+      if (m.rev !== rev) return;
+      if (m.full) noteState = {};
+      Object.assign(noteState, m.notes || {});
+      coverage = m.coverage || coverage;
+      engPending = m.pending; etaS = m.eta_s;
+      updatePendingFromStatus();
+      renderStatus();
+      break;
+    case "transport": {
+      enginePlaying = m.playing;
+      document.getElementById("trial").textContent = m.playing ? "■ 止める" : "▶ 試し弾き";
+      // 鳴っている鍵を赤く(聞こえる位置 = 出した位置 − 遅れ)
+      const b = m.beat - (m.latency_s || 0);
+      const now = new Set();
+      if (m.playing) for (const n of phraseNotes()) if (b >= n.beat && b < n.beat + n.len) now.add(n.key);
+      const same = now.size === lit.size && [...now].every((k) => lit.has(k));
+      if (!same) { lit = new Map([...now].map((k) => [k, 1])); sustainDown = m.playing && PHRASE_PEDAL.reduce((v, p) => (p[0] <= b ? p[1] : v), 0) >= 0.5; drawStrings(); drawHammers(); drawDampers(); }
+      if (!m.playing && lit.size) { lit.clear(); sustainDown = false; drawStrings(); drawHammers(); drawDampers(); }
+      renderStatus();
+      break;
+    }
+    case "error":
+      if (m.rev != null && m.rev !== rev) return;
+      engineError = `${m.code}: ${m.message}${m.path ? `(${m.path})` : ""}`;
+      renderStatus();
+      break;
+  }
+}
+function connectEngine() {
+  if (!(location.protocol.startsWith("http") && Q.get("port") && Q.get("token"))) return;
+  ENGINE = true;
+  document.querySelector(".note").textContent =
+    "エンジンにつないでいる: 音は物理モデル(このPCの出力装置から鳴る)。鍵盤・弦のクリックは下書きの音の試聴、試し弾きは共鳴弦・ペダルまで入った本番の音。" +
+    "つまみは止めて 0.3 秒でエンジンに送る。弦のずれは誇張して描いている。";
+  ws = new WebSocket(`ws://${location.hostname}:${Q.get("port")}/ws?token=${encodeURIComponent(Q.get("token"))}`);
+  ws.onopen = () => { send({ type: "hello", client: "editor", protocol: 1, project_id: PROJECT_ID }); renderStatus(); };
+  ws.onmessage = (ev) => { try { onEngine(JSON.parse(ev.data)); } catch (e) { console.error(e); } };
+  ws.onclose = () => { renderStatus(); setTimeout(connectEngine, 1000); };
+}
+connectEngine();
+
 // ───────────────────────── 上の帯 ─────────────────────────
 document.getElementById("trial").addEventListener("click", trial);
 document.querySelectorAll("#ab button").forEach((b) => b.addEventListener("click", () => {
@@ -871,7 +1004,25 @@ document.querySelectorAll("#ab button").forEach((b) => b.addEventListener("click
   document.getElementById("copy").textContent = cur === "A" ? "A→B" : "B→A";
   lastCommitted = clone(S()); // A/B はどちらもキャッシュにあるので、切り替えでは計算し直さない
   render();
+  if (ENGINE) sendProject();
 }));
+// 全リセット: 押すと既定に戻し、5 秒間は「元に戻す」になる
+let resetUndo = null, resetTimer = null;
+document.getElementById("resetAll").addEventListener("click", (e) => {
+  const b = e.currentTarget;
+  clearTimeout(resetTimer);
+  if (resetUndo) {
+    slots[cur] = resetUndo;
+    resetUndo = null;
+    b.textContent = "全リセット";
+  } else {
+    resetUndo = clone(S());
+    slots[cur] = defaults();
+    b.textContent = "元に戻す";
+    resetTimer = setTimeout(() => { resetUndo = null; b.textContent = "全リセット"; }, 5000);
+  }
+  changed("reset");
+});
 document.getElementById("copy").addEventListener("click", () => {
   const other = cur === "A" ? "B" : "A";
   slots[other] = clone(S());

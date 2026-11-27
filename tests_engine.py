@@ -300,6 +300,48 @@ def test_cache_hits():
     assert len(y2) == len(y2b) and not np.array_equal(y1, y2)
 
 
+def test_tone():
+    """instrument.tone: 省くのと既定を書くのは同じ音。変えた項目は弦を計算し直し、音が変わる。
+    下書きはダンパー(damper_t60)だけなら作り直さない。"""
+    fs = 44100
+    d = _song(6, pedal=False)
+    cache = render.StringCache()
+    y0, p0 = render.render_offline(compile_project(d, fs), fs, cache)
+    d1 = copy.deepcopy(d)
+    d1["instrument"]["tone"] = {"hammer_mass": 1.0, "damper_t60": 0.25, "sustain": 1.0, "strike": 1.0, "inharm": 1.0,
+                                "nonlinear": "soft"}   # 既定の値と、まだ読まない項目
+    y1, p1 = render.render_offline(compile_project(d1, fs), fs, render.StringCache())
+    assert np.array_equal(y0, y1)
+    for name, v in (("hammer_mass", 1.6), ("damper_t60", 0.8), ("sustain", 0.7), ("prompt", 0.3), ("strike", 1.2),
+                    ("inharm", 2.0)):
+        d2 = copy.deepcopy(d)
+        d2["instrument"]["tone"] = {name: v}
+        cp2 = compile_project(d2, fs)
+        t, knobs = render.change_time(compile_project(d, fs), cp2)
+        assert t == 0.0 and not knobs, (name, t, knobs)
+        r0 = cache.renders
+        y2, p2 = render.render_offline(cp2, fs, cache)
+        assert cache.renders > r0, name
+        assert not np.array_equal(y0[: len(y2)], y2[: len(y0)]), name
+    expect_error({**d, "instrument": {**d["instrument"], "tone": {"hammer_mass": 9}}}, "invalid_project",
+                 "/instrument/tone/hammer_mass")
+    # 下書き: ダンパーだけ変えても同じ鍵(作り直さない)、離したあとの減衰は変わる
+    db = DraftBank(fs)
+    f = 261.6256
+    db.render(f, 70, 0.0)
+    db.tone = compile_project(d1, fs).tone[:1] + (1.0,) + compile_project(d1, fs).tone[2:]   # damper_t60 = 1 s
+    assert db.has(f, 70, 0.0)
+    a = DraftBank(fs)
+    a._d = db._d
+    slow = db.note_force(f, 70, 0.0, hold_n=11025)
+    a.tone = compile_project(d1, fs).tone
+    fast = a.note_force(f, 70, 0.0, hold_n=11025)
+    tail = slice(11025 + 8820, 11025 + 13230)
+    assert np.max(np.abs(slow[tail])) > 10 * np.max(np.abs(fast[tail]))
+    db.tone = compile_project({**d, "instrument": {**d["instrument"], "tone": {"hammer_mass": 1.5}}}, fs).tone
+    assert not db.has(f, 70, 0.0)
+
+
 def test_calibration():
     with legacy_defaults.current():   # 較正は今の既定の音で
         _calibration()

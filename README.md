@@ -136,7 +136,7 @@ prep = [
 エディタの画面(`editor/`)とつなぐサーバー。設計は `docs/app_design.md`、取り決めは `docs/schema/`。
 
 ```
-python -m engine                       # 127.0.0.1:47110(空いていなければ次)で HTTP + WebSocket
+python -m engine                       # 127.0.0.1:47110(空いていなければ次、だめなら OS が選ぶ)で HTTP + WebSocket
 python -m engine --fs 48000 --threads 8 --no-audio --allow-origin http://127.0.0.1:5173
 python tests_engine.py [--bench]       # 確認(と速さ)
 ```
@@ -146,6 +146,11 @@ python tests_engine.py [--bench]       # 確認(と速さ)
   (`cd editor && npm run build`)。Vite の開発サーバーからつなぐときは `--allow-origin` でその Origin を許す。
 - プロジェクト(`project.set`)を受けるたびに全体を計算し直す(第1段階)。音ごとの弦はキャッシュするので、
   音を動かしただけ・つまみを変えただけでは弦を計算し直さない。本番ができるまでは下書きの音で鳴らす。
+- 楽器の画面の試作(`docs/mockups/instrument.html`)もエンジンが配る: 起動時に表示する
+  `http://127.0.0.1:<port>/mockups/instrument.html?port=…&token=…` を開くとエンジンにつながり、試聴・試し弾き・つまみが
+  本番の音になる(ファイルを直接開いたときは WebAudio の仮の音)。
+- 弦の音色のつまみはプロジェクトの `instrument.tone`(`hammer_mass`・`damper_t60`・`sustain`・`prompt`・`strike`・`inharm`。
+  省くと既定)。共鳴弦には効かない。
 - 音量は正規化しない: `gain_db = 0` で C4・vel 100 の単音のピークが −12 dBFS(`engine/render.py` の `CAL_GAIN`)。
 - wav の書き出し(`export`)は 32 bit float で `Documents\physpiano\exports\` に書く。
 - スレッドの総数は `--threads`(既定 コア数 − 2)。numba の並列もこの数。プロセスの優先度は下げる。

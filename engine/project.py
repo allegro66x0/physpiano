@@ -426,6 +426,7 @@ class CNote:
     voicing: float
     una_corda: float
     mistune: tuple = (1.0, 0)   # 調律の狂い (instrument.mistune, mistune_seed)
+    tone: tuple = ()            # 弦の音色のつまみ(instrument.tone を TONE_KEYS の順に。tone_kwargs で NoteParams へ)
 
     def to_note(self):
         from perform import Note
@@ -434,7 +435,34 @@ class CNote:
 
     def sig(self):
         """音を決める中身(id と index を除く)。差分を取るのに使う。"""
-        return (self.key, self.t, self.dur, self.f0, self.vel, prep_numbers(self.preps), self.voicing, self.una_corda)
+        return (self.key, self.t, self.dur, self.f0, self.vel, prep_numbers(self.preps), self.voicing, self.una_corda,
+                self.mistune, self.tone)
+
+
+# 弦の音色のつまみ(instrument.tone)→ params.NoteParams の引数。None は NoteParams の既定のまま
+TONE_KEYS = (("hammer_mass", "hammer_mass", 1.0), ("damper_t60", "T60_release", 0.25), ("sustain", "sustain", 1.0),
+             ("prompt", "prompt", None), ("strike", "strike", 1.0), ("inharm", "inharm", 1.0))
+
+
+def read_tone(inst) -> tuple:
+    """instrument.tone → TONE_KEYS の順の値の tuple(省いた項目は既定)。"""
+    t = inst.get("tone") or {}
+    return tuple(None if t.get(name, d) is None else float(t.get(name, d)) for name, _, d in TONE_KEYS)
+
+
+def tone_kwargs(tone: tuple, release=True) -> dict:
+    """read_tone の tuple → NoteParams の引数(既定と同じ値は入れない)。release=False ならダンパー(T60_release)を除く(下書き用)。"""
+    kw = {}
+    for (name, arg, d), v in zip(TONE_KEYS, tone or ()):
+        if v is None or v == d or (arg == "T60_release" and not release):
+            continue
+        kw[arg] = v
+    return kw
+
+
+def tone_release(tone: tuple) -> float:
+    """ダンパーが降りたあとの T60 [s]。"""
+    return float(tone[1]) if tone and tone[1] is not None else 0.25
 
 
 @dataclass
@@ -462,6 +490,7 @@ class Compiled:
     tuning_sig: tuple = ()
     preps_sig: str | None = None
     mistune: tuple = (1.0, 0)       # 調律の狂い (instrument.mistune, mistune_seed)
+    tone: tuple = ()                # 弦の音色のつまみ(read_tone)
     extra: dict = field(default_factory=dict)
 
     def perform_notes(self):
@@ -483,6 +512,7 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
     inst = doc["instrument"]
     poly = inst["voicing"]
     mis = (float(inst.get("mistune", 1.0)), int(inst.get("mistune_seed", 0)))
+    tone = read_tone(inst)
     soft_pts = doc["pedals"]["soft"]
 
     lens = cut_overlaps(doc["notes"])
@@ -509,7 +539,7 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
         uc = round(pedal_value(soft_pts, beat) * UNA_CORDA_STEPS) / UNA_CORDA_STEPS
         notes.append(CNote(nid, i, key, beat, lb, t, dur, f0, cents, int(nd["vel"]),
                            velocity_to_speed(int(nd["vel"])), pt.preps(key) if pt else (),
-                           voicing_at(poly, key), uc, mis))
+                           voicing_at(poly, key), uc, mis, tone))
     notes.sort(key=lambda n: (n.t, n.index))
     skeys = [k["key"] for k in keys]
     return Compiled(
@@ -524,5 +554,5 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
         gain_db=float(inst["gain_db"]), prep_table=pt,
         tuning_sig=tuple((k["key"], k["f0"]) for k in keys),
         preps_sig=None if doc["preparations"] is None else doc["preparations"]["toml"],
-        mistune=mis,
+        mistune=mis, tone=tone,
     )

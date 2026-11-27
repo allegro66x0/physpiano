@@ -42,7 +42,7 @@ import numpy as np
 
 from . import ENGINE_VERSION, threads
 from .draft import LEVELS, DraftBank, bracket, round_f0
-from .project import Compiled, prep_numbers, sample_of
+from .project import Compiled, prep_numbers, sample_of, tone_kwargs
 
 # gain_db = 0 のとき C4・vel 100 の単音のピークが −12 dBFS になる定数(上の docstring)
 # 0.01849 は音色の版 1・響板 v1・非線形なし(エンジン 0.1)の値。0.2 の既定の音は 1.7 dB 小さいので合わせ直した
@@ -133,9 +133,9 @@ def tone_sig():
     return (params.TONE_VERSION, repr(strings.NONLINEAR), strings.LONG_GAIN_SOFT, strings.LONG_FADE_SOFT, body.BOARD)
 
 
-def string_key(f0r, vel, hold_n, dur_n, preps, voicing, una_corda, fs, mistune=(1.0, 0)):
+def string_key(f0r, vel, hold_n, dur_n, preps, voicing, una_corda, fs, mistune=(1.0, 0), tone=()):
     return (f0r, int(vel), hold_n, int(dur_n), prep_numbers(preps), round(float(voicing), 9),
-            float(una_corda), int(fs), ENGINE_VERSION, tone_sig(), (float(mistune[0]), int(mistune[1])))
+            float(una_corda), int(fs), ENGINE_VERSION, tone_sig(), (float(mistune[0]), int(mistune[1])), tuple(tone))
 
 
 def render_string(job: Job, fs: int) -> np.ndarray:
@@ -145,7 +145,8 @@ def render_string(job: Job, fs: int) -> np.ndarray:
     cn = job.cn
     hold = None if job.hold_n is None else (job.hold_n + 0.5) / fs
     x = render_note(job.f0r, cn.speed, (job.dur_n + 0.5) / fs, hold=hold, preps=cn.preps, fs=fs,
-                    params=NoteParams(job.f0r, voicing=cn.voicing, mistune=cn.mistune[0], mistune_seed=cn.mistune[1]),
+                    params=NoteParams(job.f0r, voicing=cn.voicing, mistune=cn.mistune[0], mistune_seed=cn.mistune[1],
+                                      **tone_kwargs(cn.tone)),
                     una_corda=cn.una_corda)
     if not np.all(np.isfinite(x)):
         raise FloatingPointError(f"弦の計算が発散した(鍵 {cn.key})")
@@ -213,7 +214,7 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
         else:
             hold_n, dur_n = j - i0, j - i0 + rel
         td = None if j is None else j / fs
-        key = string_key(f0r, cn.vel, hold_n, dur_n, cn.preps, cn.voicing, cn.una_corda, fs, cn.mistune)
+        key = string_key(f0r, cn.vel, hold_n, dur_n, cn.preps, cn.voicing, cn.una_corda, fs, cn.mistune, cn.tone)
         jobs.append(Job(cn, i0, hold_n, dur_n, td, f0r, key))
     n = max([jb.i0 + jb.dur_n for jb in jobs] + [0]) + int(1.0 * fs)
     G = len(sf)
@@ -363,7 +364,7 @@ def change_time(old: Compiled | None, new: Compiled):
     if old is None:
         return 0.0, False
     if (old.tuning_sig != new.tuning_sig or old.resonance != new.resonance or old.mistune != new.mistune
-            or not np.array_equal(old.string_voicing, new.string_voicing)):
+            or old.tone != new.tone or not np.array_equal(old.string_voicing, new.string_voicing)):
         return 0.0, False
     ts = []
     from collections import Counter
@@ -498,7 +499,7 @@ class Renderer:
 
     def _render_rev(self, rev, cp: Compiled):
         fs = self.fs
-        self.drafts.mistune = cp.mistune
+        self.drafts.mistune, self.drafts.tone = cp.mistune, cp.tone
         t_start = time.perf_counter()
         prev_cp, prev_audio = self._prev if self._prev is not None else (None, None)
         t_c, knobs_only = change_time(prev_cp, cp)
@@ -658,7 +659,7 @@ class Renderer:
             return None
         voicing = voicing_at(cp.voicing, key) if cp is not None else 0.0
         if cp is not None:
-            self.drafts.mistune = cp.mistune
+            self.drafts.mistune, self.drafts.tone = cp.mistune, cp.tone
         f0 = kf * 2 ** (cents / 1200)
         lo, hi, _ = bracket(vel)
         need = [(kf, lv, voicing) for lv in {lo, hi} if not self.drafts.has(kf, lv, voicing)]
