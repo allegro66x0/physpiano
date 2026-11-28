@@ -4,40 +4,48 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>physpiano 楽器</title>
+<!-- ドット文字: 大きい数字・英字 = Doto(丸いドット)、日本語と小さい字 = DotGothic16。どちらも OFL。
+     書体は dotfonts.css に埋め込んである(ネットなし・ファイルを直接開いても出る。作り方は fonts/make_css.py) -->
+<link rel="stylesheet" href="dotfonts.css">
 <style>
 :root {
-  --bg: #ecebe7;
-  --case: #f7f6f3;
-  --ink: #161616;
-  --line: #8f8e8a;
-  --hair: #bdbcb7;
-  --faint: #d8d7d2;
-  --red: #c41e27;
-  --red-pale: #e8a7a2;
-  --damper: #141414;
-  --text: #262624;
-  --dim: #85847f;
-  --sticker: #fcfcfa;
-  --bar: #f3f2ef;
-  --mono: "Cascadia Mono", "Consolas", "SFMono-Regular", monospace;
-  font-family: "Yu Gothic UI", "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  /* モノクロ + 赤1色。紙 = 白に近い灰、夜 = 黒 */
+  --bg: #efefed;
+  --case: #fafaf9;
+  --ink: #111111;
+  --line: #8a8a88;
+  --hair: #c4c4c1;
+  --faint: #dededb;
+  --red: #d71921;
+  --red-pale: #f0a9a6;
+  --damper: #111111;
+  --text: #161616;
+  --dim: #8a8a87;
+  --sticker: #fbfbfa;
+  --bar: #efefed;
+  --dots: rgba(0, 0, 0, 0.11);
+  --dot: "Doto", "DotGothic16", monospace;         /* 見出し・数字(14px 以上で使う) */
+  --pix: "DotGothic16", "Yu Gothic UI", monospace; /* 日本語・小さい字 */
+  --mono: var(--pix);
+  font-family: var(--pix);
   font-size: 13px;
   color-scheme: light;
 }
 :root[data-theme="night"] {
-  --bg: #121315;
-  --case: #18191c;
-  --ink: #e6e4de;
-  --line: #75746f;
-  --hair: #45464a;
-  --faint: #2c2d31;
-  --red: #e0333b;
-  --red-pale: #6e2a2c;
-  --damper: #d9d6cf;
-  --text: #dedcd6;
-  --dim: #85847f;
-  --sticker: #1f2023;
-  --bar: #18191c;
+  --bg: #050505;
+  --case: #0e0e0e;
+  --ink: #ececea;
+  --line: #6e6e6c;
+  --hair: #353535;
+  --faint: #222222;
+  --red: #e5232b;
+  --red-pale: #6a2022;
+  --damper: #e2e2df;
+  --text: #e8e8e6;
+  --dim: #7c7c7a;
+  --sticker: #121212;
+  --bar: #050505;
+  --dots: rgba(255, 255, 255, 0.09);
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -46,35 +54,43 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 
 /* 上の帯(エディタのツールバーを想定) */
 .bar {
-  display: flex; align-items: center; gap: 18px; padding: 0 16px; height: 44px;
+  display: flex; align-items: center; gap: 18px; padding: 0 18px; height: 54px;
   background: var(--bar); border-bottom: 1px solid var(--hair); flex: none;
 }
-.mark { font-family: var(--mono); letter-spacing: 0.18em; font-size: 12px; }
+.mark { font-family: var(--dot); font-weight: 900; font-size: 23px; letter-spacing: 0.06em; display: flex; align-items: center; gap: 9px; line-height: 1; }
+.mark::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
 .tabs { display: flex; gap: 2px; }
-.tab { padding: 6px 14px; border: 0; background: none; color: var(--dim); font: inherit; cursor: pointer; border-bottom: 2px solid transparent; }
-.tab.on { color: var(--text); border-bottom-color: var(--red); }
+.tab { padding: 6px 12px; border: 0; background: none; color: var(--dim); font: inherit; font-size: 13px; cursor: pointer; position: relative; white-space: nowrap; }
+.tab.on { color: var(--text); }
+.tab.on::before { content: ""; position: absolute; left: 50%; bottom: -3px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--red); }
 .status { flex: 1; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.status b { color: var(--text); font-weight: 500; }
-.status .prog { display: inline-block; width: 120px; height: 2px; background: var(--faint); vertical-align: middle; margin: 0 8px; position: relative; }
-.status .prog i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--red); }
+.status b { color: var(--text); font-weight: 400; }
+.status .prog { display: inline-block; width: 120px; height: 3px; vertical-align: middle; margin: 0 8px; position: relative;
+  background: radial-gradient(circle, var(--hair) 1px, transparent 1.2px) 0 0 / 4px 3px; }
+.status .prog i { position: absolute; left: 0; top: 0; bottom: 0; background: radial-gradient(circle, var(--red) 1.2px, transparent 1.4px) 0 0 / 4px 3px; }
 .btn, .seg button {
   font: inherit; font-size: 12px; color: var(--text); background: transparent;
-  border: 1px solid var(--hair); padding: 5px 12px; cursor: pointer; border-radius: 2px;
+  border: 1px solid var(--hair); padding: 5px 13px; cursor: pointer; border-radius: 999px; line-height: 1.2; white-space: nowrap;
 }
-.btn:hover, .seg button:hover { border-color: var(--line); }
-.btn.play { border-color: var(--red); color: var(--red); }
-.seg { display: flex; }
-.seg button { border-radius: 0; margin-left: -1px; padding: 5px 10px; }
-.seg button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.btn:hover, .seg button:hover { border-color: var(--text); }
+.btn.play { border-color: var(--red); background: var(--red); color: #fff; }
+.btn.play:hover { border-color: var(--red); filter: brightness(1.08); }
+.seg { display: flex; border: 1px solid var(--hair); border-radius: 999px; padding: 2px; }
+.seg button { border: 0; border-radius: 999px; padding: 3px 10px; }
+.seg button.on { background: var(--text); color: var(--bg); }
 .right { display: flex; gap: 10px; align-items: center; }
-.seed { font-size: 12px; color: var(--dim); margin-left: 6px; white-space: nowrap; }
-.barsel { font: inherit; font-size: 12px; color: var(--text); background: transparent; border: 1px solid var(--hair); padding: 4px 4px; border-radius: 2px; max-width: 170px; }
-.seed b { font-family: var(--mono); font-weight: 400; color: var(--text); letter-spacing: 0.06em; }
+.seed { font-size: 12px; color: var(--dim); margin-left: 6px; white-space: nowrap; display: flex; align-items: baseline; gap: 7px; }
+.barsel { font: inherit; font-size: 12px; color: var(--text); background: transparent; border: 1px solid var(--hair); padding: 4px 8px; border-radius: 999px; max-width: 170px; }
+.seed b { font-family: var(--dot); font-weight: 800; font-size: 19px; color: var(--text); letter-spacing: 0.04em; }
+/* Doto は丸いドット(ROND 100)。小数点は Doto だと「+」に見えるので DotGothic16 の点にする(.pd) */
+.mark, .seed b, .dnum { font-variation-settings: "ROND" 100; }
+.pd { font-family: var(--pix); font-weight: 400; }
 
-.stage { flex: 1; position: relative; min-height: 0; }
+.stage { flex: 1; position: relative; min-height: 0;
+  background: radial-gradient(circle, var(--dots) 1px, transparent 1.3px) 0 0 / 14px 14px; }
 svg#piano { width: 100%; height: 100%; display: block; user-select: none; }
-svg text { fill: var(--text); }
-.note { position: absolute; left: 16px; top: 10px; max-width: 52%; font-size: 11px; line-height: 1.5; color: var(--dim); pointer-events: none; }
+svg text { fill: var(--text); font-family: var(--pix); }
+.note { position: absolute; left: 18px; top: 12px; max-width: 52%; font-size: 11px; line-height: 1.5; color: var(--dim); pointer-events: none; }
 
 /* 詳細(仕様書) */
 aside {
@@ -84,19 +100,19 @@ aside {
   box-shadow: -12px 0 30px rgba(0,0,0,0.06);
 }
 aside.open { transform: none; }
-aside h2 { font-size: 13px; font-weight: 600; margin: 0 0 2px; letter-spacing: 0.04em; }
-aside .sub { font-family: var(--mono); font-size: 10px; color: var(--dim); letter-spacing: 0.14em; margin-bottom: 14px; }
-aside h3 { font-size: 11px; color: var(--dim); font-weight: 500; margin: 18px 0 6px; padding-bottom: 4px; border-bottom: 1px dashed var(--hair); letter-spacing: 0.08em; }
+aside h2 { font-size: 16px; font-weight: 400; margin: 0 0 4px; letter-spacing: 0.04em; }
+aside .sub { font-family: var(--dot); font-weight: 700; font-size: 15px; color: var(--dim); letter-spacing: 0.1em; margin-bottom: 14px; }
+aside h3 { font-size: 12px; color: var(--dim); font-weight: 400; margin: 18px 0 6px; padding-bottom: 4px; border-bottom: 1px dotted var(--line); letter-spacing: 0.08em; }
 .row { display: grid; grid-template-columns: 112px 1fr 58px 14px; align-items: center; gap: 8px; padding: 4px 0; font-size: 12px; }
-.row .v { font-family: var(--mono); font-size: 11px; text-align: right; }
+.row .v { font-family: var(--pix); font-size: 12px; text-align: right; }
 .row .rst { width: 7px; height: 7px; border-radius: 50%; background: var(--red); cursor: pointer; visibility: hidden; }
 .row.changed .rst { visibility: visible; }
-.row select { font: inherit; font-size: 12px; background: transparent; color: var(--text); border: 1px solid var(--hair); padding: 2px 4px; grid-column: 2 / 4; }
+.row select { font: inherit; font-size: 12px; background: transparent; color: var(--text); border: 1px solid var(--hair); padding: 2px 8px; border-radius: 999px; grid-column: 2 / 4; }
 input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; background: transparent; height: 18px; margin: 0; }
 input[type=range]::-webkit-slider-runnable-track { height: 1px; background: var(--line); }
-input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 3px; height: 14px; background: var(--text); margin-top: -7px; border-radius: 0; }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 10px; background: var(--case); border: 1.5px solid var(--text); margin-top: -5px; border-radius: 50%; }
 input[type=range]::-moz-range-track { height: 1px; background: var(--line); }
-input[type=range]::-moz-range-thumb { width: 3px; height: 14px; background: var(--text); border: 0; border-radius: 0; }
+input[type=range]::-moz-range-thumb { width: 8px; height: 8px; background: var(--case); border: 1.5px solid var(--text); border-radius: 50%; }
 .close { position: absolute; top: 14px; right: 16px; }
 .hint { font-size: 11px; color: var(--dim); line-height: 1.6; margin-top: 18px; }
 
@@ -356,8 +372,8 @@ function drawStatic() {
     t.textContent = s;
     return t;
   };
-  lab(LANE0, Y_TOP - 8, "整音", { "font-family": "inherit", "font-size": 11, fill: "var(--text)" });
-  lab(LANE0 + 30, Y_TOP - 8, "VOICING", { "letter-spacing": "0.14em", "font-size": 8 });
+  lab(LANE0, Y_TOP - 8, "整音", { "font-size": 12, fill: "var(--text)" });
+  lab(LANE0 + 32, Y_TOP - 8, "VOICING", { "letter-spacing": "0.12em", "font-size": 9 });
   lab(LANE0, Y_BOT + 16, "柔", { "font-family": "inherit" });
   lab(LANE1 - 10, Y_BOT + 16, "硬", { "font-family": "inherit" });
   lab(LANE_C - 3, Y_BOT + 16, "0");
@@ -607,6 +623,8 @@ function arcPath(cx, cy, r, n0, n1) {
   const large = (n1 - n0) * 270 > 180 ? 1 : 0;
   return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${r} ${r} 0 ${large} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
 }
+// Doto の数字の小数点を DotGothic16 の点にする(SVG は tspan、HTML は span)
+const dotNum = (s, tag = "tspan") => String(s).replace(/\./g, `<${tag} class="pd">.</${tag}>`);
 function drawDials() {
   const g = document.getElementById("dials"), lg = document.getElementById("leaders");
   let html = "", lh = "";
@@ -628,10 +646,10 @@ function drawDials() {
     const [ix, iy] = onArc(cx, cy, R - 3, n), [jx, jy] = onArc(cx, cy, 7, n);
     html += `<line x1="${jx.toFixed(1)}" y1="${jy.toFixed(1)}" x2="${ix.toFixed(1)}" y2="${iy.toFixed(1)}" stroke="var(--ink)" stroke-width="2" stroke-linecap="round"/>`;
     html += `<circle cx="${cx}" cy="${cy}" r="2.5" fill="var(--ink)"/>`;
-    html += `<text x="${cx}" y="${cy - R - 34}" text-anchor="middle" font-size="12.5" font-weight="600">${D.jp}</text>`;
-    html += `<text x="${cx}" y="${cy - R - 20}" text-anchor="middle" font-size="8" font-family="var(--mono)" letter-spacing="0.16em" fill="var(--dim)">${D.en}</text>`;
-    html += `<text x="${cx}" y="${cy + R + 24}" text-anchor="middle" font-size="12.5" font-family="var(--mono)">${D.fmt(v)}</text>`;
-    html += `<text x="${cx}" y="${cy + R + 40}" text-anchor="middle" font-size="10.5" fill="var(--dim)">${D.word(v)}</text>`;
+    html += `<text x="${cx}" y="${cy - R - 34}" text-anchor="middle" font-size="13">${D.jp}</text>`;
+    html += `<text x="${cx}" y="${cy - R - 20}" text-anchor="middle" font-size="9" letter-spacing="0.12em" fill="var(--dim)">${D.en}</text>`;
+    html += `<text x="${cx}" y="${cy + R + 30}" text-anchor="middle" font-size="21" font-weight="800" class="dnum" style="font-family: var(--dot)">${dotNum(D.fmt(v))}</text>`;
+    html += `<text x="${cx}" y="${cy + R + 47}" text-anchor="middle" font-size="11" fill="var(--dim)">${D.word(v)}</text>`;
     html += `</g>`;
     // 引出線
     const [tx, ty] = D.target();
@@ -671,7 +689,7 @@ function dialDrag(D, e0) {
 
 // ───────────────────────── 個体の番号(上の帯) ─────────────────────────
 function drawSticker() {
-  document.getElementById("seedNo").textContent = "No. " + String(S().seed).padStart(6, "0");
+  document.getElementById("seedNo").innerHTML = dotNum("No. " + String(S().seed).padStart(6, "0"), "span");
 }
 document.getElementById("reseed").addEventListener("click", () => {
   S().seed = Math.floor(Math.random() * 999999);
@@ -688,7 +706,7 @@ function showReadout(k) {
   const v = voicingAt(k);
   const st = pending.has(k) ? "計算し直し中(下書きで鳴る)" : "本番";
   const pp = (PREPS.get(k) || []).map((q) => `${q.object} @ ${q.pos.toFixed(2)}`).join(", ");
-  g.innerHTML = `<text x="${X_KEY0}" y="878" font-size="11" font-family="var(--mono)">${keyName(k).padEnd(4, " ")}  ${freq(k).toFixed(2)} Hz  ·  弦 ${nStr(k)} 本  ·  ずれ ${cs} ¢  ·  整音 ${(v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2)}  ·  ${st}${pp ? `  ·  仕込み ${pp}(試聴の音には入らない)` : ""}</text>`;
+  g.innerHTML = `<text x="${X_KEY0}" y="878" font-size="12">${keyName(k).padEnd(4, " ")}  ${freq(k).toFixed(2)} Hz  ·  弦 ${nStr(k)} 本  ·  ずれ ${cs} ¢  ·  整音 ${(v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2)}  ·  ${st}${pp ? `  ·  仕込み ${pp}(試聴の音には入らない)` : ""}</text>`;
 }
 
 // ───────────────────────── 仕込み(プリペアド) ─────────────────────────

@@ -10,7 +10,7 @@ import { projectEndBeat, setPedalPoints, upsertNotes, deleteNotes } from "../mod
 import type { Note, Project } from "../model/types";
 import type { KeyInfo, NoteState } from "../engine/messages";
 import type { EditorStore } from "../store";
-import { COVERAGE_COLORS, NOTE_COLORS, UI } from "./colors";
+import { COVERAGE_STYLES, NOTE_STYLES, PIX_FONT, UI } from "./colors";
 
 export const LEFT = 172;
 const KEY_W = 38;
@@ -530,7 +530,7 @@ export class RollController {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = UI.bg;
     ctx.fillRect(0, 0, w, h);
-    ctx.font = "10px 'Segoe UI', 'Yu Gothic UI', sans-serif";
+    ctx.font = `11px ${PIX_FONT}`;
     ctx.textBaseline = "middle";
 
     const [vb0, vb1] = this.visibleBeats();
@@ -567,27 +567,35 @@ export class RollController {
       const st: NoteState | "unknown" = (status[n.id] as NoteState | undefined) ?? "unknown";
       const sel = store.selection.has(n.id);
       const nw = Math.max(2, x1 - x0 - 1);
-      ctx.globalAlpha = 0.35 + 0.65 * (n.vel / 127);
-      ctx.fillStyle = NOTE_COLORS[st];
-      ctx.fillRect(x0, y + 1, nw, ROW_H - 2);
-      ctx.globalAlpha = 1;
-      // 強さの棒(下の線の長さ)
-      ctx.fillStyle = "rgba(255,255,255,0.55)";
-      ctx.fillRect(x0 + 1, y + ROW_H - 3, Math.max(1, (nw - 2) * (n.vel / 127)), 1);
-      if (st === "unknown") {
-        ctx.setLineDash([3, 2]);
-        ctx.strokeStyle = "#cfd6e2";
+      const ns = NOTE_STYLES[st];
+      if (ns.fill) {
+        ctx.globalAlpha = 0.45 + 0.55 * (n.vel / 127);
+        ctx.fillStyle = ns.fill;
+        ctx.fillRect(x0, y + 1, nw, ROW_H - 2);
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.fillStyle = UI.case;
+        ctx.fillRect(x0, y + 1, nw, ROW_H - 2);
+      }
+      if (ns.stroke) {
+        if (ns.dash) ctx.setLineDash([3, 2]);
+        ctx.strokeStyle = ns.stroke;
         ctx.strokeRect(x0 + 0.5, y + 1.5, nw - 1, ROW_H - 3);
         ctx.setLineDash([]);
       }
+      // 強さの棒(下の線の長さ)
+      ctx.fillStyle = ns.onFill;
+      ctx.globalAlpha = 0.6;
+      ctx.fillRect(x0 + 1, y + ROW_H - 3, Math.max(1, (nw - 2) * (n.vel / 127)), 1);
+      ctx.globalAlpha = 1;
       if (sel) {
-        ctx.strokeStyle = "#ffffff";
+        ctx.strokeStyle = UI.selected;
         ctx.lineWidth = 1.5;
         ctx.strokeRect(x0 + 0.75, y + 1.75, nw - 1.5, ROW_H - 3.5);
         ctx.lineWidth = 1;
       }
       if (nw > 34) {
-        ctx.fillStyle = "rgba(10,12,16,0.85)";
+        ctx.fillStyle = ns.onFill;
         ctx.fillText(`${n.vel}${n.cents ? ` ${n.cents > 0 ? "+" : ""}${n.cents}¢` : ""}`, x0 + 4, y + ROW_H / 2);
       }
     }
@@ -604,7 +612,7 @@ export class RollController {
     }
     if (!rows.length) {
       ctx.fillStyle = UI.textDim;
-      ctx.font = "13px 'Segoe UI', 'Yu Gothic UI', sans-serif";
+      ctx.font = `13px ${PIX_FONT}`;
       ctx.fillText("音律の表(tuning.keys)を待っています…", LEFT + 20, TOP + 30);
     }
     ctx.restore();
@@ -619,7 +627,7 @@ export class RollController {
     ctx.clip();
     this.drawVLines(lines, pt, h);
     const [it, ib] = this.pedalInner;
-    ctx.fillStyle = "rgba(255,255,255,0.06)";
+    ctx.fillStyle = UI.pedalMid;
     ctx.fillRect(LEFT, it + (ib - it) * 0.5, w - LEFT, 1); // 0.5(ダンパーが降りる境目)
     const steps = pedalSteps(project.pedals.sustain, Math.max(0, vb0), vb1);
     ctx.beginPath();
@@ -631,7 +639,7 @@ export class RollController {
     }
     ctx.lineTo(this.xOf(steps[steps.length - 1][1]), ib);
     ctx.closePath();
-    ctx.fillStyle = "rgba(91,141,239,0.35)";
+    ctx.fillStyle = UI.pedalFill;
     ctx.fill();
     ctx.strokeStyle = UI.pedal;
     ctx.lineWidth = 1.5;
@@ -667,14 +675,23 @@ export class RollController {
         ctx.fillText(`${l.bar}${showMeter ? `  ${info.num}/${info.den}` : ""}`, x + 4, RULER_H / 2);
       }
     }
-    ctx.fillStyle = COVERAGE_COLORS.empty;
+    ctx.fillStyle = COVERAGE_STYLES.empty.fill;
     ctx.fillRect(LEFT, RULER_H, w - LEFT, COVER_H);
     for (const [a, b, s] of store.status.coverage) {
       const x0 = this.xOf(a);
       const x1 = this.xOf(b);
       if (x1 < LEFT || x0 > w) continue;
-      ctx.fillStyle = COVERAGE_COLORS[s] ?? COVERAGE_COLORS.empty;
-      ctx.fillRect(x0, RULER_H + 1, Math.max(1, x1 - x0), COVER_H - 2);
+      const cs = COVERAGE_STYLES[s] ?? COVERAGE_STYLES.empty;
+      if (cs.dotted) {
+        // 前の版の本番: 点の列
+        ctx.fillStyle = COVERAGE_STYLES.empty.fill;
+        ctx.fillRect(x0, RULER_H + 1, Math.max(1, x1 - x0), COVER_H - 2);
+        ctx.fillStyle = cs.fill;
+        for (let x = Math.ceil(x0 / 4) * 4; x < x1; x += 4) ctx.fillRect(x, RULER_H + COVER_H / 2 - 1, 2, 2);
+      } else {
+        ctx.fillStyle = cs.fill;
+        ctx.fillRect(x0, RULER_H + 1, Math.max(1, x1 - x0), COVER_H - 2);
+      }
     }
     // 止まっているときの開始位置
     const cx = this.xOf(store.cursorBeat);
@@ -694,7 +711,7 @@ export class RollController {
       ctx.fillStyle = color;
       ctx.fillRect(Math.round(x - width / 2), TOP, width, h - TOP);
     };
-    drawLine(store.cursorBeat, "rgba(240,192,80,0.45)", 1);
+    drawLine(store.cursorBeat, UI.cursorLine, 1);
     if (playing) drawLine(head, UI.playhead, 2);
 
     // ---- 鍵盤と各行の周波数・セント
@@ -710,12 +727,12 @@ export class RollController {
       const black = isBlackKey(k.key);
       ctx.fillStyle = black ? UI.blackKey : UI.whiteKey;
       ctx.fillRect(0, y, KEY_W, ROW_H - 1);
-      ctx.fillStyle = black ? "#c5ccd8" : "#2a2f39";
+      ctx.fillStyle = black ? UI.blackKeyText : UI.whiteKeyText;
       ctx.fillText(keyName(k.key), 4, y + ROW_H / 2);
       ctx.fillStyle = UI.text;
       ctx.fillText(`${k.f0 >= 1000 ? k.f0.toFixed(1) : k.f0.toFixed(2)} Hz`, KEY_W + 6, y + ROW_H / 2);
       const c = k.cents_from_12tet;
-      ctx.fillStyle = Math.abs(c) < 0.05 ? UI.textDim : c > 0 ? "#f0a060" : "#60b0f0";
+      ctx.fillStyle = Math.abs(c) < 0.05 ? UI.textDim : UI.cents;
       const ct = `${c > 0 ? "+" : c < 0 ? "−" : "±"}${Math.abs(c).toFixed(1)}¢`;
       ctx.fillText(ct, LEFT - 6 - ctx.measureText(ct).width, y + ROW_H / 2);
       ctx.fillStyle = k.key % 12 === 0 ? UI.octaveLine : UI.rowLine;
@@ -729,7 +746,10 @@ export class RollController {
     ctx.fillStyle = UI.ruler;
     ctx.fillRect(0, 0, LEFT - 1, TOP);
     ctx.fillStyle = UI.textDim;
-    ctx.fillText("鍵    周波数        12平均律との差", 4, TOP / 2);
+    // 見出しは下の列にそろえる(ドット文字は幅が広いので、空白で並べると右がはみ出す)
+    ctx.fillText("鍵", 4, TOP / 2);
+    ctx.fillText("周波数", KEY_W + 6, TOP / 2);
+    ctx.fillText("12平均律との差", LEFT - 6 - ctx.measureText("12平均律との差").width, TOP / 2);
     ctx.fillStyle = UI.pedalBg;
     ctx.fillRect(0, pt, LEFT - 1, PEDAL_H);
     ctx.fillStyle = UI.text;

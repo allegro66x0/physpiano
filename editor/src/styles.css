@@ -1,17 +1,51 @@
+/* 見た目: ドット文字 + モノクロ + 赤1色(docs/app_design.md §8.7。試作 docs/mockups/ と同じ)。
+   書体は docs/mockups/fonts/ の woff2 を Vite が読む(どちらも SIL Open Font License 1.1)。
+   大きい数字・英字 = Doto(丸いドット。14px 以上で使う)、日本語と小さい字 = DotGothic16。 */
+@font-face {
+  font-family: "Doto";
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+  src: url("../../docs/mockups/fonts/Doto.woff2") format("woff2");
+}
+@font-face {
+  font-family: "DotGothic16";
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+  src: url("../../docs/mockups/fonts/DotGothic16.woff2") format("woff2");
+}
+
+/* 色は src/ui/colors.ts の PALETTES と同じ値(Canvas はそちらを読む) */
 :root {
-  color-scheme: dark;
-  --bg: #15181e;
-  --panel: #1d222b;
-  --panel2: #252b36;
-  --line: #313948;
-  --text: #d3dae6;
-  --dim: #7d8799;
-  --accent: #5b8def;
-  --warn: #e0a84a;
-  --err: #ef6b62;
-  --ok: #3db37c;
-  font-family: "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  color-scheme: light;
+  --bg: #efefed;
+  --case: #fafaf9;
+  --ink: #111111;
+  --line: #8a8a88;
+  --hair: #c4c4c1;
+  --faint: #e0e0dd;
+  --shade: #f1f1ef;
+  --red: #d71921;
+  --text: #161616;
+  --dim: #8a8a87;
+  --dot: "Doto", "DotGothic16", monospace;
+  --pix: "DotGothic16", "Yu Gothic UI", monospace;
+  font-family: var(--pix);
   font-size: 13px;
+}
+:root[data-theme="night"] {
+  color-scheme: dark;
+  --bg: #050505;
+  --case: #0e0e0e;
+  --ink: #ececea;
+  --line: #6e6e6c;
+  --hair: #353535;
+  --faint: #202020;
+  --shade: #151515;
+  --red: #e5232b;
+  --text: #e8e8e6;
+  --dim: #7c7c7a;
 }
 
 * {
@@ -38,10 +72,31 @@ body,
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 14px;
-  padding: 6px 10px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
+  gap: 8px 18px;
+  padding: 8px 18px;
+  min-height: 54px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--hair);
+}
+
+.mark {
+  font-family: var(--dot);
+  font-weight: 900;
+  font-variation-settings: "ROND" 100;
+  font-size: 23px;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.mark::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--red);
 }
 
 .group {
@@ -57,23 +112,31 @@ body,
 label {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   color: var(--dim);
+  font-size: 12px;
 }
 
 button,
 select,
 input[type="number"] {
-  background: var(--panel2);
+  background: transparent;
   color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 3px 8px;
+  border: 1px solid var(--hair);
+  border-radius: 999px;
+  padding: 4px 12px;
   font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+select {
+  padding: 3px 8px;
 }
 
 input[type="number"] {
-  padding: 3px 4px;
+  padding: 3px 8px;
 }
 
 button {
@@ -81,45 +144,126 @@ button {
 }
 
 button:hover:not(:disabled) {
-  border-color: var(--accent);
+  border-color: var(--text);
 }
 
 button:disabled {
-  opacity: 0.4;
+  opacity: 0.35;
   cursor: default;
 }
 
-button.on {
-  background: #3a2626;
-  border-color: var(--err);
+/* 再生だけ赤で塗る */
+button.play {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fff;
+  min-width: 78px;
+}
+
+button.play:hover:not(:disabled) {
+  border-color: var(--red);
+  filter: brightness(1.08);
+}
+
+button.play.on {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--bg);
 }
 
 button.small {
-  padding: 1px 6px;
+  padding: 2px 10px;
   font-size: 12px;
 }
 
+/* 2つから選ぶ(紙 / 夜) */
+.seg {
+  display: flex;
+  border: 1px solid var(--hair);
+  border-radius: 999px;
+  padding: 2px;
+}
+
+.seg button {
+  border: 0;
+  padding: 2px 10px;
+}
+
+.seg button.on {
+  background: var(--text);
+  color: var(--bg);
+}
+
 input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
   width: 110px;
-  accent-color: var(--accent);
+  height: 18px;
+  margin: 0;
+  background: transparent;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 1px;
+  background: var(--line);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--case);
+  border: 1.5px solid var(--text);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 1px;
+  background: var(--line);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--case);
+  border: 1.5px solid var(--text);
 }
 
 .num {
   display: inline-block;
-  width: 2.2em;
+  width: 2.4em;
   color: var(--text);
-  font-variant-numeric: tabular-nums;
 }
 
+/* 再生位置: Doto の大きな数字 */
 .pos {
-  font-variant-numeric: tabular-nums;
-  font-size: 15px;
-  min-width: 140px;
+  font-family: var(--dot);
+  font-weight: 800;
+  font-variation-settings: "ROND" 100;
+  font-size: 22px;
+  min-width: 230px;
   color: var(--text);
+  white-space: nowrap;
+  line-height: 1;
 }
 
 .pos small {
+  font-size: 16px;
   color: var(--dim);
+}
+
+.pos .time {
+  font-size: 16px;
+  color: var(--dim);
+  margin-left: 10px;
+}
+
+/* Doto の小数点は「+」に見えるので DotGothic16 の点にする */
+.pd {
+  font-family: var(--pix);
+  font-weight: 400;
 }
 
 .dim {
@@ -127,45 +271,49 @@ input[type="range"] {
 }
 
 .warn {
-  color: var(--warn);
+  color: var(--red);
   font-size: 12px;
 }
 
 .conn {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  border-radius: 10px;
-  background: var(--panel2);
+  gap: 7px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--hair);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .conn .dot {
-  width: 9px;
-  height: 9px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--dim);
+  border: 1.5px solid var(--dim);
 }
 
 .conn-connected .dot {
-  background: var(--ok);
+  background: var(--text);
+  border-color: var(--text);
 }
 
 .conn-mock .dot {
-  background: var(--warn);
+  border-color: var(--text);
 }
 
 .conn-disconnected .dot {
-  background: var(--err);
+  background: var(--red);
+  border-color: var(--red);
 }
 
 .conn-disconnected {
-  color: var(--err);
+  color: var(--red);
+  border-color: var(--red);
 }
 
 .conn .eta {
   color: var(--dim);
-  font-variant-numeric: tabular-nums;
   margin-left: 4px;
 }
 
@@ -184,9 +332,9 @@ input[type="range"] {
 }
 
 .statusbar {
-  background: var(--panel);
-  border-top: 1px solid var(--line);
-  padding: 4px 10px;
+  background: var(--bg);
+  border-top: 1px solid var(--hair);
+  padding: 6px 18px;
   font-size: 12px;
 }
 
@@ -195,25 +343,39 @@ input[type="range"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 12px;
+  gap: 4px 14px;
 }
 
 .info {
-  margin-top: 3px;
+  margin-top: 4px;
 }
 
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 
 .chip i {
   display: inline-block;
-  width: 12px;
+  width: 14px;
   height: 9px;
-  border-radius: 2px;
+  border: 1px solid transparent;
 }
+
+/* 音符の状態(Canvas の NOTE_STYLES と同じ描き方) */
+.note-strings_done { background: var(--ink); }
+.note-rendering { background: var(--red); }
+.note-draft { background: var(--line); }
+.note-waiting { background: var(--case); border-color: var(--line) !important; }
+.note-silent { background: var(--case); border: 1px dashed var(--red) !important; }
+.note-unknown { background: var(--case); border: 1px dashed var(--dim) !important; }
+
+/* 目盛りの下の帯(Canvas の COVERAGE_STYLES と同じ) */
+.cov-final { background: var(--ink); }
+.cov-draft { background: var(--line); }
+.cov-stale { background: radial-gradient(circle, var(--ink) 1px, transparent 1.3px) 0 50% / 4px 4px repeat-x, var(--faint); }
+.cov-empty { background: var(--faint); }
 
 .sep {
   margin-left: 10px;
@@ -227,7 +389,7 @@ input[type="range"] {
 }
 
 .log.error {
-  color: var(--err);
+  color: var(--red);
 }
 
 .info button.small {

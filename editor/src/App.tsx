@@ -3,7 +3,7 @@ import { newProject, setFirstBpm, setFirstMeter } from "./model/project";
 import type { EditorStore, Snap } from "./store";
 import { PianoRoll } from "./ui/PianoRoll";
 import type { RollController } from "./ui/rollController";
-import { COVERAGE_COLORS, COVERAGE_LABELS, NOTE_COLORS, NOTE_LABELS } from "./ui/colors";
+import { applyTheme, COVERAGE_LABELS, currentTheme, NOTE_LABELS, type Theme } from "./ui/colors";
 import { forgetSaveHandle, openProjectFile, saveProjectFile } from "./ui/files";
 
 function useStore(store: EditorStore): number {
@@ -23,6 +23,21 @@ function fmtTime(sec: number): string {
   return `${m}:${s.toFixed(2).padStart(5, "0")}`;
 }
 
+/** Doto の数字。小数点は Doto だと「+」に見えるので DotGothic16 の点にする(.pd) */
+function DotNum({ text }: { text: string }) {
+  const parts = text.split(".");
+  return (
+    <>
+      {parts.map((p, i) => (
+        <span key={i}>
+          {i > 0 ? <span className="pd">.</span> : null}
+          {p}
+        </span>
+      ))}
+    </>
+  );
+}
+
 /** 再生位置(再生中は 20 回 / 秒 書き直す) */
 function Position({ store }: { store: EditorStore }) {
   useStore(store);
@@ -36,9 +51,13 @@ function Position({ store }: { store: EditorStore }) {
   const inBar = (beat - bar.start) / (4 / bar.den);
   return (
     <span className="pos" title="小節.拍(拍子の分母の音符で数える)/ 秒">
-      {bar.bar}.{(Math.floor(inBar + 1e-9) + 1).toString()}
-      <small>.{String(Math.floor(((inBar % 1) + 1e-9) * 100)).padStart(2, "0")}</small>
-      <span className="dim"> {fmtTime(store.tempo.beatToSec(beat))}</span>
+      <DotNum text={`${bar.bar}.${Math.floor(inBar + 1e-9) + 1}`} />
+      <small>
+        <DotNum text={`.${String(Math.floor(((inBar % 1) + 1e-9) * 100)).padStart(2, "0")}`} />
+      </small>
+      <span className="time">
+        <DotNum text={fmtTime(store.tempo.beatToSec(beat))} />
+      </span>
     </span>
   );
 }
@@ -97,6 +116,22 @@ function ConnBadge({ store }: { store: EditorStore }) {
   );
 }
 
+/** 配色(紙 / 夜)。Canvas は store.emit() で描き直す */
+function ThemeSwitch({ store }: { store: EditorStore }) {
+  const [theme, setTheme] = useState<Theme>(currentTheme());
+  const pick = (t: Theme) => {
+    applyTheme(t);
+    setTheme(t);
+    store.emit();
+  };
+  return (
+    <div className="seg" title="配色">
+      <button className={theme === "paper" ? "on" : ""} onClick={() => pick("paper")}>白</button>
+      <button className={theme === "night" ? "on" : ""} onClick={() => pick("night")}>黒</button>
+    </div>
+  );
+}
+
 function Toolbar({ store, onOpen, roll }: { store: EditorStore; onOpen: () => void; roll: RollController | null }) {
   useStore(store);
   const p = store.project;
@@ -106,8 +141,9 @@ function Toolbar({ store, onOpen, roll }: { store: EditorStore; onOpen: () => vo
   const velValue = sel.length ? Math.round(sel.reduce((a, n) => a + n.vel, 0) / sel.length) : store.defaultVel;
   return (
     <header className="toolbar">
+      <span className="mark">PHYSPIANO</span>
       <div className="group">
-        <button className={store.playing ? "on" : ""} onClick={() => store.togglePlay()} title="再生 / 停止(Space)">
+        <button className={store.playing ? "play on" : "play"} onClick={() => store.togglePlay()} title="再生 / 停止(Space)">
           {store.playing ? "■ 停止" : "▶ 再生"}
         </button>
         <button onClick={() => { store.seek(0); roll?.revealBeat(0); }} title="頭へ(Home)">⏮</button>
@@ -182,6 +218,7 @@ function Toolbar({ store, onOpen, roll }: { store: EditorStore; onOpen: () => vo
       </div>
       <div className="group right">
         <ConnBadge store={store} />
+        <ThemeSwitch store={store} />
       </div>
     </header>
   );
@@ -193,14 +230,14 @@ function Legend() {
       <span className="dim">音符:</span>
       {(["waiting", "draft", "rendering", "strings_done", "silent", "unknown"] as const).map((s) => (
         <span key={s} className="chip">
-          <i style={{ background: NOTE_COLORS[s] }} />
+          <i className={`note-${s}`} />
           {NOTE_LABELS[s]}
         </span>
       ))}
       <span className="dim sep">帯:</span>
       {(["draft", "stale", "final", "empty"] as const).map((s) => (
         <span key={s} className="chip">
-          <i style={{ background: COVERAGE_COLORS[s] }} />
+          <i className={`cov-${s}`} />
           {COVERAGE_LABELS[s]}
         </span>
       ))}
