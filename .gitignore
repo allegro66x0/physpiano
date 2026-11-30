@@ -7,3 +7,8 @@ __pycache__/
 
 # Claude Code のサブエージェントの worktree
 .claude/
+
+# インストールで作るもの・手元のファイル
+.venv/
+*.mid
+.DS_Store

@@ -1,0 +1,101 @@
+# 確かめる: エディタのテスト・エンジンのテスト・Mac と Windows でインストールのスクリプトが最後まで通るか
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  editor:
+    name: エディタ(型・テスト・ビルド)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editor/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  engine:
+    name: エンジン(テスト)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: sudo apt-get update && sudo apt-get install -y libportaudio2
+      - run: pip install -r requirements.txt
+      - name: テスト
+        run: |
+          python tests_engine.py
+          python tests_link.py
+          python tests_prep_table.py
+          python tests_micro_strings.py
+          python tests_tuning.py
+
+  install-mac:
+    name: Mac でインストール(Link の VST3・AU)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: tools/install_mac.sh(友達が流すのと同じく .venv を作る)
+        run: bash tools/install_mac.sh
+      - name: できたものを確かめる
+        run: |
+          ls -la "$HOME/Library/Audio/Plug-Ins/VST3/physpiano Link.vst3/Contents/MacOS"
+          ls -la "$HOME/Library/Audio/Plug-Ins/Components/physpiano Link.component/Contents/MacOS"
+          cat "$HOME/Library/Application Support/physpiano/install.json"
+      - name: Link とのつなぎ(共有バッファ・HTTP)
+        run: .venv/bin/python tests_link.py
+      - name: エンジンが起動して自分で終わる
+        run: |
+          .venv/bin/python -m engine --headless --no-audio --idle-exit 5 > engine.log 2>&1 &
+          for i in $(seq 1 120); do [ -f "$HOME/Library/Application Support/physpiano/engine.json" ] && break; sleep 1; done
+          cat "$HOME/Library/Application Support/physpiano/engine.json"
+          wait
+          cat engine.log
+          grep -q "いないので終わる" engine.log
+
+  install-windows:
+    name: Windows でインストール(Link の VST3)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: tools/install_windows.ps1
+        shell: pwsh
+        run: |
+          $py = (Get-Command python).Source
+          python -m pip install -r requirements.txt
+          ./tools/install_windows.ps1 -Python $py -NoCopy
+      - name: できたものを確かめる
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse "link/build/PhyspianoLink_artefacts/Release/VST3/physpiano Link.vst3"
+          Get-Content "$env:LOCALAPPDATA/physpiano/install.json"
