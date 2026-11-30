@@ -102,7 +102,7 @@ export function validateProject(data: unknown): Project {
     if (!isObj(p)) fail("meter の点はオブジェクト", `/meter/${i}`);
     if (!Number.isInteger(p.bar) || (p.bar as number) < 1) fail("bar は 1 以上の整数", `/meter/${i}/bar`);
     if (!Number.isInteger(p.num) || (p.num as number) < 1 || (p.num as number) > 64) fail("num は 1〜64", `/meter/${i}/num`);
-    if (![1, 2, 4, 8, 16, 32].includes(p.den as number)) fail("den は 1・2・4・8・16・32", `/meter/${i}/den`);
+    if (!Number.isInteger(p.den) || (p.den as number) < 1 || (p.den as number) > 64) fail("den は 1〜64 の整数", `/meter/${i}/den`);
   });
   try {
     new MeterMap(data.meter as Project["meter"]);
@@ -117,6 +117,23 @@ export function validateProject(data: unknown): Project {
     if (!isObj(data.tuning)) fail("tuning は null か {scl, kbm}", "/tuning");
     if (typeof data.tuning.scl !== "string" || data.tuning.scl.length === 0) fail("scl は空でない文字列", "/tuning/scl");
     if (data.tuning.kbm !== null && typeof data.tuning.kbm !== "string") fail("kbm は文字列か null", "/tuning/kbm");
+  }
+
+  // bend(省略可)
+  if (data.bend !== undefined) {
+    if (!Array.isArray(data.bend)) fail("bend は配列", "/bend");
+    data.bend.forEach((pt, i) => {
+      if (!Array.isArray(pt) || pt.length !== 2 || !isNum(pt[0]) || !isNum(pt[1]) || pt[0] < 0 || Math.abs(pt[1]) > 1200) {
+        fail("[拍 ≥ 0, セント −1200〜+1200]", `/bend/${i}`);
+      }
+    });
+  }
+
+  // pitch_grid(省略可)
+  if (data.pitch_grid !== undefined && data.pitch_grid !== null) {
+    if (!isObj(data.pitch_grid) || typeof data.pitch_grid.scl !== "string" || data.pitch_grid.scl.length === 0) {
+      fail("pitch_grid は null か {scl}", "/pitch_grid");
+    }
   }
 
   // instrument(この画面では編集しないので、形だけ)

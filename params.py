@@ -28,6 +28,8 @@ class Prep:
     Rc    : 接触中の減衰 [N·s/m]
     gap   : 遊び [m]。0 なら常にくっつく(重り)、>0 だとビビる(ボルト・クリップ)
     alpha : 接触の非線形性(1 = 線形ばね)
+    strings : どの弦に置くか。None = 全弦(既定)。1 から数えた弦の番号の tuple(例 (1, 2))。
+              その音の弦の本数(1〜3)より大きい番号は無視する(strings.render_note)
     """
 
     pos: float
@@ -38,6 +40,7 @@ class Prep:
     Rc: float = 0.0
     gap: float = 0.0
     alpha: float = 1.0
+    strings: tuple | None = None
 
 
 # ----------------------------------------------------------------------------

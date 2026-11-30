@@ -1,0 +1,16 @@
+# 弦の 1/2・1/3・1/4 の点に指で軽く触れる(harmonic)。その点に節のある倍音だけが残り、ハーモニクスになる。
+# C3〜B3 は 1/2(オクターブ上)、C4〜B4 は 1/3(12 度上)、C5〜B5 は 1/4(2 オクターブ上)。
+# 位置 pos は弦の長さに対する割合 x/L(0 = 鍵盤側、1 = 駒)。ハンマーは約 0.12。
+# strings は挟む弦(1 から数える。低くずらした弦から順)。省くと全弦。
+# 書式は prep_table.py の docstring。確認: python prep_table.py preps/<この表>.toml
+
+name = "ハーモニクス"
+category = "basic"
+summary = "1/2・1/3・1/4 に軽く触れて倍音だけ鳴らす"
+description = "中音域の弦の節の点を軽く押さえる。鍵の音より上の倍音が、ガラスのような音で鳴る"
+
+prep = [
+  { keys = "C3-B3", object = "harmonic", pos = 0.5 },   # オクターブ上
+  { keys = "C4-B4", object = "harmonic", pos = 0.3333 },   # 12 度上
+  { keys = "C5-B5", object = "harmonic", pos = 0.25 },   # 2 オクターブ上
+]

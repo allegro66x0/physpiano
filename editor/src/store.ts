@@ -2,18 +2,78 @@
 // React は useSyncExternalStore で、ピアノロールの Canvas は描くたびにここを読む。
 
 import { EngineClient, type ConnState, type StatusView } from "./engine/client";
-import type { EngineSocket, HostMsg, KeyInfo } from "./engine/messages";
+import type { EngineSocket, HostMsg, KeyInfo, PrepsKeysMsg } from "./engine/messages";
 import { MockEngine } from "./engine/mock";
 import { TransportClock } from "./engine/transportClock";
 import { WsSocket, engineUrl } from "./engine/wsSocket";
 import { History } from "./model/history";
+import { applySlot, PHRASE, slotOf, type InstrumentSlot } from "./model/instrument";
 import { MeterMap } from "./model/meter";
-import { clampVel } from "./model/notes";
+import { emptyDoc, parsePrepDoc, serializePrepDoc, type PrepDoc } from "./model/prepDoc";
+import { notePitch, pitchContext, placePitch, snapPitch, stepPitch, type PitchContext } from "./model/pitchGrid";
+import { clampVel, nextNoteId } from "./model/notes";
 import { deleteNotes, newProject, projectEndBeat, upsertNotes } from "./model/project";
 import { TempoMap } from "./model/time";
 import type { Note, Project } from "./model/types";
 
-export type Snap = 1 | 0.5 | 0.25 | null;
+/** 吸着の刻み(拍)。1/3 = 8 分音符の三連、1/6 = 16 分音符の三連。null = オフ */
+export type Snap = number | null;
+
+/** 吸着の刻みの選び方(Studio One のクオンタイズと同じ): 音符の長さ × 連符 */
+export type Tuplet = 1 | 3 | 5 | 7;
+/** 音符の長さ(拍。4 分音符 = 1): 全・2 分・4 分・8 分・16 分・32 分・64 分 */
+export const SNAP_NOTES = [4, 2, 1, 0.5, 0.25, 0.125, 0.0625] as const;
+/** 連符の刻み = 音符の長さ × この倍率(3 連符は 3 つで 2 つ分、5・7 連符は 4 つ分) */
+export const TUPLET_FACTOR: Record<Tuplet, number> = { 1: 1, 3: 2 / 3, 5: 4 / 5, 7: 4 / 7 };
+
+const SNAP_KEY = "physpiano.snap";
+
+function loadSnapChoice(): { note: number; tuplet: Tuplet } {
+  try {
+    const j = JSON.parse(localStorage.getItem(SNAP_KEY) ?? "null") as { note?: number; tuplet?: number } | null;
+    const note = (SNAP_NOTES as readonly number[]).includes(j?.note ?? NaN) ? (j!.note as number) : 0.5;
+    const tuplet = ([1, 3, 5, 7] as number[]).includes(j?.tuplet ?? NaN) ? (j!.tuplet as Tuplet) : 1;
+    return { note, tuplet };
+  } catch {
+    return { note: 0.5, tuplet: 1 };
+  }
+}
+
+/** 画面のタブ: 譜面(ピアノロール)/ 楽器 */
+export type Tab = "roll" | "instrument" | "prep";
+export type SlotName = "A" | "B";
+
+/** 譜面の下のレーン(Studio One のように + / − とプルダウンで出し入れ・重ねる) */
+export type LaneKind = "velocity" | "sustain" | "soft" | "sostenuto" | "bend";
+
+export const LANE_KINDS: { kind: LaneKind; label: string; hint: string }[] = [
+  { kind: "velocity", label: "Velocity", hint: "音符ごとの強さ(棒の先をドラッグ)" },
+  { kind: "sustain", label: "Sustain", hint: "サスティンペダル(0.5 以上でダンパーが上がる。共鳴弦には値がそのまま効く)" },
+  { kind: "soft", label: "Soft", hint: "ソフトペダル(una corda)。打鍵した瞬間の値だけが効く" },
+  { kind: "sostenuto", label: "Sostenuto", hint: "ソステヌートペダル。踏んだ瞬間に押さえている鍵だけダンパーを上げたまま" },
+  { kind: "bend", label: "Bend", hint: "ピッチベンド。全部の音の高さを曲げる(弦の音高だけ。響板・部屋は動かない)" },
+];
+
+const LANES_KEY = "physpiano.lanes";
+
+interface LaneState {
+  lanes: LaneKind[];
+  open: boolean;
+  bendRange: number;
+}
+
+function loadLanes(): LaneState {
+  const def: LaneState = { lanes: ["velocity", "sustain"], open: true, bendRange: 200 };
+  try {
+    const j = JSON.parse(localStorage.getItem(LANES_KEY) ?? "null") as Partial<LaneState> | null;
+    if (!j) return def;
+    const kinds = new Set(LANE_KINDS.map((k) => k.kind));
+    const lanes = Array.isArray(j.lanes) ? [...new Set(j.lanes.filter((k): k is LaneKind => kinds.has(k as LaneKind)))] : def.lanes;
+    return { lanes, open: j.open !== false, bendRange: j.bendRange === 1200 ? 1200 : 200 };
+  } catch {
+    return def;
+  }
+}
 
 export interface LogEntry {
   id: number;
@@ -45,7 +105,12 @@ export function readConnectionFromUrl(search: string): Connection {
 export class EditorStore {
   readonly history: History<Project>;
   selection: ReadonlySet<string> = new Set();
-  snap: Snap = 0.5;
+  /** 吸着の音符の長さと連符(覚えておく) */
+  snapNote: number = loadSnapChoice().note;
+  tuplet: Tuplet = loadSnapChoice().tuplet;
+  snap: Snap = this.snapNote * TUPLET_FACTOR[this.tuplet];
+  /** 吸着をオフにする前の刻み(E でオンに戻すとき使う) */
+  lastSnap: Exclude<Snap, null> = this.snapNote * TUPLET_FACTOR[this.tuplet];
   defaultLen = 1;
   defaultVel = 80;
   keys: KeyInfo[] = [];
@@ -61,6 +126,16 @@ export class EditorStore {
   exportState: ExportState | null = null;
   /** 開いているファイル(保存先)の名前 */
   fileName = "project.json";
+  tab: Tab = "roll";
+  /** エンジンが読んだ仕込み表(preps.keys)。null = まだ来ていない */
+  preps: PrepsKeysMsg | null = null;
+  /** A / B: いまプロジェクトに入っているのはどちらか。もう片方は画面の中だけに持つ(保存しない) */
+  slot: SlotName = "A";
+  otherSlot: InstrumentSlot | null = null;
+  /** 試し弾きで鳴っている鍵 */
+  readonly lit = new Set<number>();
+  trialPlaying = false;
+  private trialTimers: ReturnType<typeof setTimeout>[] = [];
 
   readonly client: EngineClient;
   private mockEngine: MockEngine | null = null;
@@ -72,7 +147,8 @@ export class EditorStore {
   private lastGoodTempo = new TempoMap([{ beat: 0, bpm: 120 }]);
   private lastGoodMeter = new MeterMap([{ bar: 1, num: 4, den: 4 }]);
 
-  constructor(conn: Connection, initial: Project = newProject()) {
+  constructor(readonly connection: Connection, initial: Project = newProject()) {
+    const conn = connection;
     this.history = new History(initial);
     const mock = () => this.getMock().createSocket();
     const real = (): EngineSocket => new WsSocket(engineUrl(conn.port ?? "47110", conn.token));
@@ -96,6 +172,10 @@ export class EditorStore {
             break;
           case "keys":
             this.keys = e.keys.slice().sort((a, b) => a.key - b.key);
+            break;
+          case "preps":
+            this.preps = e.msg;
+            if (e.msg.notices.length) this.addLog("info", `仕込み: ${e.msg.notices.join(" / ")}`);
             break;
           case "load":
             this.history.reset(e.project);
@@ -139,10 +219,14 @@ export class EditorStore {
 
   start(): void {
     this.client.start();
+    // ループ: 終わりまで来たら頭から鳴らし直す(エンジンにループはないので、画面から送る)
+    if (!this.loopTimer) this.loopTimer = setInterval(() => this.checkLoop(), 30);
   }
 
   dispose(): void {
     this.client.dispose();
+    if (this.loopTimer) clearInterval(this.loopTimer);
+    this.loopTimer = null;
   }
 
   /** ユーザーの操作の中で呼ぶ(モックの WebAudio を鳴らせるようにする) */
@@ -187,6 +271,20 @@ export class EditorStore {
       this.tempoCache = { src, map: this.lastGoodTempo };
     }
     return this.tempoCache.map;
+  }
+
+  private pitchCache: { tuning: unknown; grid: unknown; preps: unknown; ctx: PitchContext } | null = null;
+
+  /** 譜面の高さの軸(音律のずれ・置ける高さ・仕込み)。音律・仕込みが変わったときだけ作り直す */
+  get pitchCtx(): PitchContext {
+    const p = this.project;
+    const c = this.pitchCache;
+    if (c && c.tuning === p.tuning && c.grid === p.pitch_grid && c.preps === this.preps) return c.ctx;
+    const sigs = new Map<number, string>();
+    for (const k of this.preps?.keys ?? []) sigs.set(k.key, JSON.stringify(k.items));
+    const ctx = pitchContext(p, (key) => sigs.get(key) ?? "");
+    this.pitchCache = { tuning: p.tuning, grid: p.pitch_grid, preps: this.preps, ctx };
+    return ctx;
   }
 
   get meter(): MeterMap {
@@ -240,6 +338,9 @@ export class EditorStore {
     this.selection = new Set();
     if (fileName) this.fileName = fileName;
     this.cursorBeat = 0;
+    // B は画面の中だけに持つ設定なので、別のプロジェクトにしたら捨てる
+    this.slot = "A";
+    this.otherSlot = null;
     this.client.projectChanged();
     this.emit();
   }
@@ -299,9 +400,109 @@ export class EditorStore {
     this.defaultVel = clampVel(sel[0].vel + d);
   }
 
+  // ------------------------------------------------------------ 下のレーン(画面の中の設定。覚えておく)
+
+  private laneState: LaneState = loadLanes();
+
+  get lanes(): readonly LaneKind[] {
+    return this.laneState.lanes;
+  }
+  get lanesOpen(): boolean {
+    return this.laneState.open;
+  }
+  /** ピッチベンドのレーンの縦の範囲(±セント) */
+  get bendRange(): number {
+    return this.laneState.bendRange;
+  }
+
+  private setLanes(next: Partial<LaneState>): void {
+    this.laneState = { ...this.laneState, ...next };
+    try {
+      localStorage.setItem(LANES_KEY, JSON.stringify(this.laneState));
+    } catch {
+      /* 覚えられなくても動く */
+    }
+    this.emit();
+  }
+
+  /** + : まだ出ていないレーンを 1 つ足す(閉じていれば開く) */
+  addLane(): void {
+    const free = LANE_KINDS.find((k) => !this.lanes.includes(k.kind));
+    if (!free) return this.setLanes({ open: true });
+    this.setLanes({ lanes: [...this.lanes, free.kind], open: true });
+  }
+
+  /** − : そのレーンを引っ込める */
+  removeLane(i: number): void {
+    this.setLanes({ lanes: this.lanes.filter((_, j) => j !== i) });
+  }
+
+  /** プルダウン: そのレーンに出すものを変える(ほかのレーンに出ていれば入れ替える) */
+  setLaneKind(i: number, kind: LaneKind): void {
+    const lanes = this.lanes.slice();
+    const j = lanes.indexOf(kind);
+    if (j >= 0) lanes[j] = lanes[i];
+    lanes[i] = kind;
+    this.setLanes({ lanes });
+  }
+
+  /** レーン全体を出す・しまう */
+  toggleLanes(): void {
+    this.setLanes({ open: !this.lanesOpen });
+  }
+
+  setBendRange(r: number): void {
+    this.setLanes({ bendRange: r === 1200 ? 1200 : 200 });
+  }
+
+  /** 下の帯の読み出し(ピアノロールでマウスの下にあるもの) */
+  readout = "";
+
+  setReadout(text: string): void {
+    if (text === this.readout) return;
+    this.readout = text;
+    this.emit();
+  }
+
+  /** 選んだ音符の強さ・セントを数で決める(数値の欄)。セントは −100〜+100 */
+  setSelectedCents(c: number): void {
+    const sel = this.selectedNotes();
+    if (!sel.length) return;
+    const cents = Math.max(-100, Math.min(100, Math.round(c * 1000) / 1000));
+    this.apply(upsertNotes(this.project, sel.map((n) => (n.cents === cents ? n : { ...n, cents }))));
+    this.audition({ ...sel[0], cents, len: Math.min(sel[0].len, 0.5) });
+  }
+
   setSnap(s: Snap): void {
     this.snap = s;
+    if (s !== null) this.lastSnap = s;
     this.emit();
+  }
+
+  /** 吸着のオン・オフ(E)。オンに戻すときは最後に使った刻み */
+  /** 音符の長さを選ぶ(吸着はオンになる) */
+  setSnapNote(note: number): void {
+    this.snapNote = note;
+    this.applySnapChoice();
+  }
+
+  /** 連符を選ぶ(1 = ストレート。吸着はオンになる) */
+  setTuplet(t: Tuplet): void {
+    this.tuplet = t;
+    this.applySnapChoice();
+  }
+
+  private applySnapChoice(): void {
+    try {
+      localStorage.setItem(SNAP_KEY, JSON.stringify({ note: this.snapNote, tuplet: this.tuplet }));
+    } catch {
+      /* 覚えられなくても動く */
+    }
+    this.setSnap(this.snapNote * TUPLET_FACTOR[this.tuplet]);
+  }
+
+  toggleSnap(): void {
+    this.setSnap(this.snap === null ? this.lastSnap : null);
   }
 
   /** 鳴る鍵か(tuning.keys にあるか) */
@@ -310,6 +511,83 @@ export class EditorStore {
   }
 
   // ------------------------------------------------------------ 音
+
+  // ------------------------------------------------------------ プリペアド(PREP のタブ。§8.12)
+
+  /** 選んでいる物体(PrepItem.id) */
+  prepSel: string | null = null;
+  /** 何もないところを押したときに置く物体のプリセット */
+  brush = "rubber";
+  private prepCache: { toml: string | null; doc: PrepDoc } | null = null;
+
+  /** いまの仕込み表(project.preparations.toml を読んだもの)。書き換えるまで同じもの(id も同じ)を返す */
+  get prepDoc(): PrepDoc {
+    const toml = this.project.preparations?.toml ?? null;
+    if (this.prepCache?.toml !== toml) this.prepCache = { toml, doc: toml ? parsePrepDoc(toml) : emptyDoc() };
+    return this.prepCache.doc;
+  }
+
+  /** 仕込み表を書き換える(TOML に書き戻して project.preparations に。元に戻せる) */
+  applyPrepDoc(doc: PrepDoc, file?: string): void {
+    const p = this.project;
+    const empty = doc.items.length === 0 && !doc.name;
+    const toml = serializePrepDoc(doc);
+    const fileName = file ?? p.preparations?.file ?? "preparation.toml";
+    const cur = p.preparations?.toml ?? null;
+    this.prepCache = { toml: empty ? null : toml, doc };
+    // 中身が同じなら積まない(ドラッグで動かなかったときなど)
+    if ((empty ? null : toml) === cur && (file === undefined || file === p.preparations?.file)) {
+      this.emit();
+      return;
+    }
+    this.apply({ ...p, preparations: empty ? null : { ...(p.preparations ?? {}), toml, file: fileName } });
+  }
+
+  /** PREP のタブで真ん中に出す鍵(PrepPanel が見て、出したら null に戻す) */
+  prepFocusKey: number | null = null;
+
+  /** その鍵の仕込みを PREP のタブで開く(ピアノロールの鍵盤を Ctrl + クリック)。仕込みがあれば最初の物体を選ぶ */
+  openPrepFor(key: number): void {
+    const it = this.prepDoc.items.find((x) => x.key === key);
+    this.prepSel = it ? it.id : null;
+    this.prepFocusKey = key;
+    this.tab = "prep";
+    this.emit();
+  }
+
+  /** ピアノロールの鍵盤の右に開いている弦(Ctrl + 鍵盤のクリック)。null = 閉じている */
+  peekKey: number | null = null;
+
+  /** その鍵の弦を鍵盤の右に開いて、仕込んだ音を鳴らす */
+  openPeek(key: number): void {
+    this.peekKey = key;
+    const it = this.prepDoc.items.find((x) => x.key === key);
+    this.prepSel = it ? it.id : null;
+    this.auditionFinal(key);
+    this.emit();
+  }
+
+  closePeek(): void {
+    if (this.peekKey === null) return;
+    this.peekKey = null;
+    this.emit();
+  }
+
+  setPrepSel(id: string | null): void {
+    this.prepSel = id;
+    this.emit();
+  }
+
+  setBrush(name: string): void {
+    this.brush = name;
+    this.emit();
+  }
+
+  /** 仕込んだ音の試聴(エンジンがその鍵の本物の弦を計算して鳴らす。モックは下書きの音) */
+  auditionFinal(key: number, vel = 90, lenS = 1.5): void {
+    this.unlockAudio();
+    this.client.audition(key, 0, vel, lenS, true);
+  }
 
   audition(n: Pick<Note, "key" | "cents" | "vel" | "len" | "beat">): void {
     this.unlockAudio();
@@ -349,6 +627,185 @@ export class EditorStore {
   seek(beat: number): void {
     this.cursorBeat = Math.max(0, beat);
     if (this.playing) this.play(this.cursorBeat);
+    this.emit();
+  }
+
+  // ------------------------------------------------------------ ループ(画面の中だけ。プロジェクトには入れない)
+
+  loop = { a: 0, b: 16, on: false };
+  private loopTimer: ReturnType<typeof setInterval> | null = null;
+  private loopJumpAt = 0;
+
+  setLoop(a: number, b: number, on: boolean): void {
+    this.loop = { a: Math.max(0, a), b: Math.max(0, b), on: on && b > a };
+    this.emit();
+  }
+
+  /** / : ループの入り切り */
+  toggleLoop(): void {
+    this.setLoop(this.loop.a, this.loop.b, !this.loop.on);
+  }
+
+  /** R: ループの頭へ(ループの範囲がなければ曲の頭へ)。再生中ならそこから鳴らし直す */
+  toLoopStart(): void {
+    this.seek(this.loop.b > this.loop.a ? this.loop.a : 0);
+  }
+
+  private checkLoop(): void {
+    const lp = this.loop;
+    if (!this.playing || !lp.on || lp.b <= lp.a) return;
+    const now = performance.now();
+    if (now - this.loopJumpAt < 200) return;
+    if (this.playheadBeat() >= lp.b) {
+      this.loopJumpAt = now;
+      this.play(lp.a);
+    }
+  }
+
+  // ------------------------------------------------------------ 編集のキー操作(試作 docs/mockups/roll.html と同じ。Studio One に合わせた)
+
+  /** コピーした音符。先頭からの拍と高さで持ち、置くときに鍵を選び直す */
+  private clip: { span: number; notes: { db: number; len: number; key: number; cents: number; pitch: number; vel: number; extra: Note }[] } | null = null;
+
+  private selectedClip(): { b0: number; span: number; notes: { db: number; len: number; key: number; cents: number; pitch: number; vel: number; extra: Note }[] } | null {
+    const ns = this.selectedNotes().sort((a, b) => a.beat - b.beat);
+    if (!ns.length) return null;
+    const ctx = this.pitchCtx;
+    const b0 = ns[0].beat;
+    const end = Math.max(...ns.map((n) => n.beat + n.len));
+    return {
+      b0, span: end - b0,
+      notes: ns.map((n) => ({ db: n.beat - b0, len: n.len, key: n.key, cents: n.cents, pitch: notePitch(n, ctx), vel: n.vel, extra: n })),
+    };
+  }
+
+  /** at の拍に置く。同じ鍵が空いていればそのまま、ふさがっていれば高さを保って別の鍵へ。置いたものを選ぶ */
+  private placeClip(clip: NonNullable<EditorStore["clip"]>, at: number): void {
+    const ctx = this.pitchCtx;
+    const notes: Note[] = this.project.notes.slice();
+    const added: Note[] = [];
+    const taken = new Set<string>();
+    for (const q of clip.notes) {
+      const beat = Math.max(0, at + q.db);
+      const busy = notes.some((n) => n.key === q.key && n.beat < beat + q.len - 1e-9 && beat < n.beat + n.len - 1e-9);
+      const pos = busy ? placePitch(q.pitch, { beat, len: q.len }, notes, ctx) : { key: q.key, cents: q.cents };
+      const id = nextNoteId(notes, taken);
+      taken.add(id);
+      // 音符の知らない項目は残す(§2.5)
+      const n: Note = { ...q.extra, id, beat, len: q.len, key: pos.key, cents: pos.cents, vel: q.vel };
+      notes.push(n);
+      added.push(n);
+    }
+    this.apply(upsertNotes(this.project, added));
+    this.setSelection(added.map((n) => n.id));
+  }
+
+  /** D: 選んだ範囲のすぐ後ろに複製(範囲の長さを吸着の刻みで切り上げた分ずらす)。複製したほうを選ぶ */
+  duplicateSelected(): void {
+    const cl = this.selectedClip();
+    if (!cl) return;
+    const step = this.snap ?? 1 / 16;
+    this.placeClip(cl, cl.b0 + Math.max(step, Math.ceil(cl.span / step - 1e-9) * step));
+  }
+
+  /** Ctrl+C / Ctrl+X */
+  copySelected(cut: boolean): void {
+    const cl = this.selectedClip();
+    if (!cl) return;
+    this.clip = { span: cl.span, notes: cl.notes };
+    if (cut) this.deleteSelected();
+  }
+
+  /** Ctrl+V: 再生位置(止まっていれば開始位置)に貼る */
+  paste(): void {
+    if (this.clip) this.placeClip(this.clip, this.playheadBeat());
+  }
+
+  /**
+   * Z・X / ↑↓: 選んだ音符の高さを動かす。steps = 置ける高さの段の数、octave = オクターブ、fine = 1 ¢ ずつ(Shift+↑↓)。
+   * 鍵 + cents は動かした高さから選び直す
+   */
+  transposeSelected(steps: number, octave = 0, fine = false): void {
+    const sel = this.selectedNotes();
+    if (!sel.length) return;
+    const ctx = this.pitchCtx;
+    const ids = new Set(sel.map((n) => n.id));
+    const others: Note[] = this.project.notes.filter((n) => !ids.has(n.id));
+    const moved = sel.map((n) => {
+      const p = notePitch(n, ctx);
+      const np = octave ? snapPitch(p + 12 * octave, ctx) : fine ? Math.round((p + steps / 100) * 100) / 100 : stepPitch(p, steps, ctx);
+      const clamped = Math.min(108.5, Math.max(20.5, np));
+      const pos = placePitch(clamped, { beat: n.beat, len: n.len }, others, ctx);
+      const m = { ...n, key: pos.key, cents: pos.cents };
+      others.push(m);
+      return m;
+    });
+    this.apply(upsertNotes(this.project, moved));
+    this.audition({ ...moved[0], len: Math.min(moved[0].len, 0.5) });
+  }
+
+  // ------------------------------------------------------------ 楽器のタブ
+
+  setTab(t: Tab): void {
+    if (this.tab === t) return;
+    this.tab = t;
+    this.emit();
+  }
+
+  /** A / B を切り替える(今の設定をしまい、もう片方をプロジェクトに入れる。元に戻せる) */
+  switchSlot(s: SlotName): void {
+    if (s === this.slot) return;
+    const mine = slotOf(this.project);
+    const other = this.otherSlot ?? mine; // 初めて B にしたときは今の設定と同じところから
+    this.otherSlot = mine;
+    this.slot = s;
+    this.apply(applySlot(this.project, other));
+    this.emit();
+  }
+
+  /** 今の設定をもう片方に写す */
+  copySlot(): void {
+    this.otherSlot = slotOf(this.project);
+    this.addLog("info", `設定 ${this.slot} を ${this.slot === "A" ? "B" : "A"} に写しました`);
+    this.emit();
+  }
+
+  /** 試し弾き(決まったフレーズを audition で時刻どおりに鳴らす)。鳴っていれば止める */
+  toggleTrial(): void {
+    if (this.trialPlaying) {
+      this.stopTrial();
+      return;
+    }
+    this.unlockAudio();
+    this.trialPlaying = true;
+    const t0 = 80;
+    let end = 0;
+    for (const [t, ks, vel, dur] of PHRASE) {
+      end = Math.max(end, t + dur);
+      this.trialTimers.push(
+        setTimeout(() => {
+          for (const k of ks) {
+            this.client.audition(k, 0, vel, dur);
+            this.lit.add(k);
+          }
+          this.emit();
+        }, t0 + t * 1000),
+        setTimeout(() => {
+          for (const k of ks) this.lit.delete(k);
+          this.emit();
+        }, t0 + (t + dur) * 1000),
+      );
+    }
+    this.trialTimers.push(setTimeout(() => this.stopTrial(false), t0 + end * 1000 + 50));
+    this.emit();
+  }
+
+  stopTrial(silence = true): void {
+    this.trialTimers.forEach(clearTimeout);
+    this.trialTimers = [];
+    if (silence) this.client.auditionStop();
+    this.trialPlaying = false;
+    this.lit.clear();
     this.emit();
   }
 

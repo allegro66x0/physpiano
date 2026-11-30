@@ -18,8 +18,9 @@
   駒自身のばね・抵抗は半陰的(台形)、弦からの力は陽的に与える。駒の質量は1格子点ぶんの
   弦の質量よりはるかに大きいので、この結合は安定(念のため render_note で条件を確認)。
 
-プリペアド(preps)は「すべての弦」に同じものを1つずつ置く(ゴムを各弦に挟む、
-ボルトを各弦に1個ずつ、のイメージ)。
+プリペアド(preps)は既定で「すべての弦」に同じものを1つずつ置く(ゴムを各弦に挟む、
+ボルトを各弦に1個ずつ、のイメージ)。Prep.strings(1 から数えた弦の番号の tuple)を書くと、その弦にだけ置く
+(実物の仕込み表と同じく、3 本のうち 2 本にゴム、1 本にだけボルト、など)。弦の本数より大きい番号は無視。
 """
 from __future__ import annotations
 
@@ -926,7 +927,7 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     velocity : ハンマーの速さ [m/s](0.5 = pp、2 = mf、5 = ff くらい)
     duration : 書き出す長さ [s]
     hold     : 鍵盤を離す時刻 [s](None なら鳴らしっぱなし)
-    preps    : Prep のリスト(すべての弦に1つずつ置かれる)
+    preps    : Prep のリスト(Prep.strings が None なら全弦に1つずつ、番号の tuple ならその弦にだけ)
     detune_cents : 各弦のデチューン [セント] のリスト(None なら unison_layout(f0))。
                    [0.0] にすると単弦。p.n_strings があればそれも尊重する
     bridge   : Bridge(None なら default_bridge(f0))
@@ -1034,6 +1035,8 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
             hammers.append((s, jh, wh, M_strike, K_soft * depth[s], p.alpha_H, 0.0, 0.0, True, beta_H,
                             y0, y0 - v * k))
         for q in preps:
+            if q.strings is not None and (s + 1) not in q.strings:
+                continue
             j, wq = loc(q.pos)
             for jj, ww in ((j, wq), (j + 1, 1.0 - wq)):
                 ga[s, jj] += ww * k**2 * q.K / (2 * cell)

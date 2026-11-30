@@ -216,6 +216,10 @@ def validate(doc) -> None:
         for i in range(1, len(pts)):
             if pts[i][0] < pts[i - 1][0]:
                 raise ProjectError("invalid_project", "ペダルの点は拍の昇順に並べる", f"/pedals/{name}/{i}/0")
+    bend = doc.get("bend") or []
+    for i in range(1, len(bend)):
+        if bend[i][0] < bend[i - 1][0]:
+            raise ProjectError("invalid_project", "ピッチベンドの点は拍の昇順に並べる", f"/bend/{i}/0")
     seen = {}
     for i, nt in enumerate(doc["notes"]):
         if nt["id"] in seen:
@@ -299,6 +303,13 @@ def pedal_value(points, beat: float) -> float:
     bs = [b for b, _ in pts]
     i = bisect.bisect_right(bs, beat) - 1
     return 0.0 if i < 0 else float(pts[i][1])
+
+
+def bend_seconds(points, tm: TempoMap):
+    """ピッチベンド [拍, セント] → ((秒, セント), ...)。同じ拍は後の点が勝つ。全部 0 なら ()(ベンドなしと同じ)。
+    点と点の間は直線、最初の点より前は最初の値、最後の点より後は最後の値(np.interp と同じ)。"""
+    pts = tuple((tm.sec(b), float(v)) for b, v in _last_wins(points or []))
+    return pts if any(v != 0.0 for _, v in pts) else ()
 
 
 def pedal_seconds(points, tm: TempoMap):
@@ -410,11 +421,12 @@ def prep_keys(pt) -> dict:
         items = []
         for s in pt.entries[m]:
             q = s.prep
-            it = {"object": s.object, "kind": s.kind, "pos": round(float(q.pos), 6)}
+            it = {"object": s.object, "kind": s.kind, "pos": round(float(q.pos), 6),
+                  "strings": "all" if s.strings is None else list(s.strings)}
             if s.kind == "rubber":
                 it.update(K=float(q.K), R=float(q.R))
             else:
-                it.update(mass=float(q.mass))
+                it.update(mass=float(q.mass), Kc=float(q.Kc), Rc=float(q.Rc), alpha=float(q.alpha))
                 if s.kind == "bolt":
                     it.update(gap=float(q.gap))
             items.append(it)
@@ -423,8 +435,15 @@ def prep_keys(pt) -> dict:
 
 
 def prep_numbers(preps) -> tuple:
-    """Prep の tuple → 数の tuple(キャッシュの鍵に使う)。"""
-    return tuple((q.pos, q.K, q.R, q.mass, q.Kc, q.Rc, q.gap, q.alpha) for q in preps)
+    """Prep の tuple → 数の tuple(キャッシュの鍵に使う)。弦の指定(Prep.strings)があれば最後に足す
+    (全弦 = None のときは以前と同じ形のまま)。"""
+    out = []
+    for q in preps:
+        t = (q.pos, q.K, q.R, q.mass, q.Kc, q.Rc, q.gap, q.alpha)
+        if getattr(q, "strings", None) is not None:
+            t = t + (tuple(q.strings),)
+        out.append(t)
+    return tuple(out)
 
 
 # ----------------------------------------------------------------------------
@@ -536,6 +555,7 @@ class Compiled:
     preps_sig: str | None = None
     mistune: tuple = (1.0, 0)       # 調律の狂い (instrument.mistune, mistune_seed)
     tone: tuple = ()                # 弦の音色のつまみ(read_tone)
+    bend: tuple = ()                # ピッチベンド ((秒, セント), ...)。() = なし(bend_seconds)
     extra: dict = field(default_factory=dict)
 
     def perform_notes(self):
@@ -599,5 +619,5 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
         gain_db=float(inst["gain_db"]), prep_table=pt,
         tuning_sig=tuple((k["key"], k["f0"]) for k in keys),
         preps_sig=None if doc["preparations"] is None else doc["preparations"]["toml"],
-        mistune=mis, tone=tone,
+        mistune=mis, tone=tone, bend=bend_seconds(doc.get("bend"), tm),
     )

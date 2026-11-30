@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { newProject, setFirstBpm, setFirstMeter } from "./model/project";
-import type { EditorStore, Snap } from "./store";
+import { newProject } from "./model/project";
+import { identifyTuning } from "./model/tuning";
+import { BPM_MAX, BPM_MIN, METER_DEN_MAX, METER_NUM_MAX, setMeterAt, setTempoAt } from "./model/timeline";
+import { SNAP_NOTES, type EditorStore } from "./store";
 import { PianoRoll } from "./ui/PianoRoll";
+import { TuningSelect } from "./ui/TuningSelect";
+import { QuantizePicker } from "./ui/QuantizePicker";
+import { PrepPanel } from "./ui/prep/PrepPanel";
+import { InstrumentPanel } from "./ui/instrument/InstrumentPanel";
 import type { RollController } from "./ui/rollController";
 import { applyTheme, COVERAGE_LABELS, currentTheme, NOTE_LABELS, type Theme } from "./ui/colors";
 import { forgetSaveHandle, openProjectFile, saveProjectFile } from "./ui/files";
@@ -10,12 +16,6 @@ function useStore(store: EditorStore): number {
   return useSyncExternalStore(store.subscribe, store.getVersion);
 }
 
-const SNAPS: { label: string; value: Snap }[] = [
-  { label: "1/4", value: 1 },
-  { label: "1/8", value: 0.5 },
-  { label: "1/16", value: 0.25 },
-  { label: "なし", value: null },
-];
 
 function fmtTime(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -63,13 +63,15 @@ function Position({ store }: { store: EditorStore }) {
 }
 
 /** 数の入力(Enter か、外に出たら確定) */
-function NumberField(props: { value: number; min: number; max: number; step?: number; width?: number; onCommit: (v: number) => void; title?: string }) {
-  const [text, setText] = useState(String(props.value));
-  useEffect(() => setText(String(props.value)), [props.value]);
+/** 数の入力(Enter か、外に出たら確定)。value が null なら空欄(選んだ音符の値がそろっていないとき) */
+function NumberField(props: { value: number | null; min: number; max: number; step?: number; width?: number; onCommit: (v: number) => void; title?: string }) {
+  const show = (v: number | null) => (v === null ? "" : String(v));
+  const [text, setText] = useState(show(props.value));
+  useEffect(() => setText(show(props.value)), [props.value]);
   const commit = () => {
     const v = Number(text);
-    if (Number.isFinite(v) && v >= props.min && v <= props.max) props.onCommit(v);
-    else setText(String(props.value));
+    if (text.trim() !== "" && Number.isFinite(v) && v >= props.min && v <= props.max) props.onCommit(v);
+    else setText(show(props.value));
   };
   return (
     <input
@@ -88,7 +90,7 @@ function NumberField(props: { value: number; min: number; max: number; step?: nu
           (e.target as HTMLInputElement).blur();
         }
         if (e.key === "Escape") {
-          setText(String(props.value));
+          setText(show(props.value));
           (e.target as HTMLInputElement).blur();
         }
       }}
@@ -98,19 +100,15 @@ function NumberField(props: { value: number; min: number; max: number; step?: nu
 
 function ConnBadge({ store }: { store: EditorStore }) {
   const s = store.conn;
-  const label = s === "connected" ? "エンジンに接続中" : s === "mock" ? "モック(偽のエンジン)" : s === "connecting" ? "接続しています…" : "切れた";
+  const label = s === "connected" ? "Engine" : s === "mock" ? "Mock" : s === "connecting" ? "Connecting" : "Offline";
+  const full = s === "connected" ? "エンジンに接続中" : s === "mock" ? "モック(偽のエンジン)" : s === "connecting" ? "接続しています" : "切れた";
   const st = store.status;
   return (
-    <span className={`conn conn-${s}`} title={store.connDetail || undefined}>
+    <span className={`conn conn-${s}`} title={`${full}${store.engineVersion ? ` ${store.engineVersion}` : ""}${store.connDetail ? ` — ${store.connDetail}` : ""}`}>
       <span className="dot" />
       {label}
-      {store.engineVersion && s !== "disconnected" ? <span className="dim"> {store.engineVersion}</span> : null}
       <span className="eta" title="残りの仕事の数と、全部済むまでの見込み(eta_s)">
-        {st.pending > 0
-          ? `残り ${st.pending} 件・約 ${st.eta_s === null ? "?" : st.eta_s.toFixed(1)} 秒`
-          : st.rev >= 0
-            ? "計算済み"
-            : ""}
+        {st.pending > 0 ? `${st.pending} · ${st.eta_s === null ? "?" : st.eta_s.toFixed(1)}s` : st.rev >= 0 ? "Ready" : ""}
       </span>
     </span>
   );
@@ -126,8 +124,81 @@ function ThemeSwitch({ store }: { store: EditorStore }) {
   };
   return (
     <div className="seg" title="配色">
-      <button className={theme === "paper" ? "on" : ""} onClick={() => pick("paper")}>白</button>
-      <button className={theme === "night" ? "on" : ""} onClick={() => pick("night")}>黒</button>
+      <button className={theme === "paper" ? "on" : ""} onClick={() => pick("paper")} title="紙">Light</button>
+      <button className={theme === "night" ? "on" : ""} onClick={() => pick("night")} title="夜">Dark</button>
+    </div>
+  );
+}
+
+/** 「ファイル」のプルダウン(新規・開く・保存・別名で保存・wav 書き出し) */
+function FileMenu({ store, onOpen }: { store: EditorStore; onOpen: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  const items: { label: string; key?: string; run: () => void; sep?: boolean }[] = [
+    {
+      label: "New",
+      run: () => {
+        if (store.project.notes.length && !confirm("いまのプロジェクトを閉じて新しく作りますか?(保存していない変更は消えます)")) return;
+        forgetSaveHandle();
+        store.replaceProject(newProject(), "project.json");
+      },
+    },
+    { label: "Open…", key: "Ctrl+O", run: onOpen },
+    { label: "Save", key: "Ctrl+S", run: () => void saveProjectFile(store), sep: true },
+    { label: "Save As…", key: "Ctrl+Shift+S", run: () => void saveProjectFile(store, true) },
+    { label: "Export WAV", run: () => store.exportWav(), sep: true },
+  ];
+  return (
+    <div className="menu" ref={ref}>
+      <button className={open ? "menu-button on" : "menu-button"} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        File
+      </button>
+      {open ? (
+        <div className="menu-list" role="menu">
+          {items.map((it) => (
+            <button
+              key={it.label}
+              role="menuitem"
+              className={it.sep ? "menu-item sep" : "menu-item"}
+              title={it.label === "Export WAV" ? "wav(32 bit float)をエンジンに書き出してもらう" : undefined}
+              onClick={() => {
+                setOpen(false);
+                it.run();
+              }}
+            >
+              <span>{it.label}</span>
+              {it.key ? <kbd>{it.key}</kbd> : null}
+            </button>
+          ))}
+          <div className="menu-file" title="開いているファイル">{store.fileName}</div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** 下段: ピアノロールの設定(上段のテンポ・拍子・音律は曲全体の設定) */
+function RollBar({ store }: { store: EditorStore }) {
+  useStore(store);
+  if (store.tab !== "roll") return null;
+  return (
+    <div className="subbar">
+      <QuantizePicker store={store} />
     </div>
   );
 }
@@ -135,86 +206,38 @@ function ThemeSwitch({ store }: { store: EditorStore }) {
 function Toolbar({ store, onOpen, roll }: { store: EditorStore; onOpen: () => void; roll: RollController | null }) {
   useStore(store);
   const p = store.project;
-  const sel = store.selectedNotes();
-  const firstTempo = store.tempo.segments[0];
-  const firstMeter = store.meter.segments[0];
-  const velValue = sel.length ? Math.round(sel.reduce((a, n) => a + n.vel, 0) / sel.length) : store.defaultVel;
+  // テンポ・拍子の欄は、開始位置(止まっているときの再生位置)で効いている点を編集する
+  const at = store.cursorBeat;
+  const bpmHere = store.tempo.bpmAt(at);
+  const barHere = store.meter.barAt(at);
   return (
     <header className="toolbar">
       <span className="mark">PHYSPIANO</span>
+      <FileMenu store={store} onOpen={onOpen} />
+      <div className="tabs" role="tablist">
+        <button role="tab" className={store.tab === "roll" ? "tab on" : "tab"} onClick={() => store.setTab("roll")} title="譜面(ピアノロール)">Roll</button>
+        <button role="tab" className={store.tab === "instrument" ? "tab on" : "tab"} onClick={() => store.setTab("instrument")} title="楽器(整音・調律の狂い・ハンマー・ダンパー・部屋・仕込み)">Instrument</button>
+        <button role="tab" className={store.tab === "prep" ? "tab on" : "tab"} onClick={() => store.setTab("prep")} title="プリペアド(弦に挟む物体を鍵ごと・弦ごとに)">Prep</button>
+      </div>
       <div className="group">
         <button className={store.playing ? "play on" : "play"} onClick={() => store.togglePlay()} title="再生 / 停止(Space)">
-          {store.playing ? "■ 停止" : "▶ 再生"}
+          {store.playing ? "■" : "▶"}
         </button>
         <button onClick={() => { store.seek(0); roll?.revealBeat(0); }} title="頭へ(Home)">⏮</button>
         <Position store={store} />
       </div>
       <div className="group">
-        <label>
-          テンポ
-          <NumberField value={firstTempo.bpm} min={1} max={1000} step={0.1} width={60} onCommit={(v) => store.apply(setFirstBpm(p, v))} title="4 分音符 / 分" />
+        <label title="開始位置で効いているテンポ(4 分音符 / 分)。途中で変えるときはテンポのトラックに点を置く">
+          Tempo
+          <NumberField value={bpmHere} min={BPM_MIN} max={BPM_MAX} step={0.1} width={60} onCommit={(v) => store.apply(setTempoAt(p, at, v))} />
         </label>
-        {store.tempo.segments.length > 1 ? <span className="warn" title="この画面ではテンポは一定。最初の点だけ変えます(ほかの点は残します)">変化 {store.tempo.segments.length} 点</span> : null}
-        <label>
-          拍子
-          <NumberField value={firstMeter.num} min={1} max={64} width={40} onCommit={(v) => store.apply(setFirstMeter(p, v, firstMeter.den))} />
+        <label title={`開始位置の小節(${barHere.bar} 小節目)で効いている拍子。分子・分母とも 1〜64 の整数。途中で変えるときは拍子のトラックに置く`}>
+          Meter
+          <NumberField value={barHere.num} min={1} max={METER_NUM_MAX} width={40} onCommit={(v) => store.apply(setMeterAt(p, barHere.bar, v, barHere.den))} />
           /
-          <select value={firstMeter.den} onChange={(e) => store.apply(setFirstMeter(p, firstMeter.num, Number(e.target.value)))}>
-            {[1, 2, 4, 8, 16, 32].map((d) => (
-              <option key={d} value={d}>{d}</option>
-            ))}
-          </select>
+          <NumberField value={barHere.den} min={1} max={METER_DEN_MAX} width={40} onCommit={(v) => store.apply(setMeterAt(p, barHere.bar, barHere.num, v))} />
         </label>
-        {store.meter.segments.length > 1 ? <span className="warn" title="途中の拍子の変更は残しています(この画面では最初の拍子だけ変えられます)">変化 {store.meter.segments.length} 点</span> : null}
-        <label>
-          吸着
-          <select value={store.snap === null ? "none" : String(store.snap)} onChange={(e) => store.setSnap(e.target.value === "none" ? null : (Number(e.target.value) as Snap))}>
-            {SNAPS.map((s) => (
-              <option key={s.label} value={s.value === null ? "none" : String(s.value)}>{s.label}</option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="group">
-        <label title={sel.length ? "選んだ音符の強さ(Alt + ホイールでも変えられる)" : "次に置く音符の強さ"}>
-          強さ{sel.length ? `(${sel.length} 個)` : "(次の音)"}
-          <input
-            type="range"
-            min={1}
-            max={127}
-            value={velValue}
-            onPointerDown={() => sel.length && store.beginGesture()}
-            onPointerUp={() => sel.length && store.endGesture()}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              if (sel.length) store.setSelectedVelocity(v);
-              else {
-                store.defaultVel = v;
-                store.emit();
-              }
-            }}
-          />
-          <span className="num">{velValue}</span>
-        </label>
-      </div>
-      <div className="group">
-        <button disabled={!store.history.canUndo} onClick={() => store.undo()} title="元に戻す(Ctrl+Z)">↶ 戻す</button>
-        <button disabled={!store.history.canRedo} onClick={() => store.redo()} title="やり直す(Ctrl+Y)">↷ やり直す</button>
-      </div>
-      <div className="group">
-        <button
-          onClick={() => {
-            if (store.project.notes.length && !confirm("いまのプロジェクトを閉じて新しく作りますか?(保存していない変更は消えます)")) return;
-            forgetSaveHandle();
-            store.replaceProject(newProject(), "project.json");
-          }}
-        >
-          新規
-        </button>
-        <button onClick={onOpen} title="JSON ファイルを開く(Ctrl+O)">開く</button>
-        <button onClick={() => void saveProjectFile(store)} title="JSON ファイルに保存(Ctrl+S)">保存</button>
-        <button onClick={() => void saveProjectFile(store, true)} title="別の名前で保存">別名</button>
-        <button onClick={() => store.exportWav()} title="wav(32 bit float)をエンジンに書き出してもらう">wav 書き出し</button>
+        <TuningSelect store={store} />
       </div>
       <div className="group right">
         <ConnBadge store={store} />
@@ -227,14 +250,14 @@ function Toolbar({ store, onOpen, roll }: { store: EditorStore; onOpen: () => vo
 function Legend() {
   return (
     <div className="legend">
-      <span className="dim">音符:</span>
+      <span className="dim">Notes</span>
       {(["waiting", "draft", "rendering", "strings_done", "silent", "unknown"] as const).map((s) => (
         <span key={s} className="chip">
           <i className={`note-${s}`} />
           {NOTE_LABELS[s]}
         </span>
       ))}
-      <span className="dim sep">帯:</span>
+      <span className="dim sep">Band</span>
       {(["draft", "stale", "final", "empty"] as const).map((s) => (
         <span key={s} className="chip">
           <i className={`cov-${s}`} />
@@ -247,19 +270,60 @@ function Legend() {
 
 const HELP: [string, string][] = [
   ["クリック / ドラッグ(何もないところ)", "音符を置く(右へドラッグで長さ)。置くと試聴"],
-  ["音符をドラッグ", "移動(左右 = 時刻、上下 = 鍵)。右の端をドラッグで長さ"],
+  ["音符をドラッグ", "移動(左右 = 時刻、上下 = 置ける高さ)。右の端をドラッグで長さ"],
   ["Shift / Ctrl + クリック", "選択に足す・外す。何もないところからドラッグで範囲選択"],
-  ["右クリック / Delete", "音符を消す"],
+  ["右ドラッグ", "範囲選択(Shift・Ctrl で今の選択に足す)。動かさずに離すと、その音符を選ぶ"],
+  ["Q / Delete", "選んだ音符を消す"],
+  ["D", "選んだ音符を、すぐ後ろに複製"],
+  ["Ctrl+C / Ctrl+X / Ctrl+V", "コピー / 切り取り / 再生位置に貼り付け"],
+  ["Z / X(Shift で 1 オクターブ)", "選んだ音符を、置ける高さで 1 段下・上"],
+  ["↑ / ↓(Shift で 1 ¢)", "選んだ音符を 1 段上・下"],
+  ["Alt + 置く / ドラッグ", "音律の格子を外して 1 ¢ 刻みの高さに置く"],
+  ["ホイール / Shift + ホイール(サイドホイール)", "上下 / 左右に送る"],
+  ["Ctrl + ホイール / Ctrl + Shift + ホイール(Ctrl + サイドホイール)", "縦 / 横の拡大縮小(マウスの位置を中心に)"],
   ["Alt + ホイール", "選んだ音符の強さ(Shift も押すと 1 ずつ)"],
-  ["ホイール / Shift + ホイール / Ctrl + ホイール", "上下 / 左右 / 横の拡大縮小"],
+  ["目盛りの上の細い帯", "ドラッグでループの範囲。クリックで入り切り"],
+  ["R / /", "ループの頭へ(なければ曲の頭へ)/ ループの入り切り"],
   ["上の目盛りをクリック", "再生位置を決める(再生中ならそこから)"],
+  ["テンポのトラック", "何もないところをクリックで点を置く。点を上下にドラッグで bpm、左右で位置。ダブルクリックで数を打つ。右クリックで消す"],
+  ["拍子のトラック", "小節をクリックで、その小節から拍子を変える(分子 / 分母を打つ)。印をダブルクリックで打ち直し、左右にドラッグで小節を動かす。右クリックで消す"],
+  ["下のレーン(左の列)", "「▾ レーン」でしまう・出す。「+」で足す。プルダウンで出すものを選び、「−」で引っ込める"],
   ["ペダルのレーン", "クリックで次の点まで、ドラッグで範囲を、その高さの値に。右ドラッグで 0"],
+  ["ベンドのレーン", "ドラッグでピッチベンドを塗る(真ん中の近くは 0)。右ドラッグで消す"],
+  ["E / 「SNAP」の文字", "吸着のオン・オフ(オンは赤い点)"],
+  ["1〜7", "吸着の音符: 全・2 分・4 分・8 分・16 分・32 分・64 分音符"],
+  ["Shift + 3 / 5 / 7、Shift + 1", "3・5・7 連符 / ストレート"],
   ["鍵盤をクリック", "その鍵を試聴"],
+  ["Ctrl + 鍵盤をクリック", "その鍵の弦を鍵盤の右に開いて、仕込んだ音を鳴らす。弦の上で右クリック = 物体を選んで置く(Shift で押した弦だけ)、物体の上で右クリック = 替える・外す、左ドラッグ = 位置。Ctrl を離すと閉じる。「PREP ↗」で PREP のタブへ"],
   ["Space / Home", "再生・停止 / 頭へ"],
   ["Ctrl+Z / Ctrl+Y", "元に戻す / やり直す"],
   ["Ctrl+A / Esc", "全部選ぶ / 選択を外す"],
   ["Ctrl+S / Ctrl+O", "保存 / 開く"],
 ];
+
+/** 下の帯の読み出し(マウスの下の高さ・時刻・音符)と、選んだ音符の強さ・セントの欄(試作と同じ) */
+function Readout({ store }: { store: EditorStore }) {
+  const sel = store.selectedNotes();
+  const same = (f: (n: (typeof sel)[number]) => number) => (sel.length && sel.every((n) => f(n) === f(sel[0])) ? f(sel[0]) : null);
+  return (
+    <div className="readout">
+      <span className="read">{store.readout || " "}</span>
+      {sel.length ? (
+        <span className="insp">
+          <span className="cap">{sel.length} sel</span>
+          <label title="選んだ音符の強さ(1〜127)">
+            Vel
+            <NumberField value={same((n) => n.vel)} min={1} max={127} width={52} onCommit={(v) => store.setSelectedVelocity(v)} />
+          </label>
+          <label title="選んだ音符の、鍵の高さからのずれ(−100〜+100 ¢)。音律の格子から外れた高さにもできる">
+            Cent
+            <NumberField value={same((n) => Math.round(n.cents * 10) / 10)} min={-100} max={100} step={0.1} width={60} onCommit={(v) => store.setSelectedCents(v)} />
+          </label>
+        </span>
+      ) : null}
+    </div>
+  );
+}
 
 function StatusBar({ store }: { store: EditorStore }) {
   useStore(store);
@@ -270,9 +334,9 @@ function StatusBar({ store }: { store: EditorStore }) {
   const last = store.log[store.log.length - 1];
   return (
     <footer className="statusbar">
-      <Legend />
+      {store.tab === "roll" ? <Readout store={store} /> : null}
       <div className="info">
-        <span>音符 {p.notes.length} 個{store.selection.size ? `・選択 ${store.selection.size}` : ""}</span>
+        <span title={`音律 ${identifyTuning(p).name}`}>{p.notes.length} notes</span>
         {hidden ? <span className="warn" title="音律の表にない鍵の音符(表示しない。保存では残す)">鳴らない鍵の音符 {hidden} 個</span> : null}
         <span className="dim">rev {store.client.rev}</span>
         <span className="dim">{store.fileName}</span>
@@ -281,10 +345,13 @@ function StatusBar({ store }: { store: EditorStore }) {
             {last.time} {last.text}
           </span>
         ) : null}
-        <button className="small" onClick={() => setHelp(!help)}>{help ? "操作の一覧を閉じる" : "操作の一覧"}</button>
+        <button className="small" onClick={() => setHelp(!help)} title={help ? "操作の一覧を閉じる" : "操作の一覧"} style={{ marginLeft: "auto" }}>
+          {help ? "×" : "?"}
+        </button>
       </div>
       {help ? (
         <div className="help">
+          <Legend />
           <table>
             <tbody>
               {HELP.map(([k, v]) => (
@@ -298,6 +365,21 @@ function StatusBar({ store }: { store: EditorStore }) {
         </div>
       ) : null}
     </footer>
+  );
+}
+
+/** 譜面と楽器のタブ。ピアノロールは外さずに隠す(スクロールなどの状態を残し、戻したときに正しい大きさで描く) */
+function Main({ store, onController }: { store: EditorStore; onController: (c: RollController | null) => void }) {
+  useStore(store);
+  const roll = store.tab === "roll";
+  return (
+    <div className="main">
+      <div className={roll ? "pane" : "pane hidden"}>
+        <PianoRoll store={store} onController={onController} />
+      </div>
+      <InstrumentPanel store={store} active={store.tab === "instrument"} />
+      <PrepPanel store={store} active={store.tab === "prep"} />
+    </div>
   );
 }
 
@@ -323,26 +405,78 @@ export function App({ store }: { store: EditorStore }) {
         return;
       }
       if (typing) return;
+      // どちらのタブでも効くもの: 元に戻す・やり直す・再生・頭へ
       if (mod && k === "z" && !e.shiftKey) {
         e.preventDefault();
         store.undo();
-      } else if (mod && (k === "y" || (k === "z" && e.shiftKey))) {
+        return;
+      }
+      if (mod && (k === "y" || (k === "z" && e.shiftKey))) {
         e.preventDefault();
         store.redo();
-      } else if (mod && k === "a") {
-        e.preventDefault();
-        store.selectAll();
-      } else if (e.key === "Delete" || e.key === "Backspace") {
-        e.preventDefault();
-        store.deleteSelected();
-      } else if (e.key === " ") {
+        return;
+      }
+      if (e.key === " ") {
         e.preventDefault();
         store.togglePlay();
-      } else if (e.key === "Escape") {
-        store.setSelection([]);
-      } else if (e.key === "Home") {
+        return;
+      }
+      if (e.key === "Home") {
         store.seek(0);
         roll?.revealBeat(0);
+        return;
+      }
+      // ここから先は譜面のタブだけ(楽器のタブで見えていない音符を消したり動かしたりしない)
+      if (store.tab !== "roll") return;
+      // 試作(docs/mockups/roll.html)と同じキー操作。Studio One に合わせた
+      if (mod && !e.altKey) {
+        if (k === "a") store.selectAll();
+        else if (k === "c") store.copySelected(false);
+        else if (k === "x") store.copySelected(true);
+        else if (k === "v") store.paste();
+        else return;
+        e.preventDefault();
+        return;
+      }
+      if (mod || e.altKey) return;
+      // 数字キー: 1〜7 = 全・2 分・4 分・8 分・16 分・32 分・64 分音符。Shift+3 / 5 / 7 = 連符、Shift+1 = ストレート
+      const digit = /^Digit([1-7])$/.exec(e.code);
+      if (digit) {
+        e.preventDefault();
+        const d = Number(digit[1]);
+        if (e.shiftKey) {
+          if (d === 1 || d === 3 || d === 5 || d === 7) store.setTuplet(d);
+        } else store.setSnapNote(SNAP_NOTES[d - 1]);
+        return;
+      }
+      if (k === "q" || e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        store.deleteSelected();
+      } else if (k === "d") {
+        e.preventDefault();
+        store.duplicateSelected();
+      } else if (k === "z" || k === "x") {
+        // Z・X: 置ける高さで 1 段下・上(Shift で 1 オクターブ)
+        e.preventDefault();
+        const dir = k === "x" ? 1 : -1;
+        store.transposeSelected(dir, e.shiftKey ? dir : 0);
+      } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        // ↑↓: 1 段(Shift で 1 ¢)
+        if (store.selection.size) {
+          e.preventDefault();
+          store.transposeSelected(e.key === "ArrowUp" ? 1 : -1, 0, e.shiftKey);
+        }
+      } else if (k === "r") {
+        store.toLoopStart();
+        roll?.revealBeat(store.cursorBeat);
+      } else if (e.key === "/") {
+        e.preventDefault();
+        store.toggleLoop();
+      } else if (k === "e") {
+        e.preventDefault();
+        store.toggleSnap();
+      } else if (e.key === "Escape") {
+        store.setSelection([]);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -357,7 +491,8 @@ export function App({ store }: { store: EditorStore }) {
   return (
     <div className="app">
       <Toolbar store={store} onOpen={() => fileRef.current?.click()} roll={roll} />
-      <PianoRoll store={store} onController={onController} />
+      <RollBar store={store} />
+      <Main store={store} onController={onController} />
       <StatusBar store={store} />
       <input
         ref={fileRef}

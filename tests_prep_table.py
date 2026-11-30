@@ -110,9 +110,13 @@ def test_user_presets():
 
 def test_strings_field():
     tab = parse_prep_table('[[prep]]\nkeys = "C4"\nobject = "bolt"\nstrings = [3, 1]\n')
-    assert tab.entries[60][0].strings == (1, 3)
-    assert len(tab.notices) == 1 and "全弦" in tab.notices[0]  # いまは全弦に置く、と注意が出る
-    assert tab.preps(60) == (PRESETS["bolt"].to_prep(),)
+    assert tab.entries[60][0].strings == (1, 3) and tab.entries[60][0].prep.strings == (1, 3)
+    assert tab.notices == []          # C4 は 3 本なので注意なし(弦ごとの指定は render_note が効かせる)
+    # 弦の本数より大きい番号は注意(E2 は 2 本)。無視して読める
+    t2 = parse_prep_table('[[prep]]\nkeys = "E2"\nobject = "bolt"\nstrings = [3]\n')
+    assert len(t2.notices) == 1 and "E2" in t2.notices[0]
+    from dataclasses import replace
+    assert tab.preps(60) == (replace(PRESETS["bolt"].to_prep(), strings=(1, 3)),)
     assert parse_prep_table('[[prep]]\nkeys = "C4"\nobject = "bolt"\nstrings = "all"\n').notices == []
 
 
@@ -162,7 +166,7 @@ def test_example_tables():
     assert all(q.mass > 0 and q.gap == 0 for qs in bass.mapping.values() for q in qs)  # 重りだけ
     assert len(bass.preps(36)) == 2 and len(bass.preps(37)) == 1
     tre = load_prep_table(PR / "muted_treble.toml")
-    assert sorted(tre.entries) == list(range(72, 97)) and len(tre.notices) == 1
+    assert sorted(tre.entries) == list(range(72, 97)) and tre.notices == []
     for p in PR.glob("*.toml"):
         load_prep_table(p)
 

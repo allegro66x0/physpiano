@@ -1,0 +1,25 @@
+# 重さ比べ。C3〜B3 の 12 鍵に同じ重りを固定し、重さだけを 0.5 g〜15 g に大きくした。
+# 重いほど倍音が整数倍から大きくずれて、鐘のような音、音程の下がった音になる。
+# 位置 pos は弦の長さに対する割合 x/L(0 = 鍵盤側、1 = 駒)。ハンマーは約 0.12。
+# strings は挟む弦(1 から数える。低くずらした弦から順)。省くと全弦。
+# 書式は prep_table.py の docstring。確認: python prep_table.py preps/<この表>.toml
+
+name = "重さ比べ"
+category = "sample"
+summary = "C3〜B3 で重りの重さだけ 0.5〜15 g"
+description = "同じ重り(ネジ)の重さだけを鍵ごとに変えた比べ用の表。C3 から順に弾いて聴き比べる"
+
+prep = [
+  { keys = "C3", object = "weight", pos = 0.23, mass = 0.0005 },   # 0.5 g
+  { keys = "C#3", object = "weight", pos = 0.23, mass = 0.000681 },   # 0.7 g
+  { keys = "D3", object = "weight", pos = 0.23, mass = 0.000928 },   # 0.9 g
+  { keys = "Eb3", object = "weight", pos = 0.23, mass = 0.00126 },   # 1.3 g
+  { keys = "E3", object = "weight", pos = 0.23, mass = 0.00172 },   # 1.7 g
+  { keys = "F3", object = "weight", pos = 0.23, mass = 0.00235 },   # 2.3 g
+  { keys = "F#3", object = "weight", pos = 0.23, mass = 0.0032 },   # 3.2 g
+  { keys = "G3", object = "weight", pos = 0.23, mass = 0.00435 },   # 4.4 g
+  { keys = "Ab3", object = "weight", pos = 0.23, mass = 0.00593 },   # 5.9 g
+  { keys = "A3", object = "weight", pos = 0.23, mass = 0.00808 },   # 8.1 g
+  { keys = "Bb3", object = "weight", pos = 0.23, mass = 0.011 },   # 11.0 g
+  { keys = "B3", object = "weight", pos = 0.23, mass = 0.015 },   # 15.0 g
+]

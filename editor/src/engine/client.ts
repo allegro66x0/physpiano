@@ -20,6 +20,7 @@ import type {
   HostMsg,
   KeyInfo,
   NoteState,
+  PrepsKeysMsg,
   TransportMsg,
 } from "./messages";
 import { PROTOCOL } from "./messages";
@@ -39,6 +40,7 @@ export type ClientEvent =
   | { type: "hello"; msg: HelloOkMsg }
   | { type: "status"; status: StatusView }
   | { type: "keys"; keys: KeyInfo[] }
+  | { type: "preps"; msg: PrepsKeysMsg }
   | { type: "load"; project: Project; rev: number }
   | { type: "transport"; msg: TransportMsg }
   | { type: "host"; msg: HostMsg }
@@ -162,6 +164,10 @@ export class EngineClient {
       case "tuning.keys":
         this.opts.onEvent({ type: "keys", keys: msg.keys });
         break;
+      case "preps.keys":
+        // rev が違っても捨てない(次の preps.keys が来るまで有効。tuning.keys と同じ扱い)
+        this.opts.onEvent({ type: "preps", msg });
+        break;
       case "status": {
         if (msg.rev !== this.rev) return; // 古い版の報告は捨てる
         const notes = msg.full ? { ...msg.notes } : { ...this.status.notes, ...msg.notes };
@@ -245,8 +251,8 @@ export class EngineClient {
     return this.send({ type: "transport.stop" });
   }
 
-  audition(key: number, cents: number, vel: number, len_s: number): void {
-    this.send({ type: "audition", key, cents, vel, len_s });
+  audition(key: number, cents: number, vel: number, len_s: number, final = false): void {
+    this.send(final ? { type: "audition", key, cents, vel, len_s, final } : { type: "audition", key, cents, vel, len_s });
   }
 
   auditionStop(): void {

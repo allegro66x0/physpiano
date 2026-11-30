@@ -63,7 +63,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | sympathetic.py | 共鳴弦(弾いていない弦を倍音ごとの共振器で表し、駒と双方向に結合)。出力はペダルで増えた分だけ |
 | perform.py | 演奏(音の並び + サスティンペダル)を書き出す。`Note(t, f0, vel, dur)`、ペダルは (時刻, 0〜1) |
 | midi_io.py / render_midi.py | MIDI(ノート + CC64・CC66・CC67)を読んで書き出す。`python render_midi.py song.mid out.wav --start 0 --end 20` |
-| tuning.py | Scala の音律(.scl)と鍵盤の割り当て(.kbm)→ 鍵ごとの周波数。`scales/` に例(12・19 平均律、1/4 コンマ・ミーントーン、5 限界の純正律、A4 = 440 Hz の .kbm)。確認は `python tests_tuning.py` |
+| tuning.py | Scala の音律(.scl)と鍵盤の割り当て(.kbm)→ 鍵ごとの周波数。`scales/` に例(12・19・24 平均律、1/4 コンマ・ミーントーン、5 限界の純正律、A4 = 440 Hz の .kbm)。確認は `python tests_tuning.py` |
 | stretch_lab.py / tests_stretch.py | ストレッチ調律の測定・聴き比べ(`out/stretch/report.md`)/ 確認 |
 | prep_table.py | プリペアドピアノの仕込み表(TOML)→ 鍵ごとの `Prep`。`preps/` に例。確認は `python tests_prep_table.py` |
 | tests_speed.py | 高速化の前後で音が変わっていないことの確認と、前後の時間 |
@@ -112,24 +112,33 @@ python tests_stretch.py    # 確認
 ```
 python render_midi.py song.mid out.wav --prep preps/cage_mid.toml [--scl scales/19edo.scl]
 python prep_table.py preps/cage_mid.toml   # 表の中身を鍵ごとに一覧(引数なしでプリセットの一覧)
+python prep_table.py --objects-json         # 物体のプリセットの一覧 preps/objects.json を書き出す(画面が読む。PRESETS を変えたら)
+python tests_prep_strings.py                # 弦ごとの指定・objects.json・全部の表・仕込んだ音の試聴の確認
 ```
 
 ```toml
 name = "ケージ風"
+category = "piece"                                 # basic(一般的)/ piece(有名曲風)/ sample(音のサンプル)。省くと basic
+summary = "中音域にボルトとゴム"                   # 一覧に出す短い説明(省略可)
 presets.loose = { base = "bolt", gap = 6e-5 }      # 自分のプリセット(省略可)
 prep = [
   { keys = "D3", object = "bolt", pos = 0.15 },    # pos = 弦の長さに対する割合 x/L(0 = 鍵盤側、1 = 駒)
   { keys = ["F3", 60, "A2-C3"], object = "rubber" },  # 省いた値はプリセットのまま
   { keys = "G4", object = "screw", mass = 6e-3 },  # パラメータを書けば上書き
+  { keys = "C4", object = "rubber", strings = [1, 2] },  # 弦を選ぶ(1 から。省くと全弦)
 ]
 ```
 
 - 鍵: MIDI 番号、音名(C4 = 60、F#3、Bb2)、範囲(C2-B2、両端を含む)、そのリスト。1つの鍵に何行当たっても全部付く。
-- 物体: ゴム(K, R)・重り(mass, Kc, Rc, alpha)・ボルト(+ gap)。プリセットは rubber / rubber_soft / rubber_hard / felt / weight(= screw)/ screw_light / screw_heavy / bolt / bolt_loose / washer。単位は `params.Prep` と同じ。
+- 物体: ゴム(K, R)・重り(mass, Kc, Rc, alpha)・ボルト(+ gap)。プリセットは rubber / rubber_soft / rubber_hard / felt / weight(= screw)/ screw_light / screw_heavy / bolt / bolt_loose / washer / nut(ナット)/ paper_clip(クリップ)/ eraser(消しゴム)/ weather_strip(すき間テープ)/ coin(硬貨)/ harmonic(指で軽く触れる。1/2・1/3 に置くとハーモニクス)。単位は `params.Prep` と同じ。一覧は `preps/objects.json`(日本語の短い名前 label つき)。
 - 物体は鍵に付く(周波数ではない)。`--scl` で音律を変えても、同じ鍵に同じものが同じ x/L に挟まる。
-- `strings = [2, 3]` で弦を指定できるが、いまの `strings.render_note` は全弦に同じものを置くので、まだ効かない(注意が出る)。
+- `strings = [2, 3]` で弦を指定する(1 から、低くずらした弦から順。`Prep.strings` → `strings.render_note` がその弦にだけ置く)。弦の本数は A0〜D#1 が 1 本、E1〜F2 が 2 本、F#2 から上が 3 本(`params.n_strings_for`)。本数より大きい番号は無視して、読み込むと注意が出る。全弦(省く・"all")の表は以前とビット単位で同じ音。
 - 書き間違い(知らない種類・項目、範囲外の位置や値)はファイル名と何番目の仕込みかを付けたエラーになる。書式の詳細は `prep_table.py` の docstring。
-- `preps/`: `cage_mid.toml`(中音域にボルト・ネジ・ゴム)、`bass_weights.toml`(低音に重りだけ)、`muted_treble.toml`(高音を消音 + ワッシャー)。
+- `preps/` のプリセット(エディタの PREP のタブ・楽器のタブの「Prep」で選ぶ。エンジンが `/preps/index.json` に category つきで並べる):
+  - basic(一般的): `basic_rubber_mute`(全鍵ゴム)・`basic_bolt_buzz`(中音域ボルト)・`basic_gamelan_screws`(ネジでガムラン風)・`basic_felt_mute`(フェルトで消音)・`basic_harmonics`(ハーモニクス)・`bass_weights`(低音に重り)・`muted_treble`(高音の消音 + ワッシャー)
+  - piece(有名曲風): `piece_bacchanale_style`(ケージ「バッカナール」風)・`piece_sonatas_style`(「ソナタとインターリュード」風)・`piece_perilous_night_style`(「危険な夜」風)・`piece_hauschka_style`(Hauschka 風)・`cage_mid`(ケージ風・中音域)。**どれも音域・物体・弦の選び方の傾向をまねた近似で、楽譜の仕込み表の写しではない**(著作権が切れていないため)
+  - sample(音のサンプル。順に弾いて聴き比べる): `sample_bolt_gap`(ボルトの遊び 10〜300 µm)・`sample_rubber_position`(ゴムの位置 0.05〜0.5)・`sample_mass`(重り 0.5〜15 g)・`sample_objects`(物体の一覧。白鍵に 1 種類ずつ)
+- エディタの試聴で仕込んだ音を聴くときは `audition` に `"final": true` を付ける(エンジンがその鍵の弦をその場で計算する。下書きには仕込みが入らないため)。
 
 ## エディタ用のエンジン(`python -m engine`)
 
@@ -139,6 +148,7 @@ prep = [
 python -m engine                       # 127.0.0.1:47110(空いていなければ次、だめなら OS が選ぶ)で HTTP + WebSocket
 python -m engine --fs 48000 --threads 8 --no-audio --allow-origin http://127.0.0.1:5173
 python tests_engine.py [--bench]       # 確認(と速さ)
+python tests_bend.py [--bench]         # ピッチベンド(project.bend)の確認(と速さ)
 ```
 
 - 起動すると画面の URL(`http://127.0.0.1:<port>/?port=…&token=…`)を表示し、

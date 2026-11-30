@@ -3,6 +3,8 @@
 # 書式は prep_table.py の docstring。確認: python prep_table.py preps/cage_mid.toml
 
 name = "ケージ風(中音域)"
+category = "piece"
+summary = "中音域にボルト・ネジ・ゴムを散らす(ケージ風の近似)"
 description = "中音域の白鍵・黒鍵にボルトとゴムを散らした表。鍵ごとに鳴り方が違う"
 
 # 自分のプリセット: bolt を元に、遊びだけ大きく。

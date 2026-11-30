@@ -50,19 +50,19 @@ const PALETTES: Record<Theme, Palette> = {
 export const PIX_FONT = "'DotGothic16', 'Yu Gothic UI', monospace";
 
 export const NOTE_LABELS: Record<NoteState | "unknown", string> = {
-  silent: "鳴らせない",
-  waiting: "順番待ち(まだ鳴らない)",
-  draft: "下書きで鳴る",
-  rendering: "弦を計算中",
-  strings_done: "弦の計算済み",
-  unknown: "未報告",
+  silent: "Silent",
+  waiting: "Queued",
+  draft: "Draft",
+  rendering: "Rendering",
+  strings_done: "Done",
+  unknown: "—",
 };
 
 export const COVERAGE_LABELS: Record<CoverageState, string> = {
-  empty: "無音",
-  draft: "下書き",
-  stale: "前の版の本番",
-  final: "本番",
+  empty: "Empty",
+  draft: "Draft",
+  stale: "Stale",
+  final: "Final",
 };
 
 /** 音符の描き方 = status の状態(§4.3)。色を増やさず、塗り・枠・点線で分ける */

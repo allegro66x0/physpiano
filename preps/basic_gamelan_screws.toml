@@ -1,0 +1,20 @@
+# ネジを固定して倍音を整数倍からずらす。ガムランや鐘のような金属音。
+# 白鍵と黒鍵で重さを変え、隣り合う鍵の響きが混ざらないようにした。
+# 位置 pos は弦の長さに対する割合 x/L(0 = 鍵盤側、1 = 駒)。ハンマーは約 0.12。
+# strings は挟む弦(1 から数える。低くずらした弦から順)。省くと全弦。
+# 書式は prep_table.py の docstring。確認: python prep_table.py preps/<この表>.toml
+
+name = "ネジでガムラン風"
+category = "basic"
+summary = "C3〜C6 にネジ。鐘のような金属音"
+description = "中音域から高音域の弦にネジ(遊びのない重り)を固定する。黒鍵は大きいネジ"
+
+prep = [
+  { keys = "C3-B3", object = "screw", pos = 0.23, strings = [1, 2] },
+  { keys = "C4-B5", object = "screw_light", pos = 0.21, strings = [1, 2] },
+  { keys = "C#3", object = "screw_heavy", pos = 0.26, strings = [1, 2] },
+  { keys = "F#3", object = "screw_heavy", pos = 0.25, strings = [1, 2] },
+  { keys = "C#4", object = "screw_heavy", pos = 0.24, strings = [1, 2] },
+  { keys = "F#4", object = "screw_heavy", pos = 0.22, strings = [1, 2] },
+  { keys = "C6", object = "coin", pos = 0.2 },
+]

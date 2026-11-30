@@ -54,13 +54,26 @@ export class MockSynth {
   /**
    * 1 音を鳴らす。start・release は AudioContext の時刻(秒)。
    * release が null なら自然に減衰して消える。
+   * bend: ピッチベンドの折れ線 [AudioContext の時刻, セント](時刻の昇順)。点の間は直線、前後は端の値
    */
-  voice(f0: number, vel: number, start: number, release: number | null): Voice | null {
+  voice(f0: number, vel: number, start: number, release: number | null, bend?: readonly (readonly [number, number])[]): Voice | null {
     const ctx = this.ensure();
     if (!ctx || !this.master || !this.wave) return null;
     const osc = ctx.createOscillator();
     osc.setPeriodicWave(this.wave);
     osc.frequency.value = f0;
+    if (bend && bend.length) {
+      // 鳴りはじめの値を置き、そのあとの折れ点へ直線で
+      let c0 = bend[0][1];
+      for (let i = 1; i < bend.length; i++) {
+        const [ta, ca] = bend[i - 1];
+        const [tb, cb] = bend[i];
+        if (start >= tb) c0 = cb;
+        else if (start > ta) c0 = ca + ((cb - ca) * (start - ta)) / (tb - ta);
+      }
+      osc.detune.setValueAtTime(c0, start);
+      for (const [t, c] of bend) if (t > start) osc.detune.linearRampToValueAtTime(c, t);
+    }
     const lp = ctx.createBiquadFilter();
     lp.type = "lowpass";
     lp.frequency.value = Math.min(18000, f0 * (2 + (vel / 127) * 10));

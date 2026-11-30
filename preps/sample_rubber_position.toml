@@ -1,0 +1,26 @@
+# ゴムの位置比べ。C3〜C4 の 13 鍵に同じゴムを置き、位置だけを 0.05(鍵盤側)〜0.5(真ん中)に動かした。
+# その点が節になる倍音は残り、腹になる倍音は消える。1/2・1/3・1/4 のあたりで響きが大きく変わる。
+# 位置 pos は弦の長さに対する割合 x/L(0 = 鍵盤側、1 = 駒)。ハンマーは約 0.12。
+# strings は挟む弦(1 から数える。低くずらした弦から順)。省くと全弦。
+# 書式は prep_table.py の docstring。確認: python prep_table.py preps/<この表>.toml
+
+name = "ゴムの位置比べ"
+category = "sample"
+summary = "C3〜C4 で位置だけ 0.05〜0.5"
+description = "同じゴムの位置 x/L だけを鍵ごとに変えた比べ用の表。C3 から順に弾いて聴き比べる"
+
+prep = [
+  { keys = "C3", object = "rubber", pos = 0.05 },   # x/L = 0.050
+  { keys = "C#3", object = "rubber", pos = 0.0875 },   # x/L = 0.087
+  { keys = "D3", object = "rubber", pos = 0.125 },   # x/L = 0.125
+  { keys = "Eb3", object = "rubber", pos = 0.1625 },   # x/L = 0.163
+  { keys = "E3", object = "rubber", pos = 0.2 },   # x/L = 0.200
+  { keys = "F3", object = "rubber", pos = 0.2375 },   # x/L = 0.237
+  { keys = "F#3", object = "rubber", pos = 0.275 },   # x/L = 0.275
+  { keys = "G3", object = "rubber", pos = 0.3125 },   # x/L = 0.312
+  { keys = "Ab3", object = "rubber", pos = 0.35 },   # x/L = 0.350
+  { keys = "A3", object = "rubber", pos = 0.3875 },   # x/L = 0.387
+  { keys = "Bb3", object = "rubber", pos = 0.425 },   # x/L = 0.425
+  { keys = "B3", object = "rubber", pos = 0.4625 },   # x/L = 0.463
+  { keys = "C4", object = "rubber", pos = 0.5 },   # x/L = 0.500
+]

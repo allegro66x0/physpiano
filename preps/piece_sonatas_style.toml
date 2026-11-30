@@ -1,0 +1,48 @@
+# ケージ「ソナタとインターリュード」(1946〜48)風の近似。原曲の表の写しではない。
+# 低音から高音の手前まで 30 鍵ほどに、ネジ・ボルト・ナット・ゴム・消しゴムを弦を選んで挟む。1 鍵に 2 つのところもある。
+# 楽譜の仕込み表は著作権が切れていないので写していない。音域・物体の種類・弦の選び方・位置の傾向だけをまねた近似
+# 位置 pos は弦の長さに対する割合 x/L(0 = 鍵盤側、1 = 駒)。ハンマーは約 0.12。
+# strings は挟む弦(1 から数える。低くずらした弦から順)。省くと全弦。
+# 書式は prep_table.py の docstring。確認: python prep_table.py preps/<この表>.toml
+
+name = "ソナタとインターリュード風"
+category = "piece"
+summary = "30 鍵ほどに金属とゴムを弦を選んで挟む"
+description = "ケージ「ソナタとインターリュード」風の近似。原曲の表の写しではない。金属のビビりとこもったゴムが鍵ごとに入れ替わる"
+
+prep = [
+  { keys = "D2", object = "nut", pos = 0.2, strings = [1, 2] },
+  { keys = "E2", object = "bolt", pos = 0.19, strings = [1, 2] },
+  { keys = "G2", object = "coin", pos = 0.22, strings = [2, 3] },
+  { keys = "A2", object = "screw_heavy", pos = 0.21, strings = [1, 2] },
+  { keys = "B2", object = "bolt_loose", pos = 0.18, strings = [2, 3] },
+  { keys = "C3", object = "screw", pos = 0.23, strings = [1, 2] },
+  { keys = "D3", object = "bolt", pos = 0.17, strings = [2, 3] },
+  { keys = "Eb3", object = "rubber", pos = 0.31, strings = [1, 2] },
+  { keys = "F3", object = "screw_light", pos = 0.22, strings = [2, 3] },
+  { keys = "G3", object = "bolt", pos = 0.16, strings = [1, 2] },
+  { keys = "Ab3", object = "eraser", pos = 0.29, strings = [2, 3] },
+  { keys = "A3", object = "screw", pos = 0.24, strings = [1, 2] },
+  { keys = "B3", object = "washer", pos = 0.15, strings = [2, 3] },
+  { keys = "C4", object = "nut", pos = 0.21, strings = [1, 2] },
+  { keys = "C#4", object = "rubber_hard", pos = 0.25, strings = [2, 3] },
+  { keys = "D4", object = "screw_light", pos = 0.2, strings = [1, 2] },
+  { keys = "E4", object = "bolt", pos = 0.18, strings = [2, 3] },
+  { keys = "F4", object = "eraser", pos = 0.3, strings = [1, 2] },
+  { keys = "F#4", object = "screw", pos = 0.22, strings = [2, 3] },
+  { keys = "G4", object = "washer", pos = 0.14, strings = [1, 2] },
+  { keys = "A4", object = "rubber", pos = 0.28, strings = [2, 3] },
+  { keys = "Bb4", object = "screw_light", pos = 0.21, strings = [1, 2] },
+  { keys = "B4", object = "bolt", pos = 0.15, strings = [2, 3] },
+  { keys = "G3", object = "rubber_soft", pos = 0.38, strings = [3] },   # 重ねる
+  { keys = "C4", object = "rubber", pos = 0.4, strings = [3] },   # 重ねる
+  { keys = "E4", object = "weather_strip", pos = 0.36, strings = [1] },   # 重ねる
+  { keys = "C5", object = "rubber", pos = 0.27, strings = [1, 2] },
+  { keys = "D5", object = "rubber", pos = 0.27, strings = [1, 2] },
+  { keys = "E5", object = "rubber", pos = 0.27, strings = [1, 2] },
+  { keys = "F5", object = "eraser", pos = 0.27, strings = [1, 2] },
+  { keys = "G5", object = "eraser", pos = 0.27, strings = [1, 2] },
+  { keys = "A5", object = "eraser", pos = 0.27, strings = [1, 2] },
+  { keys = "B5", object = "eraser", pos = 0.27, strings = [1, 2] },
+  { keys = "C6", object = "rubber", pos = 0.27, strings = [1, 2] },
+]

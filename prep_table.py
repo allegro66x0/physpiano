@@ -4,6 +4,7 @@
     tab.preps(62)          # → (Prep(...), ...)。何も仕込んでいない鍵は ()
     tab.mapping            # {MIDI 番号: (Prep, ...)}
     python prep_table.py preps/cage_mid.toml      # 表の中身を鍵ごとに一覧する(書いた表の確認用)
+    python prep_table.py --objects-json           # 物体のプリセットの一覧を preps/objects.json に書き出す(画面が読む)
     python render_midi.py song.mid out.wav --prep preps/cage_mid.toml
 
 実物のプリペアドピアノ(ケージなど)と同じく、物体は「鍵」に付く。周波数ではない。
@@ -19,6 +20,8 @@
 
   例:
     name = "ケージ風(中音域)"          # 表の名前(省略可)
+    category = "piece"                  # 種類(省略可): "basic"(一般的)/ "piece"(有名曲風)/ "sample"(音のサンプル)
+    summary = "..."                     # 一覧に出す短い説明(省略可)
     description = "..."                 # 説明(省略可)
 
     # 自分のプリセット(省略可)。base の値を元に、書いたものだけ変える
@@ -55,11 +58,10 @@
 
 ■ 複弦(1音 2〜3 本)
   実物では弦ごとに違うもの(1本だけにボルト、2本にゴム、など)を挟むので、strings で弦を指定できる。
-  ただし今の strings.render_note は preps を「すべての弦」に同じように置く作りで、弦ごとの指定に
-  対応していない。そのため strings を書いても(読み込みと検査はするが)いまは全弦に置かれる。
-  "all" 以外を書いた表を読むと PrepTable.notices に注意が1つ入る(render_midi.py が表示する)。
-  render_note が対応したら、PrepSpec.strings をそのまま渡せばよいように取っておく。弦の本数は鍵の周波数で決まる(E1 未満 1本、G2 未満 2本、
-  それより上 3本)ので、音律によって存在しない弦番号もあり得る。そこは検査しない。
+  番号は 1 から、低くずらした弦から順(strings.unison_layout の並び)。Prep.strings に入り、
+  strings.render_note がその弦にだけ置く。弦の本数は鍵の周波数で決まる(params.n_strings_for。
+  12 平均律で A0〜D#1 は 1 本、E1〜F2 は 2 本、F#2 から上は 3 本)。本数より大きい番号は無視される(12 平均律で数えて、そうなる鍵があれば notices に注意を入れる。
+  音律を変えると本数が変わることもあるので、エラーにはしない)。
 
 書式の間違い(知らない項目・種類・プリセット、範囲外の位置や値、読めない音名)は PrepTableError
 (ValueError)にして、ファイル名・何行目の仕込みか・どう直せばよいかを書く。
@@ -71,7 +73,7 @@ import math
 import re
 import sys
 import tomllib
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 
 from params import Prep
@@ -129,6 +131,25 @@ PRESETS: dict[str, Preset] = {
                    "ボルトのビビり。ジャリッとした雑音"),
     "bolt_loose": Preset("bolt", 0.17, {"mass": 3e-3, "Kc": 2e5, "Rc": 0.02, "gap": 1e-4}, "遊びの大きいボルト"),
     "washer": Preset("bolt", 0.17, {"mass": 5e-4, "Kc": 1e5, "Rc": 0.01, "gap": 2e-5}, "軽いワッシャー。細かいビビり"),
+    # 2026-11-30 に足したもの(音を聴く前の、物理として妥当な目安の値)
+    "nut": Preset("bolt", 0.17, {"mass": 5e-3, "Kc": 3e5, "Rc": 0.03, "gap": 4e-5},
+                  "ナット。ボルトより重く、低めのビビり"),
+    "paper_clip": Preset("bolt", 0.15, {"mass": 4e-4, "Kc": 8e4, "Rc": 0.01, "gap": 1.5e-4},
+                         "クリップ。軽くて遊びが大きい。チリチリした雑音"),
+    "eraser": Preset("rubber", 0.3, {"K": 1.2e4, "R": 1.4}, "消しゴム。ゴムとフェルトの間。こもって短い"),
+    "weather_strip": Preset("rubber", 0.3, {"K": 5e3, "R": 0.9}, "すき間テープ(スポンジ)。柔らかく、こもり方が弱い"),
+    "coin": Preset("weight", 0.2, {"mass": 7e-3, "Kc": 6e5, "Rc": 0.06}, "硬貨を挟む。重く固定した金属。音程が下がり鐘のよう"),
+    "harmonic": Preset("rubber", 0.5, {"K": 600.0, "R": 3.0},
+                       "指で軽く触れる。その点に節のある倍音だけが残る(1/2 でオクターブ上、1/3 で 12 度上のハーモニクス)"),
+}
+
+# 物体の短い名前(画面の一覧)
+LABELS = {
+    "rubber": "ゴム", "rubber_soft": "柔らかいゴム", "rubber_hard": "硬いゴム", "felt": "フェルト",
+    "weight": "重り", "screw": "ネジ", "screw_light": "小さいネジ", "screw_heavy": "大きいネジ",
+    "bolt": "ボルト", "bolt_loose": "ゆるいボルト", "washer": "ワッシャー",
+    "nut": "ナット", "paper_clip": "クリップ", "eraser": "消しゴム", "weather_strip": "すき間テープ",
+    "coin": "硬貨", "harmonic": "ハーモニクス",
 }
 # 種類の名前(rubber / weight / bolt)はそのままプリセットの名前でもある
 
@@ -214,7 +235,7 @@ class PrepSpec:
     object: str                     # プリセットの名前
     kind: str                       # rubber / weight / bolt
     prep: Prep
-    strings: tuple | None = None    # None = 全弦。いまは render_note が非対応なので常に全弦に置かれる
+    strings: tuple | None = None    # None = 全弦。番号の tuple ならその弦にだけ(prep.strings にも同じものが入る)
     row: int = 0                    # 表の何番目の [[prep]] か(1 から)
 
 
@@ -226,6 +247,8 @@ class PrepTable:
     source: str = "<文字列>"
     description: str = ""
     notices: list = field(default_factory=list)  # 読めたが効かない指定などの注意(表示は呼び出し側で)
+    category: str = "basic"         # "basic" / "piece" / "sample"(画面の一覧で分ける)
+    summary_text: str = ""          # 表に書いた短い説明(summary)
 
     def preps(self, key: int) -> tuple[Prep, ...]:
         """鍵(MIDI 番号)に仕込んだ物体。何もなければ ()。perform.Note(preps=...) にそのまま渡せる。"""
@@ -346,7 +369,8 @@ def _parse_presets(raw, source) -> dict[str, Preset]:
     return presets
 
 
-_TOP = ("name", "description", "presets", "prep")
+_TOP = ("name", "description", "presets", "prep", "category", "summary")
+CATEGORIES = ("basic", "piece", "sample")
 _ROW = ("keys", "object", "pos", "strings", "note") + _ALL_PARAMS
 
 
@@ -360,13 +384,16 @@ def parse_prep_table(data, source="<文字列>") -> PrepTable:
     for k in data:
         if k not in _TOP:
             raise _unknown(source, k, _TOP, "項目")
+    category = str(data.get("category", "basic"))
+    if category not in CATEGORIES:
+        raise _unknown(source, category, CATEGORIES, "category")
     presets = _parse_presets(data.get("presets", {}), source)
     rows = data.get("prep", [])
     if not isinstance(rows, list):
         raise _err(source, "prep は [[prep]] か prep = [ {...}, ... ] で書く")
 
     entries: dict[int, list[PrepSpec]] = {}
-    any_strings = False
+    missing_strings: list[str] = []
     for i, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise _err(source, f"prep の {i} 番目が表になっていない: {row!r}")
@@ -391,17 +418,47 @@ def parse_prep_table(data, source="<文字列>") -> PrepTable:
         over = {k: _check_param(where, k, v) for k, v in over.items()}
         pos = _check_pos(where, row["pos"]) if "pos" in row else pr.pos
         strings = _parse_strings(where, row.get("strings"))
-        any_strings |= strings is not None
-        spec = PrepSpec(obj, pr.kind, pr.to_prep(pos, **over), strings, i)
+        prep = pr.to_prep(pos, **over)
+        if strings is not None:
+            prep = replace(prep, strings=strings)
+            short = [m for m in keys if max(strings) > n_strings_12tet(m)]
+            if short:
+                missing_strings.append(f"prep[{i}] の弦 {list(strings)} は {', '.join(note_name(m) for m in short[:4])}"
+                                       f"{' など' if len(short) > 4 else ''}にない(弦の本数が少ない。その番号は無視する)")
+        spec = PrepSpec(obj, pr.kind, prep, strings, i)
         for m in keys:
             entries.setdefault(m, []).append(spec)
 
-    notices = []
-    if any_strings:
-        notices.append(f"{source}: strings(弦ごとの指定)はまだ効かない。いまは全弦に同じものを置く")
+    notices = [f"{source}: {msg}" for msg in missing_strings]
     name = str(data.get("name", Path(source).stem if source != "<文字列>" else "仕込み表"))
     return PrepTable(name, {m: tuple(v) for m, v in entries.items()}, presets, source,
-                     str(data.get("description", "")), notices)
+                     str(data.get("description", "")), notices, category, str(data.get("summary", "")))
+
+
+def n_strings_12tet(key: int) -> int:
+    """鍵の弦の本数(12 平均律 A4 = 440 Hz で数えた目安。params.n_strings_for と同じ: A0〜D#1 は 1 本、
+    E1〜F2 は 2 本、F#2 から上は 3 本)。"""
+    from params import n_strings_for
+    return int(n_strings_for(440.0 * 2 ** ((int(key) - 69) / 12)))
+
+
+def objects_json() -> dict:
+    """画面が読む物体の一覧(preps/objects.json の中身)。"""
+    return {
+        "kinds": {k: {"label": v[0], "params": list(v[1])} for k, v in KINDS.items()},
+        "limits": {k: list(v) for k, v in _LIMITS.items()},
+        "units": dict(_UNITS),
+        "objects": [{"name": n, "kind": p.kind, "pos": p.pos, "params": dict(p.params), "note": p.note,
+                     "label": LABELS.get(n, n)} for n, p in PRESETS.items()],
+    }
+
+
+OBJECTS_JSON = Path(__file__).resolve().parent / "preps" / "objects.json"
+
+
+def write_objects_json(path=OBJECTS_JSON) -> None:
+    import json
+    Path(path).write_text(json.dumps(objects_json(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
 
 
 def load_prep_table(path) -> PrepTable:
@@ -414,12 +471,16 @@ def load_prep_table(path) -> PrepTable:
 
 
 def _fmt_prep(q: Prep) -> str:
-    d = {f.name: getattr(q, f.name) for f in fields(q)}
+    d = {f.name: getattr(q, f.name) for f in fields(q) if f.name != "strings"}
     base = Prep(pos=q.pos)
     return ", ".join(f"{k}={v:g}" for k, v in d.items() if k == "pos" or v != getattr(base, k))
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--objects-json"]:
+        write_objects_json()
+        print(f"書き出した: {OBJECTS_JSON}")
+        sys.exit(0)
     if len(sys.argv) != 2:
         print("使い方: python prep_table.py 表.toml")
         print("組み込みのプリセット:")

@@ -170,20 +170,26 @@ class Engine:
 
     async def handle_preps(self, request):
         """preps/ の仕込み表(画面の「仕込み」で選ぶ例)。token が要る。
-        /preps/index.json → [{file, name, description, summary}]、/preps/<名前>.toml → 中身(そのまま)"""
+        /preps/index.json → [{file, name, category, description, summary}]、/preps/<名前>.toml → 中身(そのまま)。
+        /preps/objects.json → 物体のプリセットの一覧(prep_table.objects_json)"""
         if request.query.get("token") != self.token:
             return web.Response(status=403, text="token が違う")
         name = request.match_info["name"]
         base = (ROOT / "preps").resolve()
+        if name == "objects.json":
+            from prep_table import objects_json
+            return web.json_response(objects_json())
         if name == "index.json":
             from prep_table import load_prep_table
             out = []
             for p in sorted(base.glob("*.toml")):
                 try:
                     t = load_prep_table(p)
-                    out.append({"file": p.name, "name": t.name, "description": t.description, "summary": t.summary()})
+                    out.append({"file": p.name, "name": t.name, "category": t.category, "description": t.description,
+                                "summary": t.summary_text or t.summary()})
                 except Exception as e:  # noqa: BLE001
-                    out.append({"file": p.name, "name": p.stem, "description": f"読めない: {e}", "summary": ""})
+                    out.append({"file": p.name, "name": p.stem, "category": "basic", "description": f"読めない: {e}",
+                                "summary": ""})
             return web.json_response(out)
         p = (base / name).resolve()
         if p.parent != base or p.suffix != ".toml" or not p.is_file():
@@ -342,8 +348,10 @@ class Engine:
         cp = self.cp
         if cp is not None and key not in cp.key_f0:
             return await self._send(ws, {"type": "error", "code": "tuning_error", "message": f"鍵 {key} は音律で鳴らない", **req})
+        # final: true = 仕込んだ音(本物の弦をその場で計算。2 回目からはキャッシュ)。なければ下書き
+        fn = self.renderer.audition_final if msg.get("final") is True else self.renderer.audition_audio
         y = await asyncio.get_running_loop().run_in_executor(
-            None, self.renderer.audition_audio, cp, key, float(cents), int(vel), float(min(len_s, 30.0)))
+            None, fn, cp, key, float(cents), int(vel), float(min(len_s, 30.0)))
         if y is None:
             return
         try:

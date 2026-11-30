@@ -1,0 +1,20 @@
+# Hauschka(ハウシュカ)風の近似。原曲・実際の仕込みの写しではない。
+# フェルト・クリップ・テープのような軽い小物を中音域に。旋律に使う鍵は空けて、伴奏の音域だけを仕込む、という傾向をまねた。
+# 位置 pos は弦の長さに対する割合 x/L(0 = 鍵盤側、1 = 駒)。ハンマーは約 0.12。
+# strings は挟む弦(1 から数える。低くずらした弦から順)。省くと全弦。
+# 書式は prep_table.py の docstring。確認: python prep_table.py preps/<この表>.toml
+
+name = "Hauschka 風"
+category = "piece"
+summary = "フェルトと軽い小物。旋律の鍵は空ける"
+description = "Hauschka 風の近似(実際の仕込みの写しではない)。低音〜中音域をフェルトで柔らかくし、ところどころにクリップのチリチリ"
+
+prep = [
+  { keys = "C2-B2", object = "felt", pos = 0.3, strings = [1, 2] },
+  { keys = "C3-B3", object = "weather_strip", pos = 0.3, strings = [2, 3] },
+  { keys = "D3", object = "paper_clip", pos = 0.15, strings = [3] },
+  { keys = "G3", object = "paper_clip", pos = 0.14, strings = [3] },
+  { keys = "Bb3", object = "paper_clip", pos = 0.16, strings = [3] },
+  { keys = "C4", object = "washer", pos = 0.15, strings = [3] },
+  { keys = "E4", object = "paper_clip", pos = 0.15, strings = [3] },
+]

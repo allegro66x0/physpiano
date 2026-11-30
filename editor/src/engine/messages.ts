@@ -35,6 +35,8 @@ export interface AuditionMsg {
   cents: number;
   vel: number;
   len_s: number;
+  /** true なら下書きではなく、その鍵の本物の弦(仕込み込み)をその場で計算して鳴らす(PREP の画面) */
+  final?: boolean;
 }
 export interface AuditionStopMsg {
   type: "audition.stop";
@@ -158,8 +160,34 @@ export interface ErrorMsg {
   path?: string;
 }
 
+/** 仕込み表を読んだ結果(鍵ごとの物体)。kind: rubber / weight / bolt */
+export interface PrepItem {
+  object: string;
+  kind: string;
+  /** 弦の上の位置 x/L(0 = 鍵盤側、1 = 駒) */
+  pos: number;
+  K?: number;
+  R?: number;
+  mass?: number;
+  gap?: number;
+  Kc?: number;
+  Rc?: number;
+  alpha?: number;
+  /** どの弦に挟むか("all" か 1 から数えた番号) */
+  strings?: "all" | number[];
+}
+export interface PrepsKeysMsg {
+  type: "preps.keys";
+  rev: number;
+  name: string | null;
+  description: string;
+  notices: string[];
+  keys: { key: number; items: PrepItem[] }[];
+}
+
 export type EngineToEditor =
   | HelloOkMsg
+  | PrepsKeysMsg
   | ProjectLoadMsg
   | TuningKeysMsg
   | StatusMsg

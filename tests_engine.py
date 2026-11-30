@@ -470,6 +470,10 @@ async def _test_server():
             async with s.get(f"{base}/preps/index.json?token={eng.token}") as r:
                 idx = await r.json()
                 assert {"cage_mid.toml", "bass_weights.toml", "muted_treble.toml"} <= {x["file"] for x in idx}
+                assert all(x["category"] in ("basic", "piece", "sample") for x in idx)
+            async with s.get(f"{base}/preps/objects.json?token={eng.token}") as r:
+                objs = await r.json()
+                assert {"rubber", "bolt", "harmonic"} <= {o["name"] for o in objs["objects"]}
             async with s.get(f"{base}/preps/cage_mid.toml?token={eng.token}") as r:
                 assert r.status == 200 and "prep" in await r.text()
             async with s.get(f"{base}/preps/..%2Fstrings.py?token={eng.token}") as r:
@@ -504,7 +508,8 @@ async def _test_server():
             assert m["rev"] == 2 and m["name"] == "例"
             pk = {k["key"]: k["items"] for k in m["keys"]}
             assert set(pk) == {50, 53} and pk[50][0]["kind"] == "bolt" and pk[50][0]["pos"] == 0.15
-            assert pk[53][0]["object"] == "rubber" and "K" in pk[53][0]
+            assert pk[53][0]["object"] == "rubber" and "K" in pk[53][0] and pk[53][0]["strings"] == "all"
+            assert {"mass", "Kc", "Rc", "alpha", "gap"} <= set(pk[50][0])
             first = await c.recv_until(lambda m: m["type"] == "status")
             assert first["rev"] == 2 and first["full"] is True and set(first["notes"]) == {"n1", "n2", "n3", "n4"}
             notes = dict(first["notes"])

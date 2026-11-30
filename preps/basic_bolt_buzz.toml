@@ -1,0 +1,16 @@
+# 中音域にボルト。ジャリッとしたビビりが乗る。
+# 1 本目の弦は空けておくので、ビビりの下に音程も残る。
+# 位置 pos は弦の長さに対する割合 x/L(0 = 鍵盤側、1 = 駒)。ハンマーは約 0.12。
+# strings は挟む弦(1 から数える。低くずらした弦から順)。省くと全弦。
+# 書式は prep_table.py の docstring。確認: python prep_table.py preps/<この表>.toml
+
+name = "中音域ボルト(ビビり)"
+category = "basic"
+summary = "C3〜C5 にボルト。ビビりの下に音程も残る"
+description = "中音域の 2・3 本目の弦にボルト。遊びを少しずつ変えて、鍵ごとに違うビビり方にする"
+
+prep = [
+  { keys = "C3-B3", object = "bolt", pos = 0.17, strings = [2, 3] },
+  { keys = "C4-B4", object = "bolt", pos = 0.15, strings = [2, 3], gap = 2e-05 },   # 少し締めて細かいビビり
+  { keys = "C5", object = "bolt_loose", pos = 0.14, strings = [2, 3] },
+]

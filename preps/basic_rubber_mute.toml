@@ -1,0 +1,16 @@
+# 全鍵にゴムを挟んで弱音にする。こもった短い音の、ミュートしたピアノ。
+# 低音ほど柔らかいゴムにして、こもりすぎないようにした。
+# 位置 pos は弦の長さに対する割合 x/L(0 = 鍵盤側、1 = 駒)。ハンマーは約 0.12。
+# strings は挟む弦(1 から数える。低くずらした弦から順)。省くと全弦。
+# 書式は prep_table.py の docstring。確認: python prep_table.py preps/<この表>.toml
+
+name = "全鍵ゴム(弱音)"
+category = "basic"
+summary = "全 88 鍵にゴム。こもった短い音"
+description = "全部の鍵の弦にゴムを挟む。音程ははっきり残り、余韻だけが短くこもる"
+
+prep = [
+  { keys = "A0-B1", object = "rubber_soft", pos = 0.3 },   # 低音: 柔らかく
+  { keys = "C2-B4", object = "rubber", pos = 0.3 },
+  { keys = "C5-C8", object = "rubber", pos = 0.27 },   # 高音: 少しハンマー寄り(弦が短いので)
+]

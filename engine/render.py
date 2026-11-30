@@ -179,6 +179,38 @@ def _damper_sample(i, nup, holds):
     return None
 
 
+# ----------------------------------------------------------------------------
+# ピッチベンド(§8.10): 音ごとの弦の信号を、ベンドの曲線どおりの速さで読む(varispeed)
+# ----------------------------------------------------------------------------
+def bend_min_ratio(bend) -> float:
+    """ベンドで一番遅く読むときの速さ(下げたときに音が伸びる分。なしなら 1)。"""
+    if not bend:
+        return 1.0
+    return min(1.0, 2 ** (min(c for _, c in bend) / 1200))
+
+
+def bend_warp(x: np.ndarray, i0: int, bend, fs: int) -> np.ndarray:
+    """音の頭 i0(サンプル)から鳴る弦の信号 x を、ベンドの曲線 bend((秒, セント)、np.interp で補間)で曲げる。
+    出力の k サンプル目は、元の信号の τ_k = Σ_{j<k} 2^(c(i0+j)/1200) の位置を線形補間で読む。
+    その音の区間でベンドがずっと 0 なら x をそのまま返す(ベンドなしとビット単位で同じ)。"""
+    if not bend or len(x) < 2:
+        return x
+    secs = np.fromiter((t for t, _ in bend), float)
+    cents = np.fromiter((c for _, c in bend), float)
+    L = len(x)
+    n_out = int(math.ceil((L - 1) / bend_min_ratio(bend))) + 2
+    t = (i0 + np.arange(n_out)) / fs
+    c = np.interp(t, secs, cents)
+    if not np.any(c):
+        return x
+    r = np.exp2(c / 1200.0)
+    tau = np.empty(n_out)
+    tau[0] = 0.0
+    np.cumsum(r[:-1], out=tau[1:])
+    m = int(np.searchsorted(tau, L - 1, side="right"))
+    return np.interp(tau[:m], np.arange(L, dtype=float), x.astype(np.float64)).astype(x.dtype, copy=False)
+
+
 @dataclass
 class Plan:
     fs: int
@@ -216,7 +248,9 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
         td = None if j is None else j / fs
         key = string_key(f0r, cn.vel, hold_n, dur_n, cn.preps, cn.voicing, cn.una_corda, fs, cn.mistune, cn.tone)
         jobs.append(Job(cn, i0, hold_n, dur_n, td, f0r, key))
-    n = max([jb.i0 + jb.dur_n for jb in jobs] + [0]) + int(1.0 * fs)
+    # ベンドで下げると音が伸びる(bend_warp)。その分だけ長く取る
+    stretch = 1.0 / bend_min_ratio(cp.bend)
+    n = max([jb.i0 + int(math.ceil(jb.dur_n * stretch)) + 2 for jb in jobs] + [0]) + int(1.0 * fs)
     G = len(sf)
     nb = (n + perform.BLOCK - 1) // perform.BLOCK
     held = np.zeros((G, nb))
@@ -227,7 +261,7 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
     engage = perform.damper_engage(P[:n], held, sos, nb)
     gate = 1.0 - active
     sym_sig = (fs, n, tuple((jb.key, jb.i0) for jb in jobs), engage.tobytes(), gate.tobytes(),
-               tuple(np.round(sf, 6)), tuple(np.round(cp.string_voicing, 6)), cp.resonance, cp.mistune)
+               tuple(np.round(sf, 6)), tuple(np.round(cp.string_voicing, 6)), cp.resonance, cp.mistune, cp.bend)
     return Plan(fs, n, jobs, engage, gate, sym_sig)
 
 
@@ -296,9 +330,10 @@ def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None)
             x = cache.get(jb.key)
             if x is None:
                 raise KeyError(f"弦がキャッシュにない(鍵 {jb.cn.key})")
-            x = x.astype(np.float64)
-            F_raw[jb.i0:jb.i0 + len(x)] += x
-            F_audio[jb.i0:jb.i0 + len(x)] += bridge_coupling(x, jb.f0r, fs=fs)
+            x = bend_warp(x.astype(np.float64), jb.i0, cp.bend, fs)
+            m = min(len(x), n - jb.i0)
+            F_raw[jb.i0:jb.i0 + m] += x[:m]
+            F_audio[jb.i0:jb.i0 + m] += bridge_coupling(x, jb.f0r, fs=fs)[:m]
         if len(cp.string_f0s) and plan.jobs:
             bank = string_bank(cp.string_f0s, cp.string_voicing, fs, cp.mistune)
             threads.apply_numba()
@@ -359,6 +394,25 @@ def _pedal_diff(a, b):
     return None
 
 
+def _bend_diff(a, b):
+    """ベンドの曲線 a, b((秒, セント)。間は直線、端より外は端の値)が最初に違いはじめる時刻(同じなら None)。
+    折れ線どうしなので、両方の折れ点で値が同じなら全部同じ。最初に違う折れ点の1つ前の折れ点から違いうる。"""
+    if tuple(a) == tuple(b):
+        return None
+    ts = sorted({t for t, _ in a} | {t for t, _ in b})
+
+    def val(pts, t):
+        if not pts:
+            return 0.0
+        return float(np.interp(t, [p[0] for p in pts], [p[1] for p in pts]))
+    prev = None
+    for t in ts:
+        if val(a, t) != val(b, t):
+            return 0.0 if prev is None else prev   # 最初の折れ点から違えば、それより前(端の値)も違う
+        prev = t
+    return None
+
+
 def change_time(old: Compiled | None, new: Compiled):
     """old → new で音が変わる最初の時刻 [s](0 = 全部、None = 変わらない)と、響板・部屋のつまみだけの変更か。"""
     if old is None:
@@ -376,6 +430,10 @@ def change_time(old: Compiled | None, new: Compiled):
         t = _pedal_diff(a, b)
         if t is not None:
             ts.append(t)
+    # ベンド: 出力の時刻 t までの音は t までのベンドだけで決まる(τ は積分)ので、変わりはじめる時刻から先だけ変わる
+    t = _bend_diff(old.bend, new.bend)
+    if t is not None:
+        ts.append(t)
     knobs = body_kw(old) != body_kw(new) or old.gain_db != new.gain_db
     if ts:
         return min(ts), False
@@ -407,6 +465,8 @@ class Renderer:
     def __init__(self, fs: int, on_buffer=None, on_error=None, string_cache_bytes=1 << 30):
         self.fs = int(fs)
         self.cache = StringCache(string_cache_bytes)
+        self._aud_gen = 0                  # 仕込んだ音の試聴(audition_final)の通し番号。新しいものが来たら古いものは鳴らさない
+        self._aud_lock = threading.Lock()
         self.drafts = DraftBank(self.fs)
         self.pool = ThreadPoolExecutor(threads.count(), thread_name_prefix="strings")
         self.on_buffer = on_buffer or (lambda buf, rev: None)
@@ -644,10 +704,57 @@ class Renderer:
             x = self.drafts.note_force(jb.cn.f0, jb.cn.vel, jb.cn.voicing, jb.hold_n)
             if x is None:
                 continue
+            x = bend_warp(x, jb.i0, cp.bend, self.fs)
             m = min(len(x), plan.n - jb.i0)
             F[jb.i0:jb.i0 + m] += x[:m]
         y = perform.body_part(F, np.zeros(plan.n), self.fs, tail=True, **body_kw(cp))
         return (y * (CAL_GAIN * 10 ** (cp.gain_db / 20))).astype(np.float32)
+
+    def audition_final(self, cp: Compiled | None, key, cents, vel, len_s):
+        """仕込んだ音の試聴(audition の final: true)。下書きではなく、その鍵の本物の弦(仕込み・整音・調律の狂い・
+        tone・音律込み。共鳴弦なし・ソフトペダルなし)をその場で計算し、響板・部屋を通す。弦は self.cache に入れるので、
+        同じ試聴の 2 回目からはすぐ鳴る。計算中に新しい試聴が来たら、古いほうは鳴らさない(None)。鳴らない鍵も None。"""
+        import perform
+        from midi_io import velocity_to_speed
+        from .project import CNote, voicing_at
+        fs = self.fs
+        with self._aud_lock:
+            self._aud_gen += 1
+            gen = self._aud_gen
+        kf = cp.key_f0.get(key) if cp is not None else 440.0 * 2 ** ((key - 69) / 12)
+        if kf is None:
+            return None
+        f0 = kf * 2 ** (cents / 1200)
+        voicing = voicing_at(cp.voicing, key) if cp is not None else 0.0
+        preps = cp.prep_table.preps(key) if (cp is not None and cp.prep_table is not None) else ()
+        mis = cp.mistune if cp is not None else (1.0, 0)
+        tone = cp.tone if cp is not None else ()
+        cn = CNote("audition", -1, key, 0.0, 0.0, 0.0, float(len_s), f0, float(cents), int(vel),
+                   velocity_to_speed(int(vel)), preps, voicing, 0.0, mis, tone)
+        f0r = round_f0(f0)
+        hold_n = int(max(0.02, len_s) * fs)
+        free = int(free_len_s(f0r) * fs)
+        rel = int(RELEASE_S * fs)
+        if hold_n + rel >= free:
+            hold_n, dur_n = None, free
+        else:
+            dur_n = hold_n + rel
+        k = string_key(f0r, cn.vel, hold_n, dur_n, preps, voicing, 0.0, fs, mis, tone)
+        x = self.cache.get(k)
+        if x is None:
+            x = render_string(Job(cn, 0, hold_n, dur_n, None if hold_n is None else hold_n / fs, f0r, k), fs)
+            self.cache.put(k, x)
+            self.cache.renders += 1
+        if gen != self._aud_gen:
+            return None   # もっと新しい試聴が来た
+        from body import bridge_coupling
+        F = bridge_coupling(x.astype(np.float64), f0r, fs=fs)
+        kw = body_kw(cp) if cp is not None else {}
+        gain = CAL_GAIN * 10 ** ((cp.gain_db if cp is not None else 0.0) / 20)
+        y = perform.body_part(F, np.zeros(len(F)), fs, tail=True, **kw)
+        if gen != self._aud_gen:
+            return None
+        return (y * gain).astype(np.float32)
 
     def audition_audio(self, cp: Compiled | None, key, cents, vel, len_s):
         """試聴の音(下書き)。下書きがなければその場で作る(呼んだスレッドで)。→ ステレオ float32。鳴らない鍵は None"""

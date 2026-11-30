@@ -28,7 +28,7 @@
         "properties": {
           "bar": {"type": "integer", "minimum": 1},
           "num": {"type": "integer", "minimum": 1, "maximum": 64},
-          "den": {"enum": [1, 2, 4, 8, 16, 32]}
+          "den": {"type": "integer", "minimum": 1, "maximum": 64, "description": "2 の累乗でなくてよい(3/10 のような変則の拍子も書ける)"}
         }
       }
     },
@@ -43,6 +43,18 @@
             "kbm": {"type": ["string", "null"], "description": ".kbm ファイルの中身"}
           }
         }
+      ]
+    },
+    "bend": {
+      "description": "ピッチベンド(省略可。省けば 0)。[拍, セント] の並び(拍の昇順。同じ拍は後の点が勝つ)。点と点の間は直線で補間、最初の点より前は最初の点の値、最後の点より後は最後の点の値。全部の音にかかる(MIDI のチャンネルのベンドと同じ)。弦の音高だけを動かす(響板・部屋は動かない。§8.10)",
+      "type": "array",
+      "items": {"type": "array", "prefixItems": [{"type": "number", "minimum": 0}, {"type": "number", "minimum": -1200, "maximum": 1200}], "minItems": 2, "maxItems": 2}
+    },
+    "pitch_grid": {
+      "description": "譜面の高さの格子(省略可。エンジンは読まない)。1 オクターブが 12 音でない音律(24・19 平均律など)はピアノを 12 平均律のまま(tuning: null)にして、ここに .scl を入れる。0 段目 = C4。音符は近い鍵 + cents で鳴らす(§8.9)",
+      "oneOf": [
+        {"type": "null"},
+        {"type": "object", "required": ["scl"], "properties": {"scl": {"type": "string", "minLength": 1}, "file": {"type": ["string", "null"]}}}
       ]
     },
     "instrument": {

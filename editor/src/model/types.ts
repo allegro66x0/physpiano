@@ -25,6 +25,12 @@ export interface Tuning extends Extra {
   kbm: string | null;
 }
 
+export interface PitchGrid extends Extra {
+  scl: string;
+  /** 元のファイル名(表示用) */
+  file?: string | null;
+}
+
 export interface Room extends Extra {
   wet: number;
   room_size: number;
@@ -33,16 +39,40 @@ export interface Room extends Extra {
   brightness: number;
 }
 
+/** 弦の音色のつまみ(§8.7「データ」)。どれも省くとエンジンの既定 */
+export interface Tone extends Extra {
+  hammer_mass?: number;
+  damper_t60?: number;
+  sustain?: number;
+  prompt?: number;
+  strike?: number;
+  inharm?: number;
+  long?: number;
+  /** まだエンジンが読まない(エンジン全体の設定) */
+  nonlinear?: string;
+  version?: number;
+  board?: string;
+}
+
 export interface Instrument extends Extra {
   voicing: [number, number][];
   warmth_db: number;
   resonance: number;
   room: Room;
   gain_db: number;
+  /** ストレッチ調律の強さ 0〜2(省くと 1) */
+  stretch?: number;
+  /** 調律の狂い 0〜4(省くと 1) */
+  mistune?: number;
+  /** 調律の狂いの乱数の種(ピアノの個体。省くと 0) */
+  mistune_seed?: number;
+  tone?: Tone;
 }
 
 export interface Preparations extends Extra {
   toml: string;
+  /** 画面が付ける: 選んだ仕込み表の名前(preps/ の例のファイル名か、読んだファイルの名前)。エンジンは読まない */
+  file?: string;
 }
 
 export interface Note extends Extra {
@@ -63,6 +93,9 @@ export interface Note extends Extra {
 /** [拍, 値 0〜1] */
 export type PedalPoint = [number, number];
 
+/** [拍, セント −1200〜+1200] */
+export type BendPoint = [number, number];
+
 export interface Pedals extends Extra {
   sustain: PedalPoint[];
   soft: PedalPoint[];
@@ -78,6 +111,17 @@ export interface Project extends Extra {
   tempo: TempoPoint[];
   meter: MeterPoint[];
   tuning: Tuning | null;
+  /**
+   * 譜面の高さの格子(置ける高さ)。省くか null なら「鍵の高さ」(tuning の各鍵)。
+   * 1 オクターブが 12 音でない音律(24・19 平均律など)はピアノを 12 平均律のまま(tuning: null)にして、ここに .scl を入れる。
+   * 0 段目 = C4(鍵 60、261.6256 Hz)。音符は近い鍵 + cents で鳴らす(§8.9)。エンジンは読まない
+   */
+  pitch_grid?: PitchGrid | null;
+  /**
+   * ピッチベンド [拍, セント] の並び(省略可)。点と点の間は直線、最初の点より前は最初の値、最後の点より後は最後の値。
+   * 全部の音にかかる。弦の音高だけを動かす(§8.10)
+   */
+  bend?: BendPoint[];
   instrument: Instrument;
   preparations: Preparations | null;
   notes: Note[];

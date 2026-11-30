@@ -1,0 +1,25 @@
+# ケージ「危険な夜」(1944)風の近似。原曲の表の写しではない。
+# 低音と中音域にボルトとすき間テープ・フェルト。暗く、くぐもった響きにする、という傾向だけをまねた。
+# 楽譜の仕込み表は著作権が切れていないので写していない。音域・物体の種類・弦の選び方・位置の傾向だけをまねた近似
+# 位置 pos は弦の長さに対する割合 x/L(0 = 鍵盤側、1 = 駒)。ハンマーは約 0.12。
+# strings は挟む弦(1 から数える。低くずらした弦から順)。省くと全弦。
+# 書式は prep_table.py の docstring。確認: python prep_table.py preps/<この表>.toml
+
+name = "危険な夜風"
+category = "piece"
+summary = "低音〜中音域にボルトとテープ。暗くくぐもった響き"
+description = "ケージ「危険な夜」風の近似。原曲の表の写しではない。低音のボルトのうなりと、こもった中音域"
+
+prep = [
+  { keys = "A1-B1", object = "bolt_loose", pos = 0.19, strings = [1, 2] },
+  { keys = "C2", object = "nut", pos = 0.2, strings = [1, 2] },
+  { keys = "E2", object = "nut", pos = 0.21, strings = [1, 2] },
+  { keys = "G2", object = "bolt", pos = 0.18, strings = [2, 3] },
+  { keys = "C3-F3", object = "weather_strip", pos = 0.3, strings = [1, 2] },
+  { keys = "G3", object = "felt", pos = 0.28 },
+  { keys = "Bb3", object = "bolt", pos = 0.17, strings = [2, 3] },
+  { keys = "C4", object = "felt", pos = 0.3 },
+  { keys = "D4", object = "weather_strip", pos = 0.27, strings = [2, 3] },
+  { keys = "F4", object = "bolt", pos = 0.16, strings = [1, 2] },
+  { keys = "A4", object = "felt", pos = 0.29 },
+]

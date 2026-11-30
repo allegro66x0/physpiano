@@ -7,6 +7,9 @@
 
 import { pedalValueAt, normalizePedal } from "../model/pedal";
 import { TempoMap } from "../model/time";
+import { tuningKeys } from "../model/tuning";
+import { cleanBend } from "../model/bend";
+import { parsePrepDoc, prepKeysOf } from "../model/prepDoc";
 import type { Note, Project } from "../model/types";
 import type {
   CoverageSpan,
@@ -17,7 +20,7 @@ import type {
   KeyInfo,
   NoteState,
 } from "./messages";
-import { PROTOCOL } from "./messages";
+import { PROTOCOL, type PrepsKeysMsg } from "./messages";
 import { MockSynth, type Voice } from "./synth";
 
 export const MOCK_VERSION = "mock-0.1";
@@ -97,8 +100,10 @@ export interface MockOptions {
 }
 
 export class MockEngine {
-  readonly keys = twelveTetKeys();
-  private readonly f0 = new Map(this.keys.map((k) => [k.key, k.f0]));
+  /** 音律の表(project.tuning から作る。ストレッチ調律は入れない) */
+  keys: KeyInfo[] = twelveTetKeys();
+  private f0 = new Map(this.keys.map((k) => [k.key, k.f0]));
+  private tuningSig = "null";
   private sock: MockSocket | null = null;
   private synth: MockSynth | null;
   private tickMs: number;
@@ -117,6 +122,7 @@ export class MockEngine {
   private lastSent = new Map<string, NoteState>();
   private lastCoverage = "";
   private needFull = true;
+  private lastPrepToml: string | null | undefined = undefined;
   private view: [number, number] = [0, 32];
 
   // 再生
@@ -217,6 +223,24 @@ export class MockEngine {
     return `${n.key}|${n.vel}|${n.cents}|${(t.release - t.start).toFixed(3)}`;
   }
 
+  /** 音律が変わったら鍵の表を作り直して tuning.keys を送る(読めなければ前の表のまま tuning_error) */
+  private updateTuning(rev: number, project: Project): void {
+    const sig = JSON.stringify(project.tuning ?? null);
+    if (sig === this.tuningSig) return;
+    try {
+      const keys = project.tuning ? tuningKeys(project.tuning) : twelveTetKeys();
+      this.keys = keys;
+      this.f0 = new Map(keys.map((k) => [k.key, k.f0]));
+      this.tuningSig = sig;
+      // 鍵の高さが変わったので、計算済みの印も捨てる
+      this.doneSigs.clear();
+      this.out({ type: "tuning.keys", rev, keys: this.keys });
+    } catch (e) {
+      this.tuningSig = sig;
+      this.out({ type: "error", code: "tuning_error", message: `音律が読めない: ${(e as Error).message}`, rev, path: "/tuning" });
+    }
+  }
+
   private setProject(rev: number, project: Project): void {
     this.project = project;
     this.rev = rev;
@@ -226,6 +250,7 @@ export class MockEngine {
       this.out({ type: "error", code: "invalid_project", message: String((e as Error).message), rev, path: "/tempo" });
       return;
     }
+    this.updateTuning(rev, project);
     const sustain = normalizePedal(project.pedals?.sustain ?? []);
     const timing = new Map<string, NoteTiming>();
     const sig = new Map<string, string>();
@@ -246,6 +271,17 @@ export class MockEngine {
         state.set(n.id, "rendering"); // 同じ計算を続ける
         work.set(n.id, this.work.get(n.id) ?? 0);
       } else state.set(n.id, this.draftKeys.has(n.key) ? "draft" : "waiting");
+    }
+    // 仕込み表: 画面の読み手(prepDoc.ts)で読んで、エンジンと同じ形の preps.keys を返す(音には入らない)
+    const toml = project.preparations?.toml ?? null;
+    if (toml !== this.lastPrepToml) {
+      this.lastPrepToml = toml;
+      const doc = toml ? parsePrepDoc(toml) : null;
+      this.out({
+        type: "preps.keys", rev, name: doc?.name || null, description: doc?.description ?? "",
+        notices: doc?.error ? [`仕込み表が読めない: ${doc.error}`] : toml ? ["モックの音には仕込みが入らない"] : [],
+        keys: doc && !doc.error ? (prepKeysOf(doc) as PrepsKeysMsg["keys"]) : [],
+      });
     }
     this.timing = timing;
     this.sig = sig;
@@ -465,6 +501,11 @@ export class MockEngine {
       }
     }
     this.updateEnd();
+    // ピッチベンド(§8.10): 拍 → AudioContext の時刻
+    const tempo = this.tempo;
+    const bend = tempo
+      ? cleanBend(this.project.bend ?? []).map(([b, c]) => [this.playT0 + (tempo.beatToSec(b) - this.playStartSec), c] as const)
+      : [];
     for (const n of this.project.notes) {
       if (this.scheduled.has(n.id) || this.state.get(n.id) === "silent") continue;
       const t = this.timing.get(n.id);
@@ -473,7 +514,7 @@ export class MockEngine {
       if (t.start < this.playStartSec - 1e-9) continue;
       const at = this.playT0 + (t.start - this.playStartSec);
       if (at < now + 0.02) continue;
-      const v = this.synth.voice(f, n.vel, at, this.playT0 + (t.release - this.playStartSec));
+      const v = this.synth.voice(f, n.vel, at, this.playT0 + (t.release - this.playStartSec), bend);
       if (v) this.scheduled.set(n.id, v);
     }
   }
