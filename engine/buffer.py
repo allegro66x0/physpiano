@@ -64,8 +64,8 @@ assert struct.calcsize(LINK_FMT) == 72
 
 
 def buffers_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
-    return Path(base) / "physpiano" / "buffers"
+    from . import state_dir
+    return state_dir() / "buffers"
 
 
 def layout(frames: int) -> tuple[int, int, int, int]:

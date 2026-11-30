@@ -3,7 +3,11 @@
 **最終的な形(目標)**: Synthesizer V や Melodyne のような、スタンドアロンの専用エディタで音を作り、
 DAW のタイムラインに同期して再生する。音色のパラメータ(整音・響板・部屋など)はエディタ上のつまみにする。
 
-## 導入(新しい PC で)
+## DAW で使う(エディタ + physpiano Link)
+
+[INSTALL.md](INSTALL.md) の手順で入れる(Mac は `bash tools/install_mac.sh`、Windows は `tools\install_windows.ps1`)。
+
+## 導入(新しい PC で。研究用のスクリプトだけ)
 
 ```
 git clone https://github.com/allegro66x0/physpiano.git

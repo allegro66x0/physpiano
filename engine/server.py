@@ -27,7 +27,7 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
-from . import ENGINE_VERSION, PROTOCOL, ROOT
+from . import ENGINE_VERSION, PROTOCOL, ROOT, state_dir
 from .linkapi import LinkMixin
 from .project import ProjectError, compile_project, make_tuning, sample_of, tuning_keys
 
@@ -36,9 +36,6 @@ TRANSPORT_HZ = 20
 DEFAULT_PORT = 47110
 
 
-def state_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
-    return Path(base) / "physpiano"
 
 
 def documents_dir() -> Path:

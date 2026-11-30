@@ -447,7 +447,7 @@ async def _test_server():
     import aiohttp
     from engine.server import Engine
     tmp = Path(tempfile.mkdtemp(prefix="physpiano_srv_"))
-    os.environ["LOCALAPPDATA"] = str(tmp)
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
     eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
     await eng.start()
     try:

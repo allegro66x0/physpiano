@@ -1,9 +1,15 @@
 #include "EngineClient.h"
 
+#include <string>
 #include <vector>
 
 #if JUCE_WINDOWS
  #include <windows.h>
+#else
+ #include <cerrno>
+ #include <fcntl.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
 #endif
 
 namespace physpiano
@@ -43,12 +49,22 @@ EngineClient::~EngineClient()
 
 juce::File EngineClient::appDataDir()
 {
+    // エンジンの state_dir()(engine/__init__.py)と同じ場所。PHYSPIANO_HOME があればそこ(試すとき用)
+    const auto override = juce::SystemStats::getEnvironmentVariable ("PHYSPIANO_HOME", {});
+    if (override.isNotEmpty())
+        return juce::File (override);
 #if JUCE_WINDOWS
     auto local = juce::SystemStats::getEnvironmentVariable ("LOCALAPPDATA", {});
     if (local.isNotEmpty())
         return juce::File (local).getChildFile ("physpiano");
 #endif
-    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("physpiano");
+    const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+#if JUCE_MAC
+    return home.getChildFile ("Library/Application Support/physpiano");
+#else
+    const auto xdg = juce::SystemStats::getEnvironmentVariable ("XDG_DATA_HOME", {});
+    return (xdg.isNotEmpty() ? juce::File (xdg) : home.getChildFile (".local/share")).getChildFile ("physpiano");
+#endif
 }
 
 void EngineClient::log (const juce::String& line)
@@ -356,8 +372,8 @@ void EngineClient::run()
 
 bool EngineClient::checkEngineProcess (bool connected)
 {
-#if JUCE_WINDOWS
     const juce::ScopedLock pl (procLock);
+#if JUCE_WINDOWS
     if (engineProcess == nullptr)
         return false;
     if (WaitForSingleObject ((HANDLE) engineProcess, 0) == WAIT_TIMEOUT)
@@ -366,16 +382,25 @@ bool EngineClient::checkEngineProcess (bool connected)
     GetExitCodeProcess ((HANDLE) engineProcess, &code);
     CloseHandle ((HANDLE) engineProcess);
     engineProcess = nullptr;
+#else
+    if (enginePid <= 0)
+        return false;
+    int status = 0;
+    const auto r = waitpid ((pid_t) enginePid, &status, WNOHANG);
+    if (r == 0)
+        return true;
+    enginePid = 0;
+    if (r < 0)
+        return false; // もう誰かが片付けた
+    // シグナルで終わったら 128 + 番号(シェルと同じ)
+    const int code = WIFEXITED (status) ? WEXITSTATUS (status) : 128 + (WIFSIGNALED (status) ? WTERMSIG (status) : 0);
+#endif
     const auto last = lastEngineLogLine();
     log ("the engine exited (code " + juce::String ((int) code) + "): " + last);
     // 0 で終わってつながっている = もう動いていたエンジンがいた(二重に起動しなかった)
     if (! (connected && code == 0))
         setError ("the engine stopped (code " + juce::String ((int) code) + "): " + last);
     return false;
-#else
-    juce::ignoreUnused (connected);
-    return false;
-#endif
 }
 
 juce::String EngineClient::lastEngineLogLine()
@@ -490,11 +515,62 @@ void EngineClient::startEngine()
     else
         setError ("cannot start the engine (Windows error " + juce::String ((int) err) + "): " + line.trimEnd());
 #else
-    juce::StringArray args;
+    // Mac など: fork して DAW と別のセッションにし(setsid)、出力を engine.log に向けて exec する。
+    // fork のあとは async-signal-safe な呼び出しだけにするので、要るものはここで全部そろえる
+    {
+        const juce::ScopedLock pl (procLock);
+        if (enginePid > 0 && waitpid ((pid_t) enginePid, nullptr, WNOHANG) == 0)
+        {
+            log ("start: the engine started before is still starting");
+            return;
+        }
+    }
+    juce::String line;
+    std::vector<std::string> args;
     for (const auto& a : *cmd)
-        args.add (a.toString());
-    juce::ChildProcess p;
-    p.start (args, 0);
+    {
+        args.push_back (a.toString().toStdString());
+        line << "\"" << a.toString() << "\" ";
+    }
+    std::vector<char*> argv;
+    for (auto& a : args)
+        argv.push_back (a.data());
+    argv.push_back (nullptr);
+    const auto logFile = appDataDir().getChildFile ("engine.log");
+    logFile.getParentDirectory().createDirectory();
+    const std::string logPath = logFile.getFullPathName().toStdString();
+    const std::string cwdPath = cwd.toStdString();
+    const int maxFd = (int) juce::jlimit (256L, 65536L, sysconf (_SC_OPEN_MAX));
+    log ("start: " + line.trimEnd() + " (cwd " + cwd + ")");
+
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        setsid();
+        if (! cwdPath.empty() && chdir (cwdPath.c_str()) != 0)
+            _exit (126);
+        const int out = open (logPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (out >= 0)
+        {
+            dup2 (out, 1);
+            dup2 (out, 2);
+        }
+        const int nul = open ("/dev/null", O_RDONLY);
+        if (nul >= 0)
+            dup2 (nul, 0);
+        for (int fd = 3; fd < maxFd; ++fd) // DAW が開いているほかのファイルを継がせない
+            close (fd);
+        execv (argv[0], argv.data());
+        _exit (127);
+    }
+    if (pid > 0)
+    {
+        log ("started (pid " + juce::String ((int) pid) + "), output: " + juce::String (logPath));
+        const juce::ScopedLock pl (procLock);
+        enginePid = (int) pid;
+    }
+    else
+        setError ("cannot start the engine (fork failed, errno " + juce::String (errno) + "): " + line.trimEnd());
 #endif
     notify();
 }

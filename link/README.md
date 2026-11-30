@@ -1,13 +1,24 @@
-# physpiano Link(VST3)
+# physpiano Link(Windows は VST3、Mac は VST3 と AU)
 
 DAW のトラックに挿す薄いプラグイン。エンジン(`python -m engine`)が共有バッファに書いた音を、DAW の再生位置に合わせて出す。
 プロジェクト(音符・楽器・仕込みなど)は DAW のソングに保存される。取り決めは `docs/app_design.md` §6・§6.1。
 
 JUCE 8 を **AGPLv3** で使う(このリポジトリのソースを公開する)。VST3 SDK は MIT。
 
-## ビルド(Windows)
+## ビルド
 
-Visual Studio 2026(C++ のデスクトップ開発)と JUCE(既定 `C:/JUCE`)が要る。CMake は Visual Studio に入っているもの。
+ふつうは `tools/install_windows.ps1`・`tools/install_mac.sh`(リポジトリの直下の INSTALL.md)がビルドして入れる。手でするときは下。
+JUCE は `-DJUCE_DIR=...` か、Windows は `C:/JUCE`、なければ GitHub から 8.0.14 を取ってくる。
+
+Mac(できたものは `~/Library/Audio/Plug-Ins/VST3`・`Components` に写る):
+
+```sh
+cmake -S link -B link/build -DCMAKE_BUILD_TYPE=Release
+cmake --build link/build --target PhyspianoLink_All -j 8
+```
+
+Windows: Visual Studio 2026(C++ のデスクトップ開発)が要る。CMake は Visual Studio に入っているもの。
+WebView2 の SDK を `link/third_party/` に置く(install_windows.ps1 が取ってくる)。
 
 ```powershell
 $cmake = "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
@@ -17,7 +28,8 @@ $cmake = "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\Comm
 
 できるもの: `link/build/PhyspianoLink_artefacts/Release/VST3/physpiano Link.vst3`
 
-JUCE の場所を変えるときは `-DJUCE_DIR=...`。
+Mac の共有フォルダは `~/Library/Application Support/physpiano`(Windows の `%LOCALAPPDATA%\physpiano` にあたる)。
+環境変数 `PHYSPIANO_HOME` があれば、エンジンも Link もそこを使う(試すとき用)。
 
 ## DAW で使う(開発中)
 

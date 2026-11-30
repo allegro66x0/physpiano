@@ -37,13 +37,16 @@ namespace
     juce::WebBrowserComponent::Options webOptions()
     {
         using Opts = juce::WebBrowserComponent::Options;
-        return Opts {}
-            .withBackend (Opts::Backend::webview2)
-            .withKeepPageLoadedWhenBrowserIsHidden()
-            .withWinWebView2Options (Opts::WinWebView2 {}
-                                         // エディタの設定(localStorage など)はここに残る
-                                         .withUserDataFolder (EngineClient::appDataDir().getChildFile ("webview"))
-                                         .withBackgroundColour (paper));
+        auto o = Opts {}.withKeepPageLoadedWhenBrowserIsHidden();
+#if JUCE_WINDOWS
+        // Windows は WebView2(Edge)。Mac は WKWebView(既定のまま)
+        o = o.withBackend (Opts::Backend::webview2)
+              .withWinWebView2Options (Opts::WinWebView2 {}
+                                           // エディタの設定(localStorage など)はここに残る
+                                           .withUserDataFolder (EngineClient::appDataDir().getChildFile ("webview"))
+                                           .withBackgroundColour (paper));
+#endif
+        return o;
     }
 }
 

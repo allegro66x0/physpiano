@@ -4,17 +4,15 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import sys
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 
 def running_engine() -> dict | None:
     """engine.json のエンジンが答えれば、その中身。numba などを読み込む前に調べる(二重に起動しない)"""
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
-    p = Path(base) / "physpiano" / "engine.json"
+    from engine import state_dir
+    p = state_dir() / "engine.json"
     try:
         d = json.loads(p.read_text(encoding="utf-8"))
         req = urllib.request.Request(f"http://127.0.0.1:{int(d['port'])}/link/status?instance=-",
@@ -39,9 +37,22 @@ def main(argv=None):
     ap.add_argument("--headless", action="store_true",
                     help="physpiano Link から起動するとき。もう動いているエンジンがあれば何もせず終わる。"
                          "Link も画面もいなくなって --idle-exit 秒たったら終わる")
+    ap.add_argument("--write-install", action="store_true",
+                    help="install.json(Link がエンジンを起動する方法)を「この python で、このリポジトリから」に書き直して終わる"
+                         "(インストールの手順で使う)")
     ap.add_argument("--idle-exit", type=float, default=None,
                     help="Link も画面もつながっていない時間がこれだけ続いたら終わる(秒。--headless では既定 90、0 で終わらない)")
     a = ap.parse_args(argv)
+
+    if a.write_install:
+        from engine import ROOT, state_dir
+        p = state_dir() / "install.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"command": [sys.executable, "-m", "engine", "--headless"], "cwd": str(ROOT)},
+                                ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"書いた: {p}")
+        print(f"  Link はエンジンを {sys.executable} -m engine --headless(cwd {ROOT})で起動する")
+        return
 
     if a.headless:
         # Link が出力を engine.log に向けている。1 行ずつ書く(落ちたときに最後の行が残るように)

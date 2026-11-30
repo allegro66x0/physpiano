@@ -15,7 +15,6 @@ from __future__ import annotations
 import argparse
 import json
 import mmap
-import os
 import struct
 import sys
 import threading
@@ -30,13 +29,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from engine import state_dir  # noqa: E402,F401(Link と同じフォルダ)
 from engine.buffer import (BLOCK, FINAL, HEADER_FMT, LINK_FMT, LINK_OFF, STATE_DTYPE, STATES_OFF, TEMPO_OFF,  # noqa: E402
                            layout)
-
-
-def state_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
-    return Path(base) / "physpiano"
 
 
 class FakeLink:

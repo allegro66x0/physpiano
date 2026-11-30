@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -24,3 +25,17 @@ PROTOCOL = 1
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+
+def state_dir() -> Path:
+    """Link と取り決めたフォルダ(engine.json・install.json・buffers/・link.log・engine.log)。Link の appDataDir と同じ場所。
+    Windows: %LOCALAPPDATA%\\physpiano、Mac: ~/Library/Application Support/physpiano、ほか: ~/.local/share/physpiano。
+    環境変数 PHYSPIANO_HOME があればそこ(試すとき用。Link も同じ変数を見る)"""
+    home = os.environ.get("PHYSPIANO_HOME")
+    if home:
+        return Path(home)
+    if sys.platform == "win32" and os.environ.get("LOCALAPPDATA"):
+        return Path(os.environ["LOCALAPPDATA"]) / "physpiano"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "physpiano"
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "physpiano"

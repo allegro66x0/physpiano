@@ -171,7 +171,7 @@ async def _test_server_link():
     from engine.server import Engine
     from fake_link import FakeLink
     tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
-    os.environ["LOCALAPPDATA"] = str(tmp)
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
     eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
     await eng.start()
     loop = asyncio.get_running_loop()
@@ -288,7 +288,7 @@ async def _test_new_editor():
     from engine.server import Engine
     from fake_link import FakeLink
     tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
-    os.environ["LOCALAPPDATA"] = str(tmp)
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
     eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
     await eng.start()
     loop = asyncio.get_running_loop()

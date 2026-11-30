@@ -97,7 +97,8 @@ private:
     std::atomic<double> lastStartMs { -1.0e9 };
     /** 起動したエンジンのプロセス(Windows の HANDLE)。生きている間は起動し直さない。終わったら終わり方を窓に出す */
     juce::CriticalSection procLock;
-    void* engineProcess = nullptr;
+    void* engineProcess = nullptr; // Windows
+    int enginePid = 0;             // Mac など(waitpid で終わりを見る)
     /** 起動したエンジンを見る: 生きていれば true。終わっていれば、つながっていないときだけエラーにする */
     bool checkEngineProcess (bool connected);
     /** engine.log(起動したエンジンの出力)の最後の行 */
