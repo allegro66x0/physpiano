@@ -165,6 +165,11 @@ _PC = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 _NOTE = r"[A-Ga-g](?:#|b|♯|♭)*-?\d+"
 _NOTE_RE = re.compile(rf"^({_NOTE})$")
 _RANGE_RE = re.compile(rf"^({_NOTE}|\d+)\s*(?:-|–|\.\.)\s*({_NOTE}|\d+)$")
+# 1 つの鍵 + セント(docs/app_design.md §8.13): 音名のあとは単位を省いてよい("C4+50")、番号のあとは ¢ か c が要る("61-50¢")。
+# 単位のない "61-50" は今までどおり範囲(鍵 50〜61)
+_CENTS = r"[+-]\d+(?:\.\d+)?"
+_NOTE_CENTS_RE = re.compile(rf"^({_NOTE})\s*(?:({_CENTS})\s*(?:¢|c)?)?$")
+_NUM_CENTS_RE = re.compile(rf"^(\d+)\s*({_CENTS})\s*(?:¢|c)$")
 _NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
 
@@ -205,25 +210,83 @@ def _one_key(tok) -> int:
     return m
 
 
-def parse_keys(spec) -> list[int]:
-    """鍵の指定 → MIDI 番号のリスト(重なりは1つにまとめ、昇順)。
-    60 / "C4" / "F#3" / "C2-B2" / "36-47" / それらのリスト。"""
+def _one_pitch(tok) -> tuple[int, float] | None:
+    """1 つの鍵(+ セント)として読めれば (鍵, セント)、読めなければ None(範囲かもしれない)。"""
+    if not isinstance(tok, str):
+        return (_one_key(tok), 0.0)
+    t = tok.strip()
+    if t.isdigit():
+        return (_one_key(t), 0.0)
+    m = _NOTE_CENTS_RE.match(t)
+    if m:
+        return (note_number(m.group(1)), float(m.group(2)) if m.group(2) else 0.0)
+    m = _NUM_CENTS_RE.match(t)
+    if m:
+        return (_one_key(m.group(1)), float(m.group(2)))
+    return None
+
+
+def parse_key_pitches(spec) -> list[tuple[int, float]]:
+    """鍵の指定 → (MIDI 番号, セント) のリスト(書いた順、同じものは 1 つに)。
+    60 / "C4" / "F#3" / "C4+50" / "D#4+31.6¢" / "61-50¢" / "C2-B2" / "36-47" / それらのリスト。
+    まず 1 つの鍵(+ セント)として読み、読めなければ範囲として読む。範囲の両端にセントは付けない。"""
     items = spec if isinstance(spec, list) else [spec]
     if not items:
         raise PrepTableError("keys が空のリスト")
-    out: set[int] = set()
+    out: list[tuple[int, float]] = []
     for it in items:
-        if isinstance(it, str):
+        one = _one_pitch(it)
+        if one is None:
             r = _RANGE_RE.match(it.strip())
-            if r:
-                lo, hi = _one_key(r.group(1)), _one_key(r.group(2))
-                if lo > hi:
-                    raise PrepTableError(f"範囲 {it!r} の下端({note_name(lo)} = {lo})が上端"
-                                         f"({note_name(hi)} = {hi})より上")
-                out.update(range(lo, hi + 1))
-                continue
-        out.add(_one_key(it))
-    return sorted(out)
+            if not r:
+                for sep in ("..", "–", "-"):
+                    for i in [j for j in range(len(it)) if it.startswith(sep, j)]:
+                        a, b = it[:i].strip(), it[i + len(sep):].strip()
+                        if a and b and _one_pitch(a) is not None and _one_pitch(b) is not None:
+                            raise PrepTableError(f"範囲の両端にセントは付けない: {it!r}(範囲は C4-D4、セントは 1 つの鍵に C4+50)")
+                raise PrepTableError(f"鍵(音名か MIDI 番号)として読めない: {it!r}(例: C4, F#3, C4+50, 61+50¢, C2-B2, 36-47)")
+            lo, hi = _one_key(r.group(1)), _one_key(r.group(2))
+            if lo > hi:
+                raise PrepTableError(f"範囲 {it!r} の下端({note_name(lo)} = {lo})が上端"
+                                     f"({note_name(hi)} = {hi})より上")
+            out.extend((k, 0.0) for k in range(lo, hi + 1))
+        else:
+            out.append(one)
+    seen, uniq = set(), []
+    for k in out:
+        if k not in seen:
+            seen.add(k)
+            uniq.append(k)
+    return uniq
+
+
+def parse_keys(spec) -> list[int]:
+    """鍵の指定 → MIDI 番号のリスト(重なりは1つにまとめ、昇順)。セントの付いた鍵は一番近い鍵(ちょうど真ん中なら下)。"""
+    return sorted({nearest_key(k + c / 100) for k, c in parse_key_pitches(spec)})
+
+
+def nearest_key(pitch: float) -> int:
+    """名目の高さ(半音 = 1)→ 一番近い鍵。ちょうど真ん中なら下の鍵(画面の pitchGrid.placePitch と同じ)。"""
+    return int(math.floor(pitch + 0.5 - 1e-9))
+
+
+def nearest_index(grid, pitch: float) -> int:
+    """昇順の格子の高さ grid の中で pitch に一番近いものの番号。同じ近さなら下(画面の snapPitch と同じ)。"""
+    import bisect
+    i = bisect.bisect_left(grid, pitch)
+    if i <= 0:
+        return 0
+    if i >= len(grid):
+        return len(grid) - 1
+    return i - 1 if abs(grid[i - 1] - pitch) <= abs(grid[i] - pitch) else i
+
+
+def pitch_label(key: int, cents: float) -> str:
+    """鍵 + セント → "C4" / "C4+50" / "D4-37.5"。"""
+    if abs(cents) < 1e-9:
+        return note_name(key)
+    c = f"{cents:+.3f}".rstrip("0").rstrip(".")
+    return f"{note_name(key)}{c}"
 
 
 # ----------------------------------------------------------------------------
@@ -242,13 +305,30 @@ class PrepSpec:
 @dataclass
 class PrepTable:
     name: str
-    entries: dict[int, tuple[PrepSpec, ...]]
+    entries: dict[int, tuple[PrepSpec, ...]]   # 鍵 → 仕込み(12 音の音律。セントの付いた行は一番近い鍵)
     presets: dict[str, Preset]
     source: str = "<文字列>"
     description: str = ""
     notices: list = field(default_factory=list)  # 読めたが効かない指定などの注意(表示は呼び出し側で)
     category: str = "basic"         # "basic" / "piece" / "sample"(画面の一覧で分ける)
     summary_text: str = ""          # 表に書いた短い説明(summary)
+    # 表の各行を鍵 1 つずつに分けたもの: (名目の高さ = 鍵 + セント/100, 鍵, セント, PrepSpec)。書いた順
+    pitched: tuple = ()
+    _strings_cache: dict = field(default_factory=dict, repr=False, compare=False)
+
+    def for_strings(self, grid) -> dict[int, tuple[PrepSpec, ...]]:
+        """格子の弦(docs/app_design.md §8.13。grid = 昇順の名目の高さ)→ {弦の番号: 仕込み}。
+        表の 1 行は、その高さに一番近い弦に付く(同じ近さなら下)。同じ弦に何行当たっても全部付く(書いた順)。"""
+        key = tuple(grid)
+        got = self._strings_cache.get(key)
+        if got is None:
+            out: dict[int, list[PrepSpec]] = {}
+            if key:
+                for p, _k, _c, spec in self.pitched:
+                    out.setdefault(nearest_index(key, p), []).append(spec)
+            got = {i: tuple(v) for i, v in out.items()}
+            self._strings_cache[key] = got
+        return got
 
     def preps(self, key: int) -> tuple[Prep, ...]:
         """鍵(MIDI 番号)に仕込んだ物体。何もなければ ()。perform.Note(preps=...) にそのまま渡せる。"""
@@ -393,6 +473,7 @@ def parse_prep_table(data, source="<文字列>") -> PrepTable:
         raise _err(source, "prep は [[prep]] か prep = [ {...}, ... ] で書く")
 
     entries: dict[int, list[PrepSpec]] = {}
+    pitched: list = []
     missing_strings: list[str] = []
     for i, row in enumerate(rows, 1):
         if not isinstance(row, dict):
@@ -406,9 +487,10 @@ def parse_prep_table(data, source="<文字列>") -> PrepTable:
         if "object" not in row:
             raise _err(where, "object(何を挟むか。プリセットの名前)が必要。例: object = \"bolt\"")
         try:
-            keys = parse_keys(row["keys"])
+            pitches = parse_key_pitches(row["keys"])
         except PrepTableError as e:
             raise _err(where, str(e)) from None
+        keys = sorted({nearest_key(k + c / 100) for k, c in pitches})
         obj = row["object"]
         if not isinstance(obj, str) or obj not in presets:
             raise _unknown(where, str(obj), list(presets), "プリセット")
@@ -426,13 +508,15 @@ def parse_prep_table(data, source="<文字列>") -> PrepTable:
                 missing_strings.append(f"prep[{i}] の弦 {list(strings)} は {', '.join(note_name(m) for m in short[:4])}"
                                        f"{' など' if len(short) > 4 else ''}にない(弦の本数が少ない。その番号は無視する)")
         spec = PrepSpec(obj, pr.kind, prep, strings, i)
-        for m in keys:
-            entries.setdefault(m, []).append(spec)
+        for k, c in pitches:
+            entries.setdefault(nearest_key(k + c / 100), []).append(spec)
+            pitched.append((k + c / 100, k, c, spec))
 
     notices = [f"{source}: {msg}" for msg in missing_strings]
     name = str(data.get("name", Path(source).stem if source != "<文字列>" else "仕込み表"))
     return PrepTable(name, {m: tuple(v) for m, v in entries.items()}, presets, source,
-                     str(data.get("description", "")), notices, category, str(data.get("summary", "")))
+                     str(data.get("description", "")), notices, category, str(data.get("summary", "")),
+                     tuple(pitched))
 
 
 def n_strings_12tet(key: int) -> int:
@@ -496,7 +580,8 @@ if __name__ == "__main__":
         print("注意:", msg)
     if tab.description:
         print(tab.description)
-    for m in sorted(tab.entries):
-        for s in tab.entries[m]:
-            st = "" if s.strings is None else f"  弦 {list(s.strings)}"
-            print(f"  {note_name(m):4s} ({m:3d})  {s.object:12s} {_fmt_prep(s.prep)}{st}")
+    # 書いた高さ(セント付きの行は C4+50 のように)ごとに。12 音の音律では、セント付きの行は一番近い鍵の弦に付く
+    for p, k, c, s in sorted(tab.pitched, key=lambda x: (x[0], x[3].row)):
+        st = "" if s.strings is None else f"  弦 {list(s.strings)}"
+        at = "" if abs(c) < 1e-9 else f"  (12 音の音律では {note_name(nearest_key(p))} の弦)"
+        print(f"  {pitch_label(k, c):9s} ({k:3d})  {s.object:12s} {_fmt_prep(s.prep)}{st}{at}")

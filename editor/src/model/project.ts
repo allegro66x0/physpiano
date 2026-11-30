@@ -5,6 +5,7 @@
 import { MeterMap, MeterError } from "./meter";
 import { setPedalRange } from "./pedal";
 import { trimOverlaps } from "./notes";
+import { contextOfProject, stringIdOf } from "./pitchGrid";
 import { TempoError, normalizeTempo } from "./time";
 import {
   FORMAT,
@@ -211,7 +212,8 @@ export function upsertNotes(p: Project, changed: readonly Note[]): Project {
   const notes: Note[] = p.notes.map((n) => byId.get(n.id) ?? n);
   const existing = new Set(p.notes.map((n) => n.id));
   for (const n of changed) if (!existing.has(n.id)) notes.push(n);
-  return { ...p, notes: trimOverlaps(notes, new Set(byId.keys())) };
+  const ctx = contextOfProject(p);
+  return { ...p, notes: trimOverlaps(notes, new Set(byId.keys()), (n) => stringIdOf(n, ctx)) };
 }
 
 export function deleteNotes(p: Project, ids: ReadonlySet<string>): Project {

@@ -313,10 +313,11 @@ class Engine:
         if self._sent_tuning != cp.tuning_sig:
             self._sent_tuning = cp.tuning_sig
             await self._send(ws, {"type": "tuning.keys", "rev": rev, "keys": cp.keys})
-        if self._sent_preps != cp.preps_sig:
-            # 鍵ごとの仕込み(画面は TOML を読まずにこれで描く)。表が変わったときだけ
-            self._sent_preps = cp.preps_sig
-            await self._send(ws, {"type": "preps.keys", "rev": rev, **prep_keys(cp.prep_table)})
+        psig = (cp.preps_sig, cp.grid)
+        if self._sent_preps != psig:
+            # 弦ごとの仕込み(画面は TOML を読まずにこれで描く)。表か格子(pitch_grid。§8.13)が変わったときだけ
+            self._sent_preps = psig
+            await self._send(ws, {"type": "preps.keys", "rev": rev, **prep_keys(cp.prep_table, cp.grid)})
         for nid, err in cp.silent.items():
             await self._send(ws, err.to_msg(rev=rev))
         self.renderer.submit(rev, cp)

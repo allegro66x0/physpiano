@@ -9,6 +9,7 @@ import {
   KIND_PARAMS, OBJECTS, keyLabel, objectNames, parsePrepDoc, resolveItem, resolvePreset, serializePrepDoc, stringCount,
   type ParamName, type PrepDoc, type PrepItem, type PrepKind,
 } from "../../model/prepDoc";
+import { rowStringOf } from "../../model/pitchGrid";
 import type { EditorStore } from "../../store";
 import { PrepController } from "./prepController";
 
@@ -179,7 +180,9 @@ function Inspector({ store, ctl }: { store: EditorStore; ctl: PrepController | n
   }
   const r = resolveItem(it, doc);
   const base = resolvePreset(it.object, doc);
-  const n = stringCount(store.keyInfo(it.key)?.f0 ?? 440 * 2 ** ((it.key - 69) / 12));
+  // この物体が付く弦(§8.13。表の行の高さに一番近い弦)
+  const str = rowStringOf(it.key, it.cents, store.pitchCtx);
+  const n = stringCount((store.keyInfo(str.key)?.f0 ?? 440 * 2 ** ((str.key - 69) / 12)) * 2 ** (str.cents / 1200));
   const strs = it.strings === "all" ? null : it.strings;
   const toggleString = (s: number) => {
     const cur = strs ?? Array.from({ length: n }, (_, i) => i + 1);
@@ -190,7 +193,7 @@ function Inspector({ store, ctl }: { store: EditorStore; ctl: PrepController | n
   return (
     <div className="prep-insp">
       <div className="prep-h">
-        {keyLabel(it.key)} <span className="dim">· {n} {n === 1 ? "string" : "strings"}</span>
+        {keyLabel(str.key, str.cents)} <span className="dim">· {n} {n === 1 ? "string" : "strings"}</span>
       </div>
       <label>
         Object
@@ -248,7 +251,7 @@ function Inspector({ store, ctl }: { store: EditorStore; ctl: PrepController | n
           ))
         : null}
       <div className="prep-actions">
-        <button onClick={() => store.auditionFinal(it.key)} title="この鍵の仕込んだ音を鳴らす(鍵盤を押しても同じ)">
+        <button onClick={() => store.auditionFinal(str.key, str.cents)} title="この弦の仕込んだ音を鳴らす(鍵盤を押しても同じ)">
           Hear
         </button>
         <button onClick={() => ctl?.removeItem(it.id)} title="この物体を外す(Delete / Q / 右クリック)">
@@ -308,8 +311,9 @@ export function PrepPanel({ store, active }: { store: EditorStore; active: boole
   useEffect(() => {
     if (!active || !ctl || store.prepFocusKey === null) return;
     ctl.invalidate();
-    ctl.revealKey(store.prepFocusKey);
+    ctl.revealPitch(store.prepFocusPitch ?? store.prepFocusKey);
     store.prepFocusKey = null;
+    store.prepFocusPitch = null;
   }, [active, ctl, store, version]);
   useEffect(() => {
     const c = new PrepController(ref.current!, store);

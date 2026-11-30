@@ -10,7 +10,7 @@ import { History } from "./model/history";
 import { applySlot, PHRASE, slotOf, type InstrumentSlot } from "./model/instrument";
 import { MeterMap } from "./model/meter";
 import { emptyDoc, parsePrepDoc, serializePrepDoc, type PrepDoc } from "./model/prepDoc";
-import { notePitch, pitchContext, placePitch, snapPitch, stepPitch, type PitchContext } from "./model/pitchGrid";
+import { notePitch, pitchContext, placePitch, rowStringOf, snapPitch, stepPitch, type PitchContext } from "./model/pitchGrid";
 import { clampVel, nextNoteId } from "./model/notes";
 import { deleteNotes, newProject, projectEndBeat, upsertNotes } from "./model/project";
 import { TempoMap } from "./model/time";
@@ -545,25 +545,35 @@ export class EditorStore {
 
   /** PREP のタブで真ん中に出す鍵(PrepPanel が見て、出したら null に戻す) */
   prepFocusKey: number | null = null;
+  /** その高さ(名目)を真ん中に出す(弦が鍵の間にあるとき) */
+  prepFocusPitch: number | null = null;
 
   /** その鍵の仕込みを PREP のタブで開く(ピアノロールの鍵盤を Ctrl + クリック)。仕込みがあれば最初の物体を選ぶ */
-  openPrepFor(key: number): void {
-    const it = this.prepDoc.items.find((x) => x.key === key);
+  openPrepFor(key: number, cents = 0): void {
+    const pc = this.pitchCtx;
+    const target = rowStringOf(key, cents, pc);
+    const it = this.prepDoc.items.find((x) => Math.abs(rowStringOf(x.key, x.cents, pc).pitch - target.pitch) < 1e-6);
     this.prepSel = it ? it.id : null;
     this.prepFocusKey = key;
+    this.prepFocusPitch = target.pitch;
     this.tab = "prep";
     this.emit();
   }
 
   /** ピアノロールの鍵盤の右に開いている弦(Ctrl + 鍵盤のクリック)。null = 閉じている */
   peekKey: number | null = null;
+  /** 開いている弦の鍵からのずれ(格子の音律で鍵の間の弦。§8.13) */
+  peekCents = 0;
 
-  /** その鍵の弦を鍵盤の右に開いて、仕込んだ音を鳴らす */
-  openPeek(key: number): void {
+  /** その弦(鍵 + cents)を鍵盤の右に開いて、仕込んだ音を鳴らす */
+  openPeek(key: number, cents = 0): void {
     this.peekKey = key;
-    const it = this.prepDoc.items.find((x) => x.key === key);
+    this.peekCents = cents;
+    const pc = this.pitchCtx;
+    const target = rowStringOf(key, cents, pc).pitch;
+    const it = this.prepDoc.items.find((x) => Math.abs(rowStringOf(x.key, x.cents, pc).pitch - target) < 1e-6);
     this.prepSel = it ? it.id : null;
-    this.auditionFinal(key);
+    this.auditionFinal(key, cents);
     this.emit();
   }
 
@@ -584,9 +594,9 @@ export class EditorStore {
   }
 
   /** 仕込んだ音の試聴(エンジンがその鍵の本物の弦を計算して鳴らす。モックは下書きの音) */
-  auditionFinal(key: number, vel = 90, lenS = 1.5): void {
+  auditionFinal(key: number, cents = 0, vel = 90, lenS = 1.5): void {
     this.unlockAudio();
-    this.client.audition(key, 0, vel, lenS, true);
+    this.client.audition(key, Math.round(cents * 1000) / 1000, vel, lenS, true);
   }
 
   audition(n: Pick<Note, "key" | "cents" | "vel" | "len" | "beat">): void {

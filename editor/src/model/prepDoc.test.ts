@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseKeys, parsePrepDoc, prepKeysOf, resolveItem, serializePrepDoc } from "./prepDoc";
+import { parseKeys, parsePitches, parsePrepDoc, prepKeysOf, resolveItem, serializePrepDoc } from "./prepDoc";
 import { parseToml, tomlNumber } from "./toml";
 
 const PREPS = join(__dirname, "../../../preps");
@@ -42,6 +42,26 @@ describe("鍵の指定", () => {
     expect(parseKeys("Bb2")).toEqual([46]);
     expect(parseKeys("A2-C3")).toEqual([45, 46, 47, 48]);
     expect(parseKeys(["C4", 62, "36-37"])).toEqual([60, 62, 36, 37]);
+  });
+});
+
+describe("セント付きの鍵(§8.13)", () => {
+  it("音名 + セント、番号 + ¢、範囲は今までどおり", () => {
+    expect(parsePitches("C4+50")).toEqual([{ key: 60, cents: 50 }]);
+    expect(parsePitches("C4-50")).toEqual([{ key: 60, cents: -50 }]);
+    expect(parsePitches("D#4+31.6¢")).toEqual([{ key: 63, cents: 31.6 }]);
+    expect(parsePitches("61-50¢")).toEqual([{ key: 61, cents: -50 }]);
+    expect(parsePitches("50-53").map((p) => p.key)).toEqual([50, 51, 52, 53]);
+    expect(() => parsePitches("61-50")).toThrow(); // 範囲の向きが逆(エンジンと同じくエラー)
+    expect(parsePitches(["C4", "C4+50"])).toEqual([{ key: 60, cents: 0 }, { key: 60, cents: 50 }]);
+  });
+
+  it("書き戻すと C4+50 の形", () => {
+    const d = parsePrepDoc('prep = [ { keys = "C4+50", object = "bolt" }, { keys = "61-25¢", object = "rubber" } ]');
+    const t = serializePrepDoc(d);
+    expect(t).toContain('keys = "C4+50"');
+    expect(t).toContain('keys = "C#4-25"');
+    expect(parsePrepDoc(t).items.map((i) => [i.key, i.cents])).toEqual([[60, 50], [61, -25]]);
   });
 });
 

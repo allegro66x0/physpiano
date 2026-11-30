@@ -1,5 +1,5 @@
 // 音符の規則(docs/app_design.md §2.3)。
-// 同じ鍵の音符は重ねない。あとの音の beat で前の音の len を切る。
+// 同じ弦の音符は重ねない(弦 = 鍵。pitch_grid があれば格子の高さ。§8.13)。あとの音の beat で前の音の len を切る。
 // 同じ鍵・同じ beat の音符が2つある場合は設計に書いていないので、ここでは
 //   「prefer(いま編集した音符)に入っているほうが勝つ。どちらも同じなら並びの後のほうが勝つ」
 // として、負けたほうを消す(len が 0 になるので)。
@@ -8,12 +8,17 @@ import { KEY_MAX, KEY_MIN, VEL_MAX, VEL_MIN, type Note } from "./types";
 
 const EPS = 1e-9;
 
-export function trimOverlaps(notes: readonly Note[], prefer: ReadonlySet<string> = new Set()): Note[] {
+export function trimOverlaps(
+  notes: readonly Note[],
+  prefer: ReadonlySet<string> = new Set(),
+  stringOf: (n: Note) => number = (n) => n.key,
+): Note[] {
   const byKey = new Map<number, number[]>();
   notes.forEach((n, i) => {
-    const g = byKey.get(n.key);
+    const s = stringOf(n);
+    const g = byKey.get(s);
     if (g) g.push(i);
-    else byKey.set(n.key, [i]);
+    else byKey.set(s, [i]);
   });
   const newLen = new Map<number, number>(); // 添字 → 切った len
   const removed = new Set<number>();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { newProject, validateProject } from "./project";
-import { notePitch, pitchContext, placePitch, snapPitch } from "./pitchGrid";
+import { newProject, upsertNotes, validateProject } from "./project";
+import { notePitch, pitchContext, placePitch, rowStringOf, snapPitch, stringAt, stringIdOf } from "./pitchGrid";
 import {
   TUNING_PRESETS, canPickRoot, identifyTuning, presetSetting, rootedKbm, setRoot, setTuningSetting, settingFromScl, tuningHz,
 } from "./tuning";
@@ -70,10 +70,8 @@ describe("譜面の高さの軸(pitchGrid)", () => {
     expect(snapPitch(60.4, ctx)).toBeCloseTo(60.5, 9);
     // 間の高さは下の鍵 + 50 ¢
     expect(placePitch(60.5, { beat: 0, len: 1 }, [], ctx)).toEqual({ key: 60, cents: 50 });
-    // 同じ時刻に鍵 60 がふさがっていれば、上の鍵 − 50 ¢
-    expect(placePitch(60.5, { beat: 0, len: 1 }, [note("a", 60, 0)], ctx)).toEqual({ key: 61, cents: -50 });
-    // 時刻が重ならなければ同じ鍵でよい
-    expect(placePitch(60.5, { beat: 2, len: 1 }, [note("a", 60, 0)], ctx)).toEqual({ key: 60, cents: 50 });
+    // 格子の音律では高さごとに弦があるので、鍵 60 が同じ時刻に鳴っていても借りない(§8.13)
+    expect(placePitch(60.5, { beat: 0, len: 1 }, [note("a", 60, 0)], ctx)).toEqual({ key: 60, cents: 50 });
   });
 
   it("19 平均律: 0 段目 = C4、1 段 ≒ 63 ¢", () => {
@@ -100,9 +98,37 @@ describe("譜面の高さの軸(pitchGrid)", () => {
     expect(placePitch(60, { beat: 0, len: 1 }, [], ctx)).toEqual({ key: 60, cents: 0 });
   });
 
-  it("隣の鍵は同じ仕込みのものだけ", () => {
-    const ctx = pitchContext(withSetting("24edo"), (k) => (k === 61 ? "bolt" : ""));
-    // 鍵 60 がふさがっていても、鍵 61 は仕込みが違うので使わない(鍵 60 のまま。前の音が切られる)
-    expect(placePitch(60.5, { beat: 0, len: 1 }, [note("a", 60, 0)], ctx)).toEqual({ key: 60, cents: 50 });
+  it("12 音の音律で Alt の自由な高さが重なったときだけ、隣の鍵を借りる(同じ仕込みの鍵だけ)", () => {
+    const ctx = pitchContext(newProject("t"), (k) => (k === 61 ? "bolt" : ""));
+    expect(placePitch(60.4, { beat: 0, len: 1 }, [note("a", 60, 0)], pitchContext(newProject("t")))).toEqual({ key: 61, cents: -60 });
+    // 鍵 61 は仕込みが違うので使わない(鍵 60 のまま。前の音が切られる)
+    expect(placePitch(60.4, { beat: 0, len: 1 }, [note("a", 60, 0)], ctx)).toEqual({ key: 60, cents: 40 });
+  });
+
+  it("弦(§8.13): 24 平均律では C4 と C4+50 は別の弦、同じ弦は重ねない", () => {
+    let p = withSetting("24edo");
+    p = upsertNotes(p, [note("a", 60, 0, 0, 2), note("b", 60, 50, 0, 2)]);
+    expect(p.notes.map((n) => n.len)).toEqual([2, 2]); // 切られない
+    p = upsertNotes(p, [note("c", 61, -50, 1, 2)]); // C4+50 と同じ弦(C#4 − 50)
+    expect(p.notes.find((n) => n.id === "b")!.len).toBe(1); // 前の C4+50 が切られる
+    // 12 平均律では今までどおり同じ鍵
+    let q = upsertNotes(newProject("t"), [note("a", 60, 0, 0, 2), note("b", 60, 30, 1, 2)]);
+    expect(q.notes.find((n) => n.id === "a")!.len).toBe(1);
+    q = upsertNotes(q, []);
+  });
+
+  it("高さ → 弦: 19 平均律は一番近い格子の高さ、12 音の音律は一番近い鍵", () => {
+    const c19 = pitchContext(withSetting("19edo"));
+    const s = stringAt(62, c19); // D4 に一番近い 19 平均律の段 = 3 段目(189.5 ¢)
+    expect(s.pitch).toBeCloseTo(60 + (3 * 12) / 19, 6);
+    expect(s.key).toBe(62);
+    expect(s.cents).toBeCloseTo(-10.526, 2);
+    const ji = pitchContext(withSetting("ji"));
+    expect(stringAt(60.5, ji)).toMatchObject({ key: 60, cents: 0 });
+    // 仕込み表の行は 12 平均律の名目で一番近い鍵(エンジンと同じ。同点は下)
+    expect(rowStringOf(60, 50, ji)).toMatchObject({ key: 60, cents: 0 });
+    expect(rowStringOf(60, 51, ji)).toMatchObject({ key: 61, cents: 0 });
+    expect(rowStringOf(60, 50, pitchContext(withSetting("24edo")))).toMatchObject({ key: 60, cents: 50 });
+    expect(stringIdOf(note("x", 60, 50), pitchContext(withSetting("24edo")))).not.toBe(stringIdOf(note("y", 60, 0), pitchContext(withSetting("24edo"))));
   });
 });

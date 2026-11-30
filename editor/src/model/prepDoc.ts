@@ -41,10 +41,12 @@ export interface CustomPreset {
 
 export type StringSel = "all" | number[];
 
-/** 1 鍵の 1 つの物体 */
+/** 1 つの弦の 1 つの物体(弦 = 鍵 + cents。§8.13) */
 export interface PrepItem {
   id: string;
   key: number;
+  /** 鍵からのずれ(格子の音律で鍵の間の弦に付けるとき。12 音の音律では 0) */
+  cents: number;
   /** プリセットの名前(OBJECTS か doc.presets) */
   object: string;
   /** 弦の上の位置 x/L。undefined ならプリセットの位置 */
@@ -72,8 +74,11 @@ export const emptyDoc = (): PrepDoc => ({ name: "", description: "", category: "
 const LETTER: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 const NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
-export function keyLabel(k: number): string {
-  return `${NAMES[k % 12]}${Math.floor(k / 12) - 1}`;
+export function keyLabel(k: number, cents = 0): string {
+  const name = `${NAMES[k % 12]}${Math.floor(k / 12) - 1}`;
+  if (Math.abs(cents) < 1e-6) return name;
+  const c = Math.round(cents * 1000) / 1000;
+  return `${name}${c > 0 ? "+" : "-"}${Math.abs(c)}`;
 }
 
 function noteNumber(t: string): number | null {
@@ -86,27 +91,47 @@ function noteNumber(t: string): number | null {
   return k;
 }
 
-/** keys の値(60、"C4"、"C2-B2"、それらのリスト)→ 鍵の番号のリスト */
-export function parseKeys(v: unknown): number[] {
-  const one = (x: unknown): number[] => {
-    if (typeof x === "number" && Number.isInteger(x)) return [x];
+/** 1 つの鍵(セント付きも): 音名 + 任意のセント("C4+50"・"C4-50¢")、番号 + ¢/c 付きのセント("61-50¢")、番号だけ */
+function onePitch(t: string): { key: number; cents: number } | null {
+  const s = t.trim();
+  const named = /^([A-Ga-g][#♯b♭]*-?\d+)(?:([+-]\d+(?:\.\d+)?)\s*(?:¢|c)?)?$/.exec(s);
+  if (named) {
+    const k = noteNumber(named[1]);
+    return k === null ? null : { key: k, cents: named[2] ? Number(named[2]) : 0 };
+  }
+  const num = /^(-?\d+)(?:([+-]\d+(?:\.\d+)?)\s*(?:¢|c))?$/.exec(s);
+  if (num) return { key: Number(num[1]), cents: num[2] ? Number(num[2]) : 0 };
+  return null;
+}
+
+/** keys の値(60、"C4"、"C4+50"、"61-50¢"、"C2-B2"、それらのリスト)→ 鍵 + セントのリスト */
+export function parsePitches(v: unknown): { key: number; cents: number }[] {
+  const one = (x: unknown): { key: number; cents: number }[] => {
+    if (typeof x === "number" && Number.isInteger(x)) return [{ key: x, cents: 0 }];
     if (typeof x !== "string") throw new TomlError(`鍵が読めない: ${JSON.stringify(x)}`);
-    const n = noteNumber(x);
-    if (n !== null) return [n];
-    // 範囲: どこで切っても両側が鍵として読めるところ("C-1-C0" のような負のオクターブも)
+    const p = onePitch(x);
+    if (p) return [p];
+    // 範囲: どこで切っても両側が鍵として読めるところ("C-1-C0" のような負のオクターブも)。両端にセントは付けない
     for (let i = 1; i < x.length; i++) {
       if (x[i] !== "-") continue;
       const a = noteNumber(x.slice(0, i));
       const b = noteNumber(x.slice(i + 1));
       if (a !== null && b !== null) {
-        const out: number[] = [];
-        for (let k = Math.min(a, b); k <= Math.max(a, b); k++) out.push(k);
+        // 下端が上端より大きい範囲はエラー(エンジンの prep_table と同じ。"61-50" のようにセントのつもりで書いた間違いも拾う)
+        if (a > b) throw new TomlError(`範囲の下端が上端より大きい: ${x}(セントなら番号のあとに ¢ を付ける: "61-50¢")`);
+        const out: { key: number; cents: number }[] = [];
+        for (let k = a; k <= b; k++) out.push({ key: k, cents: 0 });
         return out;
       }
     }
     throw new TomlError(`鍵が読めない: ${x}`);
   };
-  return (Array.isArray(v) ? v.flatMap(one) : one(v)).filter((k) => k >= KEY_MIN && k <= KEY_MAX);
+  return (Array.isArray(v) ? v.flatMap(one) : one(v)).filter((p) => p.key >= KEY_MIN && p.key <= KEY_MAX && Math.abs(p.cents) <= 1200);
+}
+
+/** keys の値 → 鍵の番号のリスト(セントは見ない) */
+export function parseKeys(v: unknown): number[] {
+  return parsePitches(v).map((p) => p.key);
 }
 
 // ---------------------------------------------------------------- 読む・書く
@@ -146,12 +171,12 @@ export function parsePrepDoc(toml: string): PrepDoc {
     rows.forEach((raw) => {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
       const r = raw as Record<string, unknown>;
-      const keys = parseKeys(r.keys);
+      const pitches = parsePitches(r.keys);
       const params: PrepItem["params"] = {};
       for (const p of PARAMS) if (num(r[p]) !== undefined) params[p] = num(r[p]);
       const strings: StringSel = Array.isArray(r.strings) ? (r.strings.filter((x) => typeof x === "number") as number[]) : "all";
-      for (const key of keys) {
-        doc.items.push({ id: newItemId(), key, object: typeof r.object === "string" ? r.object : "rubber", pos: num(r.pos), strings, params: { ...params } });
+      for (const { key, cents } of pitches) {
+        doc.items.push({ id: newItemId(), key, cents, object: typeof r.object === "string" ? r.object : "rubber", pos: num(r.pos), strings, params: { ...params } });
       }
     });
   } catch (e) {
@@ -175,9 +200,9 @@ export function serializePrepDoc(doc: PrepDoc): string {
     out.push(`presets.${/^[A-Za-z0-9_-]+$/.test(name) ? name : tomlString(name)} = { ${f.join(", ")} }`);
   }
   out.push("prep = [");
-  const items = doc.items.slice().sort((a, b) => a.key - b.key);
+  const items = doc.items.slice().sort((a, b) => a.key + a.cents / 100 - (b.key + b.cents / 100));
   for (const it of items) {
-    const f = [`keys = ${tomlString(keyLabel(it.key))}`, `object = ${tomlString(it.object)}`];
+    const f = [`keys = ${tomlString(keyLabel(it.key, it.cents))}`, `object = ${tomlString(it.object)}`];
     if (it.pos !== undefined) f.push(`pos = ${tomlNumber(Math.round(it.pos * 10000) / 10000)}`);
     if (it.strings !== "all") f.push(`strings = [${it.strings.join(", ")}]`);
     for (const k of PARAMS) if (it.params[k] !== undefined) f.push(`${k} = ${tomlNumber(it.params[k]!)}`);
@@ -229,17 +254,24 @@ export function stringCount(f0: number): number {
   return f0 < 40 ? 1 : f0 < 90 ? 2 : 3;
 }
 
-/** モック用: エンジンの preps.keys と同じ形 */
-export function prepKeysOf(doc: PrepDoc): { key: number; items: { object: string; kind: string; pos: number; strings: StringSel; [k: string]: unknown }[] }[] {
-  const byKey = new Map<number, ReturnType<typeof prepKeysOf>[number]["items"]>();
+type PrepKeyRow = { key: number; cents: number; items: { object: string; kind: string; pos: number; strings: StringSel; [k: string]: unknown }[] };
+
+/**
+ * モック用: エンジンの preps.keys と同じ形(弦ごとの行。弦 = key + cents)。
+ * toString: 表の行の高さ(鍵 + セント)→ その行が付く弦の鍵 + セント(§8.13 の「一番近い弦」)。省くとそのまま
+ */
+export function prepKeysOf(doc: PrepDoc, toString: (key: number, cents: number) => { key: number; cents: number } = (key, cents) => ({ key, cents })): PrepKeyRow[] {
+  const rows = new Map<string, PrepKeyRow>();
   for (const it of doc.items) {
     const r = resolveItem(it, doc);
     if (!r) continue;
-    const row = byKey.get(it.key) ?? [];
+    const s = toString(it.key, it.cents);
+    const id = `${s.key}|${Math.round(s.cents * 1000)}`;
+    const row = rows.get(id) ?? { key: s.key, cents: s.cents, items: [] };
     const params: Record<string, number> = {};
     for (const p of KIND_PARAMS[r.kind]) params[p] = r.params[p];
-    row.push({ object: it.object, kind: r.kind, pos: r.pos, strings: it.strings, ...params });
-    byKey.set(it.key, row);
+    row.items.push({ object: it.object, kind: r.kind, pos: r.pos, strings: it.strings, ...params });
+    rows.set(id, row);
   }
-  return [...byKey.entries()].sort((a, b) => a[0] - b[0]).map(([key, items]) => ({ key, items }));
+  return [...rows.values()].sort((a, b) => a.key + a.cents / 100 - (b.key + b.cents / 100));
 }

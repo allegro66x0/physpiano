@@ -80,7 +80,7 @@ def _key_of(f0, string_f0s):
     return ("g", g) if cents[g] < 5.0 else ("f", round(float(f0), 6))
 
 
-def _sostenuto_holds(notes, S, fs, n, string_f0s):
+def _sostenuto_holds(notes, S, fs, n, string_f0s, keys=None):
     """ソステヌートペダルが保持する鍵と区間 {鍵: [(開始, 終わり) [サンプル], ...]}。
 
     実物のグランドピアノのとおり、ペダルを踏んだ瞬間(値が 0.5 以上になった瞬間)に押さえている鍵
@@ -92,6 +92,7 @@ def _sostenuto_holds(notes, S, fs, n, string_f0s):
       押さえているものだけつかむ」と決める。
     - ペダルを離すと、つかんでいた鍵のうち、もう押さえていない(かつサスティンも上がっている)ものは
       ダンパーが降りる(_damper_time が区間の終わりから先を探し直す)。
+    keys: 音符ごとのつかむ単位(省けば _key_of(f0)。エンジンの微分音の弦(docs/app_design.md §8.13)は弦ごとに渡す)
     """
     if len(S) == 0:
         return {}
@@ -102,9 +103,9 @@ def _sostenuto_holds(notes, S, fs, n, string_f0s):
     holds: dict = {}
     for a, b in zip(starts, ends):
         caught = set()
-        for nt in notes:
+        for i, nt in enumerate(notes):
             if int(nt.t * fs) <= a < int((nt.t + nt.dur) * fs):
-                caught.add(_key_of(nt.f0, string_f0s))
+                caught.add(_key_of(nt.f0, string_f0s) if keys is None else keys[i])
         for key in caught:
             holds.setdefault(key, []).append((int(a), int(b)))
     return holds

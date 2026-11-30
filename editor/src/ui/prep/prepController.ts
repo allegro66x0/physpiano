@@ -1,10 +1,12 @@
-// PREP のタブの真ん中: 弦を拡大した図(Canvas)。docs/app_design.md §8.12。
-//   縦 = 鍵(高い音が上。ピアノロールと同じ向き)、横 = 弦の上の位置 x/L(左 0 = 鍵盤側、右 1 = 駒)。
-//   1 鍵の行に複弦を 1〜3 本の線で描き、物体を弦の上に描く。
+// PREP のタブの真ん中: 弦を拡大した図(Canvas)。docs/app_design.md §8.12・§8.13。
+//   縦 = 名目の高さ(ピアノロールと同じ。高い音が上)。背景は普通の鍵盤の白黒の帯、その上に「弦」の行を実際の高さに並べる。
+//   弦 = 12 音の音律では鍵、pitch_grid(24・19 平均律など)があれば格子の高さ 1 つ(24 平均律なら鍵の間に +50 の行)。
+//   横 = 弦の上の位置 x/L(左 0 = 鍵盤側、右 1 = 駒)。1 本の弦の行に複弦を 1〜3 本の線で描き、物体を弦の上に描く。
 //   何もないところを押す = いまの物体(brush)を全部の弦に置く(Shift なら押した弦だけ)。そのままドラッグで位置。
-//   物体をドラッグ = 位置(左右)と鍵(上下)を動かす。右クリック・Delete・Q = 消す。左の鍵盤を押す = 仕込んだ音を試聴。
-//   ホイール = 上下に送る、Ctrl + ホイール = 行の高さ。
+//   物体をドラッグ = 位置(左右)と弦(上下。Shift で固定)を動かす。右クリック・Delete・Q = 消す。左の鍵盤を押す = 仕込んだ音を試聴。
+//   ホイール = 上下に送る、Ctrl + ホイール = 縦の拡大。
 
+import { keyPitch, noteStringOf, rowStringOf, stringAt, type PitchContext } from "../../model/pitchGrid";
 import { keyLabel, newItemId, resolveItem, stringCount, type PrepDoc, type PrepItem } from "../../model/prepDoc";
 import { KEY_MAX, KEY_MIN } from "../../model/types";
 import type { EditorStore } from "../../store";
@@ -27,15 +29,23 @@ const NODES: [number, string][] = [
   [1 / 7, "1/7"],
 ];
 
-type Drag =
-  | { kind: "move"; id: string; dx: number; y0: number; key0: number; moved: boolean }
-  | null;
+/** 弦 1 本(鍵 + cents。pitch = 名目の高さ) */
+interface Str {
+  key: number;
+  cents: number;
+  pitch: number;
+}
+
+type Drag = { kind: "move"; id: string; dx: number; y0: number; str0: Str; moved: boolean } | null;
+
+const strId = (s: { pitch: number }) => Math.round(s.pitch * 1000);
 
 export class PrepController {
   private ctx: CanvasRenderingContext2D;
   private w = 0;
   private h = 0;
   private dpr = 1;
+  /** 1 半音の高さ [px] */
   rowH = 22;
   scrollY = 0;
   private yInit = false;
@@ -44,8 +54,9 @@ export class PrepController {
   private raf = 0;
   private unsub: () => void;
   private ro: ResizeObserver;
-  /** 試聴で光らせる鍵 */
+  /** 試聴で光らせる弦 */
   private lit = new Map<number, number>();
+  private strCache: { ctx: PitchContext; list: Str[] } | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -101,6 +112,45 @@ export class PrepController {
     this.dirty = true;
   }
 
+  // ------------------------------------------------------------ 弦
+
+  /** 弦の並び(高さの昇順)。12 音の音律は 88 鍵、pitch_grid があれば格子の高さ */
+  strings(): Str[] {
+    const pc = this.store.pitchCtx;
+    if (this.strCache?.ctx === pc) return this.strCache.list;
+    let list: Str[];
+    if (pc.gridMode) list = pc.grid.map((p) => stringAt(p, pc)).filter((s) => s.pitch >= KEY_MIN - 0.5 && s.pitch <= KEY_MAX + 0.5);
+    else {
+      list = [];
+      for (let k = KEY_MIN; k <= KEY_MAX; k++) list.push({ key: k, cents: 0, pitch: keyPitch(k, pc) });
+    }
+    this.strCache = { ctx: pc, list };
+    return list;
+  }
+
+  /** 物体が付く弦(表の行の高さに一番近い弦。§8.13) */
+  stringOfItem(it: Pick<PrepItem, "key" | "cents">): Str {
+    const pc = this.store.pitchCtx;
+    return rowStringOf(it.key, it.cents, pc);
+  }
+
+  /** y に一番近い弦 */
+  private stringNear(y: number): Str | null {
+    const p = this.pitchOfY(y);
+    let best: Str | null = null;
+    for (const s of this.strings()) if (!best || Math.abs(s.pitch - p) < Math.abs(best.pitch - p)) best = s;
+    return best;
+  }
+
+  /** 弦の行の高さ [px](隣の弦との間。行の線を重ねないため) */
+  private rowSpan(s: Str): number {
+    const list = this.strings();
+    const i = list.findIndex((x) => strId(x) === strId(s));
+    const prev = list[i - 1]?.pitch ?? s.pitch - 1;
+    const next = list[i + 1]?.pitch ?? s.pitch + 1;
+    return Math.min(1, next - s.pitch, s.pitch - prev) * this.rowH;
+  }
+
   // ------------------------------------------------------------ 位置
 
   private get x0(): number {
@@ -115,44 +165,50 @@ export class PrepController {
   posOfX(x: number): number {
     return (x - this.x0) / (this.x1 - this.x0);
   }
-  /** 行の上端(鍵 KEY_MAX が一番上) */
-  yOfKey(k: number): number {
-    return RULER_H + (KEY_MAX - k) * this.rowH - this.scrollY;
+  /** 名目の高さ → y(行の真ん中が鍵の 12 平均律の高さ) */
+  yOfPitch(p: number): number {
+    return RULER_H + (KEY_MAX - p) * this.rowH + this.rowH / 2 - this.scrollY;
   }
-  keyOfY(y: number): number {
-    return KEY_MAX - Math.floor((y - RULER_H + this.scrollY) / this.rowH);
+  pitchOfY(y: number): number {
+    return KEY_MAX - (y - RULER_H + this.scrollY - this.rowH / 2) / this.rowH;
+  }
+  /** 鍵の帯の上端 */
+  yOfKey(k: number): number {
+    return this.yOfPitch(k) - this.rowH / 2;
   }
   private clamp(): void {
     const max = Math.max(0, (KEY_MAX - KEY_MIN + 1) * this.rowH - (this.h - RULER_H));
     this.scrollY = Math.min(max, Math.max(0, this.scrollY));
   }
 
-  private f0(k: number): number {
-    return this.store.keyInfo(k)?.f0 ?? 440 * 2 ** ((k - 69) / 12);
+  private f0(s: Str): number {
+    const k = this.store.keyInfo(s.key)?.f0 ?? 440 * 2 ** ((s.key - 69) / 12);
+    return k * 2 ** (s.cents / 1200);
   }
 
-  /** 鍵の i 番目(1 から)の弦の y */
-  private stringY(k: number, i: number): number {
-    const n = stringCount(this.f0(k));
-    const top = this.yOfKey(k);
-    const gap = Math.min(5, (this.rowH - 8) / Math.max(1, n - 1));
-    return top + this.rowH / 2 + (i - 1 - (n - 1) / 2) * gap;
+  /** 弦の i 本目(1 から)の y */
+  private stringY(s: Str, i: number): number {
+    const n = stringCount(this.f0(s));
+    const span = this.rowSpan(s);
+    const gap = Math.max(1.5, Math.min(5, (span - 6) / Math.max(1, n - 1)));
+    return this.yOfPitch(s.pitch) + (i - 1 - (n - 1) / 2) * gap;
   }
 
-  /** 物体が置かれている弦(1 から) */
-  private stringsOf(it: PrepItem): number[] {
-    const n = stringCount(this.f0(it.key));
+  /** 物体が置かれている弦の線(1 から) */
+  private linesOf(it: PrepItem, s: Str): number[] {
+    const n = stringCount(this.f0(s));
     if (it.strings === "all") return Array.from({ length: n }, (_, i) => i + 1);
-    return it.strings.filter((s) => s >= 1 && s <= n);
+    return it.strings.filter((x) => x >= 1 && x <= n);
   }
 
   private hitItem(x: number, y: number): PrepItem | null {
     const doc = this.store.prepDoc;
-    const k = this.keyOfY(y);
+    const s = this.stringNear(y);
+    if (!s || Math.abs(this.yOfPitch(s.pitch) - y) > Math.max(6, this.rowSpan(s) / 2)) return null;
     let best: PrepItem | null = null;
     let bd = 9;
     for (const it of doc.items) {
-      if (it.key !== k) continue;
+      if (strId(this.stringOfItem(it)) !== strId(s)) continue;
       const r = resolveItem(it, doc);
       if (!r) continue;
       const d = Math.abs(this.xOfPos(r.pos) - x);
@@ -176,12 +232,12 @@ export class PrepController {
     const store = this.store;
     store.unlockAudio();
     if (y < RULER_H) return;
-    const k = this.keyOfY(y);
-    if (k < KEY_MIN || k > KEY_MAX) return;
-    // 左の鍵盤: 仕込んだ音を試聴
+    const s = this.stringNear(y);
+    if (!s) return;
+    // 左の鍵盤: 仕込んだ音を試聴(その高さに一番近い弦)
     if (x < KEY_W) {
-      store.auditionFinal(k);
-      this.flash(k);
+      store.auditionFinal(s.key, s.cents);
+      this.flash(s);
       return;
     }
     this.canvas.setPointerCapture(e.pointerId);
@@ -195,24 +251,24 @@ export class PrepController {
       store.setPrepSel(hit.id);
       const r = resolveItem(hit, doc);
       store.beginGesture();
-      this.drag = { kind: "move", id: hit.id, dx: x - this.xOfPos(r?.pos ?? 0), y0: y, key0: hit.key, moved: false };
+      this.drag = { kind: "move", id: hit.id, dx: x - this.xOfPos(r?.pos ?? 0), y0: y, str0: this.stringOfItem(hit), moved: false };
       return;
     }
-    // 何もないところ: いまの物体を置く(Shift なら押した弦だけ)
+    // 何もないところ: いまの物体を置く(Shift なら押した弦の線だけ)
     if (x < this.x0 - 4 || x > this.x1 + 4) return;
     const pos = Math.min(0.99, Math.max(0.01, Math.round(this.posOfX(x) * 200) / 200));
-    let strings: PrepItem["strings"] = "all";
+    let lines: PrepItem["strings"] = "all";
     if (e.shiftKey) {
-      const n = stringCount(this.f0(k));
+      const n = stringCount(this.f0(s));
       let bi = 1;
-      for (let i = 1; i <= n; i++) if (Math.abs(this.stringY(k, i) - y) < Math.abs(this.stringY(k, bi) - y)) bi = i;
-      strings = [bi];
+      for (let i = 1; i <= n; i++) if (Math.abs(this.stringY(s, i) - y) < Math.abs(this.stringY(s, bi) - y)) bi = i;
+      lines = [bi];
     }
-    const it: PrepItem = { id: newItemId(), key: k, object: store.brush, pos, strings, params: {} };
+    const it: PrepItem = { id: newItemId(), key: s.key, cents: s.cents, object: store.brush, pos, strings: lines, params: {} };
     store.beginGesture();
     store.applyPrepDoc({ ...doc, items: [...doc.items, it] });
     store.setPrepSel(it.id);
-    this.drag = { kind: "move", id: it.id, dx: 0, y0: y, key0: k, moved: true };
+    this.drag = { kind: "move", id: it.id, dx: 0, y0: y, str0: s, moved: true };
   };
 
   private onMove = (e: PointerEvent): void => {
@@ -225,12 +281,11 @@ export class PrepController {
     d.moved = true;
     const store = this.store;
     const doc = store.prepDoc;
-    const free = e.altKey;
     const raw = this.posOfX(x - d.dx);
-    const pos = Math.min(0.99, Math.max(0.01, free ? raw : Math.round(raw * 200) / 200));
-    // 上下: 鍵を移る(Shift で鍵は固定)
-    const key = e.shiftKey ? d.key0 : Math.min(KEY_MAX, Math.max(KEY_MIN, this.keyOfY(y)));
-    const items = doc.items.map((it) => (it.id === d.id ? { ...it, pos, key } : it));
+    const pos = Math.min(0.99, Math.max(0.01, e.altKey ? raw : Math.round(raw * 200) / 200));
+    // 上下: 弦を移る(Shift で固定)
+    const s = e.shiftKey ? d.str0 : (this.stringNear(y) ?? d.str0);
+    const items = doc.items.map((it) => (it.id === d.id ? { ...it, pos, key: s.key, cents: s.cents } : it));
     store.applyPrepDoc({ ...doc, items });
   };
 
@@ -241,10 +296,11 @@ export class PrepController {
     if (!d) return;
     this.store.endGesture();
     const it = this.store.prepDoc.items.find((x) => x.id === d.id);
-    // 置いた・動かしたら、その鍵を試聴
+    // 置いた・動かしたら、その弦を試聴
     if (it && d.moved) {
-      this.store.auditionFinal(it.key);
-      this.flash(it.key);
+      const s = this.stringOfItem(it);
+      this.store.auditionFinal(s.key, s.cents);
+      this.flash(s);
     }
   };
 
@@ -252,9 +308,9 @@ export class PrepController {
     e.preventDefault();
     const { y } = this.local(e);
     if (e.ctrlKey || e.metaKey) {
-      const k = KEY_MAX - (y - RULER_H + this.scrollY) / this.rowH;
-      this.rowH = Math.min(64, Math.max(12, this.rowH * Math.exp(-e.deltaY * 0.0015)));
-      this.scrollY = (KEY_MAX - k) * this.rowH - (y - RULER_H);
+      const p = this.pitchOfY(y);
+      this.rowH = Math.min(80, Math.max(12, this.rowH * Math.exp(-e.deltaY * 0.0015)));
+      this.scrollY = (KEY_MAX - p) * this.rowH + this.rowH / 2 - (y - RULER_H);
     } else this.scrollY += e.deltaY * 0.6;
     this.clamp();
     this.dirty = true;
@@ -267,19 +323,25 @@ export class PrepController {
     if (store.prepSel === id) store.setPrepSel(null);
   }
 
-  /** 鍵を画面の真ん中に */
-  revealKey(k: number): void {
-    this.scrollY = (KEY_MAX - k) * this.rowH - (this.h - RULER_H) / 2;
+  /** 高さを画面の真ん中に */
+  revealPitch(p: number): void {
+    this.scrollY = (KEY_MAX - p) * this.rowH + this.rowH / 2 - (this.h - RULER_H) / 2;
     this.clamp();
     this.dirty = true;
   }
 
-  private flash(k: number): void {
+  /** 鍵を画面の真ん中に */
+  revealKey(k: number): void {
+    this.revealPitch(k);
+  }
+
+  private flash(s: Str): void {
     const t = performance.now();
-    this.lit.set(k, t);
+    const id = strId(s);
+    this.lit.set(id, t);
     this.dirty = true;
     setTimeout(() => {
-      if (this.lit.get(k) === t) this.lit.delete(k);
+      if (this.lit.get(id) === t) this.lit.delete(id);
       this.dirty = true;
     }, 900);
   }
@@ -294,23 +356,24 @@ export class PrepController {
     if (!this.yInit) {
       this.yInit = true;
       const first = doc.items.length ? Math.round(doc.items.reduce((a, it) => a + it.key, 0) / doc.items.length) : 60;
-      this.revealKey(first);
+      this.revealPitch(first);
     }
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = UI.bg;
     ctx.fillRect(0, 0, w, h);
     ctx.textBaseline = "middle";
 
-    const used = new Set(store.project.notes.map((n) => n.key));
-    const kTop = Math.min(KEY_MAX, this.keyOfY(RULER_H));
-    const kBot = Math.max(KEY_MIN, this.keyOfY(h));
+    const pc = store.pitchCtx;
+    const pTop = this.pitchOfY(RULER_H) + 1;
+    const pBot = this.pitchOfY(h) - 1;
+    const usedStrings = new Set(store.project.notes.map((n) => strId(noteStringOf(n, pc))));
 
-    // ---- 行と弦
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, RULER_H, w, h - RULER_H);
     ctx.clip();
-    for (let k = kTop; k >= kBot; k--) {
+    // ---- 背景: 普通の鍵盤の白黒の帯(12 平均律の鍵)
+    for (let k = Math.min(KEY_MAX, Math.ceil(pTop)); k >= Math.max(KEY_MIN, Math.floor(pBot)); k--) {
       const y = this.yOfKey(k);
       const black = [1, 3, 6, 8, 10].includes(k % 12);
       ctx.fillStyle = black ? UI.gridBgBlack : UI.gridBg;
@@ -318,22 +381,42 @@ export class PrepController {
       ctx.fillStyle = k % 12 === 0 ? UI.octaveLine : UI.rowLine;
       ctx.fillRect(0, y + this.rowH - 1, w, 1);
       // 鍵(左)
-      const lit = this.lit.has(k);
-      ctx.fillStyle = lit ? UI.red : black ? UI.blackKey : UI.whiteKey;
+      ctx.fillStyle = black ? UI.blackKey : UI.whiteKey;
       ctx.fillRect(0, y, KEY_W - 22, this.rowH - 1);
-      ctx.fillStyle = lit ? "#fff" : black ? UI.blackKeyText : UI.whiteKeyText;
+      ctx.fillStyle = black ? UI.blackKeyText : UI.whiteKeyText;
       ctx.font = `11px ${PIX_FONT}`;
       if (this.rowH >= 13 || k % 12 === 0) ctx.fillText(keyLabel(k), 5, y + this.rowH / 2);
-      // 譜面で使っている鍵: 小さい点
-      if (used.has(k)) {
+    }
+
+    // ---- 弦の行
+    const strs = this.strings().filter((s) => s.pitch <= pTop && s.pitch >= pBot);
+    for (const s of strs) {
+      const yc = this.yOfPitch(s.pitch);
+      const lit = this.lit.has(strId(s));
+      const offKey = Math.abs(s.cents) >= 0.5;
+      // 鍵の間の弦: 鍵盤の右の列に小さい印とセント(鍵盤の見た目はそのまま)
+      if (offKey) {
+        ctx.fillStyle = lit ? UI.red : UI.textDim;
+        ctx.fillRect(KEY_W - 22, Math.round(yc) - 0.5, 6, 1);
+        if (this.rowSpan(s) >= 9) {
+          ctx.font = `9px ${PIX_FONT}`;
+          const t = `${s.cents > 0 ? "+" : "−"}${Math.abs(Math.round(s.cents * 10) / 10)}`;
+          ctx.fillText(t, KEY_W - 14, yc);
+        }
+      } else if (lit) {
+        ctx.fillStyle = UI.red;
+        ctx.fillRect(KEY_W - 22, Math.round(yc) - 2, 4, 4);
+      }
+      // 譜面で使っている弦: 点
+      if (usedStrings.has(strId(s))) {
         ctx.fillStyle = UI.text;
-        ctx.fillRect(KEY_W - 14, y + this.rowH / 2 - 1.5, 3, 3);
+        ctx.fillRect(KEY_W - 4, yc - 1.5, 3, 3);
       }
       // 弦(駒まで)
-      const n = stringCount(this.f0(k));
-      ctx.fillStyle = n === 1 ? UI.pedal : UI.barLine;
+      const n = stringCount(this.f0(s));
+      ctx.fillStyle = lit ? UI.red : n === 1 ? UI.pedal : UI.barLine;
       for (let i = 1; i <= n; i++) {
-        const sy = Math.round(this.stringY(k, i)) + 0.5;
+        const sy = Math.round(this.stringY(s, i)) + 0.5;
         ctx.fillRect(this.x0, sy - 0.5, this.x1 - this.x0, n === 1 ? 1.4 : 1);
       }
     }
@@ -361,19 +444,19 @@ export class PrepController {
 
     // ---- 物体
     for (const it of doc.items) {
-      if (it.key > kTop || it.key < kBot) continue;
+      const s = this.stringOfItem(it);
+      if (s.pitch > pTop || s.pitch < pBot) continue;
       const r = resolveItem(it, doc);
       if (!r) continue;
       const x = this.xOfPos(r.pos);
       const sel = store.prepSel === it.id;
-      const strs = this.stringsOf(it);
-      const s = Math.min(1.2, this.rowH / 18);
-      // 弦をまたぐ物体は、置いた弦の範囲に細い縦線
-      if (strs.length > 1) {
+      const lines = this.linesOf(it, s);
+      const sc = Math.min(1.2, Math.max(0.6, this.rowSpan(s) / 18));
+      if (lines.length > 1) {
         ctx.fillStyle = sel ? UI.red : UI.barLine;
-        ctx.fillRect(Math.round(x) - 0.5, this.stringY(it.key, strs[0]), 1, this.stringY(it.key, strs[strs.length - 1]) - this.stringY(it.key, strs[0]));
+        ctx.fillRect(Math.round(x) - 0.5, this.stringY(s, lines[0]), 1, this.stringY(s, lines[lines.length - 1]) - this.stringY(s, lines[0]));
       }
-      for (const si of strs) glyph(ctx, r.kind, x, this.stringY(it.key, si), s, sel);
+      for (const li of lines) glyph(ctx, r.kind, x, this.stringY(s, li), sc, sel);
     }
     ctx.restore();
 
@@ -385,7 +468,7 @@ export class PrepController {
     ctx.font = `10px ${PIX_FONT}`;
     ctx.letterSpacing = "1.4px";
     ctx.fillStyle = UI.textDim;
-    ctx.fillText("KEY", 5, RULER_H / 2);
+    ctx.fillText(pc.gridMode ? "STRING" : "KEY", 5, RULER_H / 2);
     ctx.letterSpacing = "0px";
     for (let i = 0; i <= 10; i++) {
       const x = Math.round(this.xOfPos(i / 10)) + 0.5;

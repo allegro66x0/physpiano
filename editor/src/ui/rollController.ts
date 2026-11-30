@@ -25,7 +25,7 @@ import {
 } from "../model/timeline";
 import { KEY_MAX, KEY_MIN, type Note, type PedalName, type Project } from "../model/types";
 import { bendAt, eraseBend, paintBend, setBend } from "../model/bend";
-import { notePitch, placePitch, snapPitch } from "../model/pitchGrid";
+import { keyPitch, notePitch, noteStringOf, placePitch, snapPitch, stringAt } from "../model/pitchGrid";
 import type { KeyInfo, NoteState } from "../engine/messages";
 import type { EditorStore, LaneKind } from "../store";
 import { COVERAGE_STYLES, NOTE_STYLES, PIX_FONT, UI } from "./colors";
@@ -236,6 +236,10 @@ export class RollController {
   keyCenterY(k: number): number {
     return this.yOfPitch(k);
   }
+  /** 名目の高さの y(鍵 + cents/100 のような小数の高さ) */
+  pitchCenterY(p: number): number {
+    return this.yOfPitch(p);
+  }
   get size(): { w: number; h: number; top: number; bottom: number } {
     return { w: this.w, h: this.h, top: TOP, bottom: this.gridBottom };
   }
@@ -424,7 +428,11 @@ export class RollController {
     // 鍵盤: 試聴。Ctrl + クリックはその鍵の仕込みを PREP のタブで開く
     if (x < LEFT && y >= TOP && y < this.gridBottom) {
       const k = this.rows()[this.rowOfY(y)];
-      if (k && (e.ctrlKey || e.metaKey)) store.openPeek(k.key);
+      if (k && (e.ctrlKey || e.metaKey)) {
+        // クリックした高さに一番近い弦(格子の音律で鍵の境目なら、その間の弦。§8.13)
+        const s = stringAt(this.pitchAt(y, false), store.pitchCtx);
+        store.openPeek(s.key, s.cents);
+      }
       else if (k) store.audition({ key: k.key, cents: 0, vel: store.defaultVel, beat: 0, len: 1 });
       return;
     }
@@ -1159,7 +1167,9 @@ export class RollController {
     // 音符(縦は名目の高さ。音律でずれた鍵・cents の音は行の真ん中からずれる。四分音は行の境目の線の上)
     const pctx = store.pitchCtx;
     const status = store.status.notes;
-    const prepByKey = new Map((store.preps?.keys ?? []).map((k) => [k.key, k.items]));
+    // 弦ごとの仕込み(§8.13。弦 = key + cents。12 音の音律では鍵)
+    const sid = (p: number) => Math.round(p * 1000);
+    const prepByString = new Map((store.preps?.keys ?? []).map((k) => [sid(keyPitch(k.key, pctx) + (k.cents ?? 0) / 100), k.items]));
     for (const n of project.notes) {
       const y = this.yOfPitch(notePitch(n, pctx)) - this.rowH / 2;
       if (y + this.rowH < TOP || y > gb) continue;
@@ -1197,7 +1207,7 @@ export class RollController {
         ctx.lineWidth = 1;
       }
       // 仕込んだ鍵で鳴る音符: 末尾に物体の印(鍵盤と同じ)
-      const pk = prepByKey.get(n.key);
+      const pk = prepByString.get(sid(noteStringOf(n, pctx).pitch));
       if (pk && nw > 14 && this.rowH >= 7) prepMark(ctx, pk[0].kind, x0 + nw - 6, y + this.rowH / 2, Math.min(0.8, this.rowH / 14));
       if (nw > 34 && this.rowH >= 11) {
         ctx.fillStyle = ns.onFill;
@@ -1302,7 +1312,10 @@ export class RollController {
 
     ctx.letterSpacing = "0px";
     // ---- 鍵盤と各行の周波数・セント
-    const keyPreps = new Map((store.preps?.keys ?? []).map((k) => [k.key, k.items]));
+    // 鍵の上の仕込みの印は鍵の行に、鍵の間の弦(格子の音律)の印はその高さに
+    const kpc = store.pitchCtx;
+    const keyPreps = new Map((store.preps?.keys ?? []).filter((k) => Math.abs(k.cents ?? 0) < 0.5).map((k) => [k.key, k.items]));
+    const offPreps = (store.preps?.keys ?? []).filter((k) => Math.abs(k.cents ?? 0) >= 0.5);
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, TOP, LEFT, gb - TOP);
@@ -1335,6 +1348,15 @@ export class RollController {
       ctx.fillStyle = k.key % 12 === 0 ? UI.octaveLine : UI.rowLine;
       ctx.fillRect(KEY_W, y + this.rowH - 1, LEFT - KEY_W, 1);
     });
+    // 鍵の間の弦の仕込み: 鍵盤の右端のその高さ(鍵の境目など)に小さい印(鍵盤の見た目はそのまま)
+    for (const k of offPreps) {
+      const y = this.yOfPitch(keyPitch(k.key, kpc) + (k.cents ?? 0) / 100);
+      if (y < TOP - 6 || y > gb + 6) continue;
+      ctx.fillStyle = UI.red;
+      ctx.fillRect(KEY_W - 12, Math.round(y) - 0.5, 12, 1);
+      const sc = Math.min(0.9, this.rowH / 15);
+      k.items.forEach((q, j) => prepMark(ctx, q.kind, KEY_W + 4 + j * 9 * sc, y, sc));
+    }
     ctx.restore();
     ctx.fillStyle = UI.barLine;
     ctx.fillRect(LEFT - 1, 0, 1, h);

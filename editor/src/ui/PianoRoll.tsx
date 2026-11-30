@@ -46,7 +46,7 @@ export function PianoRoll({ store, onController }: { store: EditorStore; onContr
           store={store}
           left={LEFT + 6}
           width={Math.max(320, Math.min(720, ctl.size.w - LEFT - 40))}
-          top={Math.max(ctl.size.top + 4, Math.min(ctl.size.bottom - 122, ctl.keyCenterY(store.peekKey) - 59))}
+          top={Math.max(ctl.size.top + 4, Math.min(ctl.size.bottom - 122, ctl.pitchCenterY(store.peekKey + store.peekCents / 100) - 59))}
         />
       ) : null}
       {lanes.map((l) => (

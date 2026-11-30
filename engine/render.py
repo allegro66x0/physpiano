@@ -221,6 +221,23 @@ class Plan:
     sym_sig: tuple         # 共鳴弦の段までの入力(同じなら F_sym も同じ)
 
 
+def hold_keys(cp: Compiled, sf) -> list:
+    """微分音の弦(docs/app_design.md §8.13)のソステヌートのつかむ単位(cp.notes の順)。
+    弦が鍵の高さにある(12 平均律の鍵の弦と同じ)ものは、その共鳴弦と同じ単位(共鳴弦のダンパーもつかむ)、
+    鍵の間の弦は格子の番号 ("s", 番号)。"""
+    import perform
+    out = []
+    for cn in cp.notes:
+        s = cp.string_of(cn.key, cn.cents)
+        p = cp.grid[s]
+        k = int(round(p))
+        if abs(p - k) < 0.05 and k in cp.key_f0:
+            out.append(perform._key_of(cp.key_f0[k], sf))
+        else:
+            out.append(("s", int(s)))
+    return out
+
+
 def make_plan(cp: Compiled, fs: int) -> Plan:
     import perform
     sf = cp.string_f0s
@@ -230,13 +247,14 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
     P = perform._pedal_array(cp.sustain, n_plan, fs)
     nup = _next_up(P)
     pn = cp.perform_notes()
-    sos = (perform._sostenuto_holds(pn, perform._pedal_array(cp.sostenuto, n_plan, fs), fs, n_plan, sf)
+    hk = hold_keys(cp, sf) if cp.grid else None   # 微分音の弦(§8.13)は弦ごとにつかむ
+    sos = (perform._sostenuto_holds(pn, perform._pedal_array(cp.sostenuto, n_plan, fs), fs, n_plan, sf, hk)
            if cp.sostenuto and len(sf) else {})
     jobs = []
-    for cn in notes:
+    for ni, cn in enumerate(notes):
         i0 = sample_of(cn.t, fs)
         r = i0 + max(1, int(round(cn.dur * fs)))
-        holds = sos.get(perform._key_of(cn.f0, sf), ()) if sos else ()
+        holds = sos.get(perform._key_of(cn.f0, sf) if hk is None else hk[ni], ()) if sos else ()
         j = _damper_sample(r, nup, holds)
         f0r = round_f0(cn.f0)
         free = int(free_len_s(f0r) * fs)
@@ -726,7 +744,7 @@ class Renderer:
             return None
         f0 = kf * 2 ** (cents / 1200)
         voicing = voicing_at(cp.voicing, key) if cp is not None else 0.0
-        preps = cp.prep_table.preps(key) if (cp is not None and cp.prep_table is not None) else ()
+        preps = cp.preps_for(key, cents) if cp is not None else ()   # その鍵 + cents が鳴る弦の仕込み(§8.13)
         mis = cp.mistune if cp is not None else (1.0, 0)
         tone = cp.tone if cp is not None else ()
         cn = CNote("audition", -1, key, 0.0, 0.0, 0.0, float(len_s), f0, float(cents), int(vel),

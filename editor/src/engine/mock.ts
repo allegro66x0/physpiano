@@ -10,6 +10,7 @@ import { TempoMap } from "../model/time";
 import { tuningKeys } from "../model/tuning";
 import { cleanBend } from "../model/bend";
 import { parsePrepDoc, prepKeysOf } from "../model/prepDoc";
+import { contextOfProject, rowStringOf } from "../model/pitchGrid";
 import type { Note, Project } from "../model/types";
 import type {
   CoverageSpan,
@@ -277,10 +278,11 @@ export class MockEngine {
     if (toml !== this.lastPrepToml) {
       this.lastPrepToml = toml;
       const doc = toml ? parsePrepDoc(toml) : null;
+      const pctx = contextOfProject(project);
       this.out({
         type: "preps.keys", rev, name: doc?.name || null, description: doc?.description ?? "",
         notices: doc?.error ? [`仕込み表が読めない: ${doc.error}`] : toml ? ["モックの音には仕込みが入らない"] : [],
-        keys: doc && !doc.error ? (prepKeysOf(doc) as PrepsKeysMsg["keys"]) : [],
+        keys: doc && !doc.error ? (prepKeysOf(doc, (k, c) => rowStringOf(k, c, pctx)) as PrepsKeysMsg["keys"]) : [],
       });
     }
     this.timing = timing;

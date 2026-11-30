@@ -182,7 +182,8 @@ export interface PrepsKeysMsg {
   name: string | null;
   description: string;
   notices: string[];
-  keys: { key: number; items: PrepItem[] }[];
+  /** 弦ごとの行(弦 = key + cents/100。12 音の音律では cents は 0 か省略。§8.13) */
+  keys: { key: number; cents?: number; items: PrepItem[] }[];
 }
 
 export type EngineToEditor =

@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { keyLabel, newItemId, objectNames, OBJECTS, resolveItem, resolvePreset, stringCount, type PrepItem, type PrepKind } from "../../model/prepDoc";
+import { rowStringOf } from "../../model/pitchGrid";
 import type { EditorStore } from "../../store";
 
 const H = 118;
@@ -56,13 +57,17 @@ function Glyph({ kind, x, y, sel }: { kind: PrepKind; x: number; y: number; sel:
 export function StringPeek({ store, left, top, width }: { store: EditorStore; left: number; top: number; width: number }) {
   useSyncExternalStore(store.subscribe, store.getVersion);
   const key = store.peekKey!;
+  const cents = store.peekCents;
   const doc = store.prepDoc;
+  const pc = store.pitchCtx;
+  const here = rowStringOf(key, cents, pc).pitch;
+  const onThis = (it: PrepItem) => Math.abs(rowStringOf(it.key, it.cents, pc).pitch - here) < 1e-6;
   const svgRef = useRef<SVGSVGElement>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const drag = useRef<{ id: string; moved: boolean } | null>(null);
   const [, force] = useState(0);
 
-  const f0 = store.keyInfo(key)?.f0 ?? 440 * 2 ** ((key - 69) / 12);
+  const f0 = (store.keyInfo(key)?.f0 ?? 440 * 2 ** ((key - 69) / 12)) * 2 ** (cents / 1200);
   const n = stringCount(f0);
   const x0 = PAD;
   const x1 = width - PAD;
@@ -70,7 +75,7 @@ export function StringPeek({ store, left, top, width }: { store: EditorStore; le
   const posOf = (x: number) => (x - x0) / (x1 - x0);
   const gap = 13;
   const yOf = (i: number) => HEAD + (H - HEAD) / 2 + 6 + (i - 1 - (n - 1) / 2) * gap;
-  const items = doc.items.filter((it) => it.key === key);
+  const items = doc.items.filter(onThis);
   const local = (e: { clientX: number; clientY: number }) => {
     const r = svgRef.current!.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
@@ -105,18 +110,18 @@ export function StringPeek({ store, left, top, width }: { store: EditorStore; le
       // 替える
       store.applyPrepDoc({ ...d, items: d.items.map((it) => (it.id === m.item ? { ...it, object, params: {} } : it)) });
     } else {
-      const it: PrepItem = { id: newItemId(), key, object, pos: Math.round(m.pos * 200) / 200, strings: m.strings, params: {} };
+      const it: PrepItem = { id: newItemId(), key, cents, object, pos: Math.round(m.pos * 200) / 200, strings: m.strings, params: {} };
       store.applyPrepDoc({ ...d, items: [...d.items, it] });
       store.setPrepSel(it.id);
     }
     setMenu(null);
-    store.auditionFinal(key);
+    store.auditionFinal(key, cents);
   };
   const remove = (id: string) => {
     const d = store.prepDoc;
     store.applyPrepDoc({ ...d, items: d.items.filter((it) => it.id !== id) });
     setMenu(null);
-    store.auditionFinal(key);
+    store.auditionFinal(key, cents);
   };
 
   const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -149,7 +154,7 @@ export function StringPeek({ store, left, top, width }: { store: EditorStore; le
     drag.current = null;
     if (!d) return;
     store.endGesture();
-    if (d.moved) store.auditionFinal(key);
+    if (d.moved) store.auditionFinal(key, cents);
     // ドラッグの間に Ctrl を離していたら、ここで閉じる
     if (!e.ctrlKey && !e.metaKey) store.closePeek();
     force((v) => v + 1);
@@ -181,8 +186,8 @@ export function StringPeek({ store, left, top, width }: { store: EditorStore; le
         onContextMenu={onContextMenu}
       >
         {/* 見出し */}
-        <text x={10} y={15} className="peek-key">{keyLabel(key)}</text>
-        <text x={48} y={15} className="peek-dim">
+        <text x={10} y={15} className="peek-key">{keyLabel(key, cents)}</text>
+        <text x={Math.abs(cents) >= 0.5 ? 74 : 48} y={15} className="peek-dim">
           {n} {n === 1 ? "STRING" : "STRINGS"} · {items.length ? `${items.length} OBJ` : "EMPTY"}
         </text>
         {/* 節とハンマー */}
@@ -228,7 +233,7 @@ export function StringPeek({ store, left, top, width }: { store: EditorStore; le
         onPointerDown={(e) => e.stopPropagation()}
         onClick={() => {
           store.closePeek();
-          store.openPrepFor(key);
+          store.openPrepFor(key, cents);
         }}
       >
         Prep ↗

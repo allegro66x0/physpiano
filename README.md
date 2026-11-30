@@ -130,6 +130,11 @@ prep = [
 ```
 
 - 鍵: MIDI 番号、音名(C4 = 60、F#3、Bb2)、範囲(C2-B2、両端を含む)、そのリスト。1つの鍵に何行当たっても全部付く。
+- セント付きの鍵(微分音の弦。`docs/app_design.md` §8.13): 音名のあとは `C4+50`・`C4-50`・`D#4+31.6`(`¢`・`c` を付けてもよい)、
+  番号のあとは単位が要る(`61-50¢`・`61+50c`。単位のない `61-50` は今までどおり範囲)。範囲の両端にセントは付けない。
+  1 行はその高さに一番近い弦に付く: プロジェクトに `pitch_grid`(24・19 平均律など)があれば格子の高さ 1 つ = 弦 1 本、
+  なければ一番近い鍵(ちょうど真ん中なら下の鍵。`C4+50` は C4)。12 平均律用の表(セントなし)は 19 平均律でも近い弦に付く。
+  確認は `python tests_micro_strings.py`。
 - 物体: ゴム(K, R)・重り(mass, Kc, Rc, alpha)・ボルト(+ gap)。プリセットは rubber / rubber_soft / rubber_hard / felt / weight(= screw)/ screw_light / screw_heavy / bolt / bolt_loose / washer / nut(ナット)/ paper_clip(クリップ)/ eraser(消しゴム)/ weather_strip(すき間テープ)/ coin(硬貨)/ harmonic(指で軽く触れる。1/2・1/3 に置くとハーモニクス)。単位は `params.Prep` と同じ。一覧は `preps/objects.json`(日本語の短い名前 label つき)。
 - 物体は鍵に付く(周波数ではない)。`--scl` で音律を変えても、同じ鍵に同じものが同じ x/L に挟まる。
 - `strings = [2, 3]` で弦を指定する(1 から、低くずらした弦から順。`Prep.strings` → `strings.render_note` がその弦にだけ置く)。弦の本数は A0〜D#1 が 1 本、E1〜F2 が 2 本、F#2 から上が 3 本(`params.n_strings_for`)。本数より大きい番号は無視して、読み込むと注意が出る。全弦(省く・"all")の表は以前とビット単位で同じ音。

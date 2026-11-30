@@ -320,24 +320,26 @@ def pedal_seconds(points, tm: TempoMap):
 # ----------------------------------------------------------------------------
 # 音符(§2.3)
 # ----------------------------------------------------------------------------
-def same_beat_dropped(notes) -> set:
-    """同じ鍵・同じ beat の音符が2つ以上あれば、並びの最後だけ残し、前のものは捨てる(§8.5)。→ 捨てる番号。"""
+def same_beat_dropped(notes, strings=None) -> set:
+    """同じ弦・同じ beat の音符が2つ以上あれば、並びの最後だけ残し、前のものは捨てる(§8.5)。→ 捨てる番号。
+    strings: 音符ごとの弦(§8.13。省けば鍵 = 弦)"""
     last: dict = {}
     for i, n in enumerate(notes):
-        last[(n["key"], float(n["beat"]))] = i
+        last[(n["key"] if strings is None else strings[i], float(n["beat"]))] = i
     keep = set(last.values())
     return {i for i in range(len(notes)) if i not in keep}
 
 
-def cut_overlaps(notes):
-    """同じ鍵の音符は重ねない: 後の音の beat で前の音の len を切る。→ 音符ごとの長さ [拍](並びは notes と同じ)。
-    その前に、同じ鍵・同じ beat の音符は並びの後のほうだけ残す(捨てたものは長さ 0)。"""
-    dropped = same_beat_dropped(notes)
+def cut_overlaps(notes, strings=None):
+    """同じ弦の音符は重ねない: 後の音の beat で前の音の len を切る。→ 音符ごとの長さ [拍](並びは notes と同じ)。
+    その前に、同じ弦・同じ beat の音符は並びの後のほうだけ残す(捨てたものは長さ 0)。
+    strings: 音符ごとの弦(§8.13。pitch_grid があれば格子の高さの番号。省けば鍵 = 弦)"""
+    dropped = same_beat_dropped(notes, strings)
     lens = [0.0 if i in dropped else float(n["len"]) for i, n in enumerate(notes)]
     by_key: dict = {}
     for i, n in enumerate(notes):
         if i not in dropped:
-            by_key.setdefault(n["key"], []).append(i)
+            by_key.setdefault(n["key"] if strings is None else strings[i], []).append(i)
     for idx in by_key.values():
         idx.sort(key=lambda i: float(notes[i]["beat"]))   # 安定ソート(同じ拍は並びの順)
         for a, b in zip(idx, idx[1:]):
@@ -400,6 +402,63 @@ def tuning_keys(tu):
     return out
 
 
+def make_pitch_grid(spec) -> tuple:
+    """pitch_grid(§8.9・§8.13)→ 格子の高さ(名目。半音 = 1 の小数、昇順)。なし = ()。
+    0 段目 = C4(鍵 60 の 12 平均律の高さ)。88 鍵の範囲 ±0.5 の中だけ(画面の pitchGrid.ts の sclGrid と同じ)。"""
+    if not spec:
+        return ()
+    from tuning import parse_scl
+    try:
+        sc = parse_scl(spec["scl"])
+    except Exception as e:  # noqa: BLE001
+        raise ProjectError("tuning_error", f"pitch_grid の .scl が読めない: {e}", "/pitch_grid/scl") from None
+    lo, hi = 21 - 0.5, 108 + 0.5
+    out = []
+    d = 0
+    while True:
+        p = 60 + sc.degree_cents(d) / 100
+        if p < lo or len(out) > 5000:
+            break
+        out.append(p)
+        d -= 1
+    d = 1
+    while True:
+        p = 60 + sc.degree_cents(d) / 100
+        if p > hi or len(out) > 10000:
+            break
+        out.append(p)
+        d += 1
+    return tuple(sorted({round(x * 1e6) / 1e6 for x in out}))
+
+
+def nominal_offsets(spec) -> dict:
+    """鍵 → 音律でのずれ [セント](名目。ストレッチなし。§8.9)。1 鍵 1 段で並べた古い音律など、
+    100 セントより大きくずれる鍵があれば全部 0(画面の pitchGrid.ts の pitchContext と同じ)。"""
+    if spec is None:
+        return {}
+    tu = _base_tuning(spec)
+    off = {}
+    for k in range(21, 109):
+        f = tu.hz(k)
+        off[k] = 0.0 if f is None else 1200 * math.log2(f / (440.0 * 2 ** ((k - 69) / 12)))
+    if any(abs(v) > 100 for v in off.values()):
+        return {}
+    return off
+
+
+def note_strings(doc_notes, grid: tuple, offsets: dict):
+    """音符ごとの弦(§8.13): 格子があれば、音符の名目の高さ(鍵 + 鍵のずれ + cents)に一番近い格子の高さの番号
+    (同じ近さなら下)。なければ None(鍵 = 弦。今までどおり)。"""
+    if not grid:
+        return None
+    from prep_table import nearest_index
+    out = []
+    for n in doc_notes:
+        k = int(n["key"])
+        out.append(nearest_index(grid, k + (offsets.get(k, 0.0) + float(n["cents"])) / 100))
+    return out
+
+
 def make_preps(spec):
     """preparations の項目 → prep_table.PrepTable か None。読めなければ ProjectError(prep_error)。"""
     if spec is None:
@@ -411,15 +470,26 @@ def make_preps(spec):
         raise ProjectError("prep_error", str(e), "/preparations/toml") from None
 
 
-def prep_keys(pt) -> dict:
-    """仕込み表 → 画面に送る中身(preps.keys)。鍵ごとの物体(名前・種類・位置 x/L と主な値)。
-    画面は TOML を読まず、これで鍵盤・弦の上に物体を描く(音律の tuning.keys と同じ考え方)。"""
+def prep_keys(pt, grid: tuple = ()) -> dict:
+    """仕込み表 → 画面に送る中身(preps.keys)。弦ごとの物体(名前・種類・位置 x/L と主な値)。
+    各行の弦の高さ = key + cents/100(§8.13)。格子(pitch_grid)がなければ鍵ごと(cents 0)、
+    あれば格子の弦ごと(同じ key で cents が違う行がありうる)。
+    画面の楽器のタブ・ピアノロールは TOML を読まず、これで物体を描く(音律の tuning.keys と同じ考え方)。"""
     if pt is None:
         return {"name": None, "description": "", "notices": [], "keys": []}
+    from prep_table import nearest_key
+    if grid:
+        rows = []
+        for i, specs in sorted(pt.for_strings(grid).items()):
+            p = grid[i]
+            k = nearest_key(p)
+            rows.append((k, round((p - k) * 100, 6), specs))
+    else:
+        rows = [(m, 0.0, pt.entries[m]) for m in sorted(pt.entries)]
     keys = []
-    for m in sorted(pt.entries):
+    for m, cents, specs in rows:
         items = []
-        for s in pt.entries[m]:
+        for s in specs:
             q = s.prep
             it = {"object": s.object, "kind": s.kind, "pos": round(float(q.pos), 6),
                   "strings": "all" if s.strings is None else list(s.strings)}
@@ -430,7 +500,7 @@ def prep_keys(pt) -> dict:
                 if s.kind == "bolt":
                     it.update(gap=float(q.gap))
             items.append(it)
-        keys.append({"key": int(m), "items": items})
+        keys.append({"key": int(m), "cents": cents, "items": items})
     return {"name": pt.name, "description": pt.description, "notices": [str(x) for x in pt.notices], "keys": keys}
 
 
@@ -556,7 +626,25 @@ class Compiled:
     mistune: tuple = (1.0, 0)       # 調律の狂い (instrument.mistune, mistune_seed)
     tone: tuple = ()                # 弦の音色のつまみ(read_tone)
     bend: tuple = ()                # ピッチベンド ((秒, セント), ...)。() = なし(bend_seconds)
+    grid: tuple = ()                # 微分音の弦(§8.13): pitch_grid の格子の高さ(名目、昇順)。() = 鍵 = 弦
+    offsets: dict = field(default_factory=dict)   # 鍵 → 音律でのずれ [セント](名目。make_pitch_grid と同じ軸)
     extra: dict = field(default_factory=dict)
+
+    def string_of(self, key: int, cents: float):
+        """鍵 + cents が鳴る弦(§8.13)。格子があれば格子の番号、なければ鍵。"""
+        if not self.grid:
+            return int(key)
+        from prep_table import nearest_index
+        return nearest_index(self.grid, key + (self.offsets.get(int(key), 0.0) + float(cents)) / 100)
+
+    def preps_for(self, key: int, cents: float) -> tuple:
+        """鍵 + cents の音符の仕込み(その音符の弦に付いたもの)。"""
+        pt = self.prep_table
+        if pt is None:
+            return ()
+        if not self.grid:
+            return pt.preps(key)
+        return tuple(sp.prep for sp in pt.for_strings(self.grid).get(self.string_of(key, cents), ()))
 
     def perform_notes(self):
         return [n.to_note() for n in self.notes]
@@ -579,9 +667,13 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
     mis = (float(inst.get("mistune", 1.0)), int(inst.get("mistune_seed", 0)))
     tone = read_tone(inst)
     soft_pts = doc["pedals"]["soft"]
+    grid = make_pitch_grid(doc.get("pitch_grid"))
+    offsets = nominal_offsets(doc["tuning"]) if grid else {}
+    strs = note_strings(doc["notes"], grid, offsets)
+    by_string = pt.for_strings(grid) if (pt is not None and grid) else None
 
-    lens = cut_overlaps(doc["notes"])
-    dropped_idx = same_beat_dropped(doc["notes"])
+    lens = cut_overlaps(doc["notes"], strs)
+    dropped_idx = same_beat_dropped(doc["notes"], strs)
     notes, silent, dropped = [], {}, []
     for i, (nd, lb) in enumerate(zip(doc["notes"], lens)):
         nid, key = nd["id"], int(nd["key"])
@@ -603,7 +695,9 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
         dur = tm.sec(beat + lb) - t
         uc = round(pedal_value(soft_pts, beat) * UNA_CORDA_STEPS) / UNA_CORDA_STEPS
         notes.append(CNote(nid, i, key, beat, lb, t, dur, f0, cents, int(nd["vel"]),
-                           velocity_to_speed(int(nd["vel"])), pt.preps(key) if pt else (),
+                           velocity_to_speed(int(nd["vel"])),
+                           (tuple(sp.prep for sp in by_string.get(strs[i], ())) if by_string is not None
+                            else pt.preps(key) if pt else ()),
                            voicing_at(poly, key), uc, mis, tone))
     notes.sort(key=lambda n: (n.t, n.index))
     skeys = [k["key"] for k in keys]
@@ -619,5 +713,5 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
         gain_db=float(inst["gain_db"]), prep_table=pt,
         tuning_sig=tuple((k["key"], k["f0"]) for k in keys),
         preps_sig=None if doc["preparations"] is None else doc["preparations"]["toml"],
-        mistune=mis, tone=tone, bend=bend_seconds(doc.get("bend"), tm),
+        mistune=mis, tone=tone, bend=bend_seconds(doc.get("bend"), tm), grid=grid, offsets=offsets,
     )
