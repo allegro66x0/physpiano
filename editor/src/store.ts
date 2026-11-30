@@ -187,7 +187,9 @@ export class EditorStore {
             // 止まっても開始位置(cursorBeat)は動かさない(Space で同じところから聴き直せる)
             break;
           case "host":
+            // DAW(Link)の再生位置(§6.1)。受け取った時刻を覚えて、次が来るまでテンポで進める
             this.host = e.msg;
+            this.hostAt = performance.now() / 1000;
             break;
           case "export": {
             const m = e.msg;
@@ -606,12 +608,23 @@ export class EditorStore {
     this.client.audition(n.key, n.cents, n.vel, Math.round(lenS * 1000) / 1000);
   }
 
-  get playing(): boolean {
-    return this.clock.playing;
+  /** DAW の状態を受け取った時刻(秒) */
+  hostAt = 0;
+  /** DAW(Link)が再生中か。止まった知らせが来なくても 1 秒来なければ止まったとみなす */
+  get hostPlaying(): boolean {
+    return !!this.host?.playing && performance.now() / 1000 - this.hostAt < 1;
   }
 
-  /** いま表示する再生位置 */
+  get playing(): boolean {
+    return this.clock.playing || this.hostPlaying;
+  }
+
+  /** いま表示する再生位置(DAW が再生中なら DAW の位置) */
   playheadBeat(): number {
+    if (this.hostPlaying && this.host) {
+      const dt = performance.now() / 1000 - this.hostAt;
+      return this.host.ppq + (dt * (this.host.bpm || this.tempo.bpmAt(this.host.ppq))) / 60;
+    }
     if (!this.clock.playing) return this.cursorBeat;
     return this.clock.beatAt(performance.now() / 1000, this.tempo) ?? this.cursorBeat;
   }
@@ -629,6 +642,12 @@ export class EditorStore {
   }
 
   togglePlay(): void {
+    // DAW が再生している間は、再生・停止は DAW でする(エンジンは host_playing を返す)
+    if (this.hostPlaying) {
+      this.addLog("info", "DAW で再生中(再生・停止は DAW で)");
+      this.emit();
+      return;
+    }
     if (this.playing) this.stop();
     else this.play();
   }

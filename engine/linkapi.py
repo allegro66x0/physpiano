@@ -1,0 +1,322 @@
+"""physpiano Link とのつなぎ(docs/app_design.md §6.1)。Engine(server.py)に混ぜて使う。
+
+- 共有バッファ(buffer.py)に計算した音を書く(Link が attach してから)。
+- 50 Hz でバッファの「Link の状態」を読む: heartbeat が 0.5 秒止まったら Link なし。playing の間はスタンドアロン再生を止め、
+  画面に host を 20 Hz で送る(止まったら 1 回)。DAW の sample_rate がエンジンの fs と 0.3 秒続けて違えば、その fs で計算し直す
+  (Renderer・下書き・再生を作り直す。新しい generation のファイルになる)。offline で need があればその時刻を先に計算する。
+- HTTP: POST /link/attach・GET /link/status・GET /link/project・POST /link/detach・POST /app/show。
+  token は X-Physpiano-Token ヘッダか ?token=。Link は 1 つだけ(2 つ目の attach は 409)。
+- attach で来た project は画面に project.load で渡す。そのあと 3 秒の間に画面から届く「別の id の」project.set は捨てる
+  (つないだ直後の画面が、読み込む前の自分のプロジェクトを送ってきて、DAW のソングの版を上書きしないように)。
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import time
+import traceback
+import uuid
+
+from aiohttp import web
+
+from . import ENGINE_VERSION, ROOT
+from .project import ProjectError, compile_project, sample_of
+
+LINK_HZ = 50
+HOST_EVERY = 2            # LINK_HZ / 2 = 25 Hz で host を送る
+PRESENT_S = 0.5           # heartbeat がこれだけ止まったら Link なし
+FS_SETTLE_S = 0.3         # DAW の sample_rate がこれだけ続けて違ったら計算し直す
+STALE_LINK_S = 5.0        # attach した Link が status も heartbeat もこれだけ来なければ、別の Link の attach を許す
+LOAD_GUARD_S = 3.0        # project.load のあと、別の id の project.set を捨てる時間
+
+
+def new_project_doc() -> dict:
+    doc = json.loads((ROOT / "docs" / "schema" / "examples" / "project_min.json").read_text(encoding="utf-8"))
+    doc["id"] = str(uuid.uuid4())
+    doc["engine_version"] = ENGINE_VERSION
+    doc["notes"] = []
+    return doc
+
+
+def project_digest(doc) -> bytes:
+    return hashlib.md5(json.dumps(doc, sort_keys=True, ensure_ascii=False).encode("utf-8")).digest()
+
+
+class LinkMixin:
+    """Engine に混ぜる。Engine の self.renderer・self.player・self.cp・self.project・self.rev・self.ws・self.fs を使う。"""
+
+    def _link_init(self):
+        self.buffers = None            # BufferManager(最初の attach で作る)
+        self.link = None               # {"instance", "seen"}
+        self.link_present = False
+        self.link_playing = False
+        self.link_state = None         # 最後に読んだ Link の状態
+        self._hb_key = None
+        self._hb_t = 0.0
+        self._host_on = False
+        self._fs_want = (None, 0.0)
+        self._switching = False
+        self._digests = {}             # rev → プロジェクトのハッシュ
+        self._ws_state = {}            # ws → hello の状態(load_pid など)
+
+    # --- 計算のスレッドから ---------------------------------------------------------
+    def _link_publish(self, buf, rev):
+        bm, r = self.buffers, self.renderer
+        if bm is None or self.link is None or buf is None:
+            return
+        cp = r.buffer_cp
+        if cp is None or r.fs != self.fs:
+            return
+        try:
+            bm.publish(cp.project_id, r.fs, cp.tempo, buf, list(r.buffer_segs), self._digests.get(rev))
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+    def _link_initial_publish(self):
+        """attach した直後: 今の音があれば書く。なければ(違うプロジェクトの音しかなければ)空のファイルとテンポ表。"""
+        from .buffer import BufferManager, MIN_SECONDS
+        if self.buffers is None:
+            self.buffers = BufferManager()
+        r = self.renderer
+        if r.buffer is not None and r.buffer_cp is not None and r.buffer_cp.project_id == self.project_id and r.fs == self.fs:
+            self._link_publish(r.buffer, self.rev)
+        elif self.cp is not None:
+            sb = self.buffers.ensure(self.cp.project_id, self.fs, int(MIN_SECONDS * self.fs))
+            sb.write_tempo(self.cp.tempo.beats, self.cp.tempo.secs, self.cp.tempo.bpms)
+
+    # --- プロジェクトを入れる(project.set と attach の共通) -----------------------------
+    async def _set_project(self, doc, cp, rev, ws, load=False):
+        from .project import prep_keys
+        from .render import change_time
+        old = self.cp
+        self.project, self.cp, self.rev, self.project_id = doc, cp, rev, cp.project_id
+        self._digests[rev] = project_digest(doc)
+        for k in sorted(self._digests)[:-8]:
+            del self._digests[k]
+        if load and ws is not None:
+            await self._send(ws, {"type": "project.load", "rev": rev, "project": doc})
+            st = self._ws_state.get(ws)
+            if st is not None:
+                st["load_pid"], st["load_t"] = cp.project_id, time.monotonic()
+            self._sent_tuning = None
+            self._sent_preps = 0
+        if ws is not None:
+            if self._sent_tuning != cp.tuning_sig:
+                self._sent_tuning = cp.tuning_sig
+                await self._send(ws, {"type": "tuning.keys", "rev": rev, "keys": cp.keys})
+            psig = (cp.preps_sig, cp.grid)
+            if self._sent_preps != psig:
+                # 弦ごとの仕込み(画面は TOML を読まずにこれで描く)。表か格子(pitch_grid。§8.13)が変わったときだけ
+                self._sent_preps = psig
+                await self._send(ws, {"type": "preps.keys", "rev": rev, **prep_keys(cp.prep_table, cp.grid)})
+            for nid, err in cp.silent.items():
+                await self._send(ws, err.to_msg(rev=rev))
+        # 共有バッファ: 変わったところから後ろの本番を古い本番に下げる(§5)
+        if self.buffers is not None and old is not None and old.project_id == cp.project_id:
+            t, knobs = change_time(old, cp)
+            if t is not None or knobs:
+                self.buffers.mark_stale_from(0 if (knobs or t is None) else sample_of(t, self.fs))
+        self.renderer.submit(rev, cp)
+
+    def _guard_set(self, ws, doc) -> bool:
+        """project.load の直後に画面から届いた、読み込む前の(別の id の)project.set か"""
+        st = self._ws_state.get(ws)
+        if not st or st.get("load_pid") is None:
+            return False
+        if time.monotonic() - st["load_t"] > LOAD_GUARD_S:
+            st["load_pid"] = None
+            return False
+        if isinstance(doc, dict) and doc.get("id") == st["load_pid"]:
+            st["load_pid"] = None
+            return False
+        return True
+
+    async def _link_on_hello(self, ws):
+        """Link がつながっている間に画面がつないだ: エンジンのプロジェクト(DAW のソングの版)を画面に渡す"""
+        if self.link is None or self.project is None:
+            return
+        rev = (self.rev or 0) + 1
+        self.rev = rev
+        self._digests[rev] = project_digest(self.project)
+        await self._send(ws, {"type": "project.load", "rev": rev, "project": self.project})
+        st = self._ws_state.get(ws)
+        if st is not None:
+            st["load_pid"], st["load_t"] = self.project_id, time.monotonic()
+
+    # --- HTTP -------------------------------------------------------------------
+    def _token_ok(self, request) -> bool:
+        return (request.headers.get("X-Physpiano-Token") or request.query.get("token")) == self.token
+
+    def _json_err(self, status, code, message, **kw):
+        return web.json_response({"error": code, "message": message, **kw}, status=status)
+
+    async def handle_link_attach(self, request):
+        if not self._token_ok(request):
+            return self._json_err(403, "auth", "token が違う")
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return self._json_err(400, "bad_request", "JSON が読めない")
+        inst = body.get("instance") if isinstance(body, dict) else None
+        if not isinstance(inst, str) or not inst:
+            return self._json_err(400, "bad_request", "instance(文字列)が要る")
+        now = time.monotonic()
+        if self.link is not None and self.link["instance"] != inst and (
+                self.link_present or now - self.link["seen"] < STALE_LINK_S):
+            return self._json_err(409, "in_use", "このエンジンは別の physpiano Link が使っている(第1段階ではエンジン 1 つに Link 1 つ)")
+        loop = asyncio.get_running_loop()
+        doc = body.get("project")
+        if doc is None and self.project is None:
+            doc = new_project_doc()
+        if doc is not None:
+            try:
+                cp = await loop.run_in_executor(None, compile_project, doc, self.fs)
+            except ProjectError as e:
+                return web.json_response(e.to_msg(), status=400)
+            await self._set_project(doc, cp, (self.rev or 0) + 1, self.ws, load=True)
+        self.link = {"instance": inst, "seen": now}
+        await loop.run_in_executor(None, self._link_initial_publish)
+        info = self.buffers.info()
+        return web.json_response({"project_id": self.project_id, "rev": self.rev, "buffer": info["buffer"],
+                                  "generation": info["generation"], "engine_version": ENGINE_VERSION})
+
+    async def handle_link_status(self, request):
+        if not self._token_ok(request):
+            return self._json_err(403, "auth", "token が違う")
+        inst = request.query.get("instance")
+        attached = self.link is not None and self.link["instance"] == inst
+        if attached:
+            self.link["seen"] = time.monotonic()
+        info = self.buffers.info() if self.buffers is not None else {"buffer": None, "generation": None}
+        st = self.renderer.snapshot()
+        return web.json_response({
+            "project_id": self.project_id, "rev": self.rev, "buffer": info["buffer"], "generation": info["generation"],
+            "sample_rate": self.fs, "editor": self.ws is not None and not self.ws.closed,
+            "pending": st.pending if st.rev == self.rev else None, "eta_s": st.eta_s if st.rev == self.rev else None,
+            "attached": attached})
+
+    async def handle_link_project(self, request):
+        if not self._token_ok(request):
+            return self._json_err(403, "auth", "token が違う")
+        return web.json_response({"rev": self.rev, "project": self.project})
+
+    async def handle_link_detach(self, request):
+        if not self._token_ok(request):
+            return self._json_err(403, "auth", "token が違う")
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        if self.link is not None and isinstance(body, dict) and body.get("instance") == self.link["instance"]:
+            self.link = None
+            self.link_present = self.link_playing = False
+        return web.json_response({})
+
+    async def handle_app_show(self, request):
+        if not self._token_ok(request):
+            return self._json_err(403, "auth", "token が違う")
+        # 今は既定のブラウザで画面を開く(あとで pywebview の窓を前に出す)
+        import webbrowser
+        await asyncio.get_running_loop().run_in_executor(None, webbrowser.open, self.url)
+        return web.json_response({})
+
+    def _link_routes(self, app):
+        app.router.add_post("/link/attach", self.handle_link_attach)
+        app.router.add_get("/link/status", self.handle_link_status)
+        app.router.add_get("/link/project", self.handle_link_project)
+        app.router.add_post("/link/detach", self.handle_link_detach)
+        app.router.add_post("/app/show", self.handle_app_show)
+
+    # --- Link の状態を読む ----------------------------------------------------------
+    async def _link_pump(self):
+        n = 0
+        while True:
+            await asyncio.sleep(1.0 / LINK_HZ)
+            n += 1
+            bm = self.buffers
+            if bm is None:
+                continue
+            try:
+                await self._link_tick(bm, n)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+
+    async def _link_tick(self, bm, n):
+        bm.sweep()
+        got = bm.read_link()
+        now = time.monotonic()
+        st = got[0] if got else None
+        if st is not None:
+            key = (str(got[1]), st["heartbeat"])
+            if key != self._hb_key:
+                self._hb_key, self._hb_t = key, now
+        present = st is not None and st["heartbeat"] > 0 and now - self._hb_t < PRESENT_S
+        playing = present and st["playing"] == 1
+        self.link_present = present
+        self.link_state = st if present else None
+        if present and self.link is not None:
+            self.link["seen"] = now
+        if playing:
+            if self.player is not None and self.player.playing:
+                self.player.stop()
+                await self._send_transport()
+            if self.cp is not None and not st["offline"]:
+                self.renderer.focus_s = self.cp.tempo.sec(max(0.0, st["ppq"]))
+            if n % HOST_EVERY == 0:
+                await self._send_host(st, True)
+            self._host_on = True
+        elif self._host_on:
+            await self._send_host(st, False)
+            self._host_on = False
+        self.link_playing = playing
+        if present and st["offline"] and st["need_start_s"] >= 0:
+            self.renderer.focus_s = float(st["need_start_s"])
+        # DAW のサンプルレート
+        sr = int(st["sample_rate"]) if present else 0
+        if present and sr > 0 and sr != self.fs and not self._switching:
+            if self._fs_want[0] != sr:
+                self._fs_want = (sr, now)
+            elif now - self._fs_want[1] >= FS_SETTLE_S:
+                self._fs_want = (None, 0.0)
+                self._switching = True
+                asyncio.ensure_future(self._switch_fs(sr))
+        elif not present or sr == self.fs:
+            self._fs_want = (None, 0.0)
+
+    async def _send_host(self, st, playing):
+        if self.ws is None:
+            return
+        msg = {"type": "host", "playing": bool(playing)}
+        if st is not None:
+            msg.update(bpm=round(float(st["bpm"]), 6), ppq=round(float(st["ppq"]), 6), sample_rate=int(st["sample_rate"]))
+        await self._send(self.ws, msg)
+
+    async def _switch_fs(self, fs):
+        """DAW のサンプルレートで計算し直す(Renderer・下書き・スタンドアロン再生を作り直す)。"""
+        from .render import Renderer
+        loop = asyncio.get_running_loop()
+        try:
+            old = self.renderer
+            self.fs = int(fs)
+            self.renderer = Renderer(self.fs, on_buffer=self._on_buffer, on_error=self._on_render_error,
+                                     string_cache_bytes=self.string_cache_bytes)
+            await loop.run_in_executor(None, old.close)
+            if self.audio:
+                from .player import Player
+                if self.player is not None:
+                    try:
+                        self.player.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    self.player = Player(self.fs)
+                except Exception:  # noqa: BLE001
+                    self.player = None
+            if self.project is not None:
+                cp = await loop.run_in_executor(None, compile_project, self.project, self.fs)
+                self.cp = cp
+                self.renderer.submit(self.rev, cp)
+            print(f"  DAW のサンプルレート {self.fs} Hz で計算し直す")
+        finally:
+            self._switching = False

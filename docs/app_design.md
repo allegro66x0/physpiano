@@ -261,6 +261,108 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 - DAW でトラックを複製して同じ `project_id` が2つになったら、エンジンが新しい id を振る。
 - 切り替え: 新しいバッファのマップはリアルタイムでないスレッドで作り、ポインタを atomic に差し替え、古いマップは使い終わってから外す。
 
+## 6.1 Link との取り決め v2(2026-11-30。§4・§5・§6 のうち Link の部分はこちらが正)
+
+JUCE には WebSocket がないので、Link とエンジンは **共有バッファ(メモリマップしたファイル)+ HTTP** でつなぐ(WebSocket は画面だけ)。
+- リアルタイムに変わるもの(DAW の再生位置・テンポ・再生中か・サンプルレート・バウンスで要る区間)は、Link が共有バッファの
+  **状態の場所**に書き、エンジンが 50 Hz で読む(リアルタイムのスレッドで通信しない)。
+- 時々でよいもの(プロジェクトの受け渡し・バッファの場所)は HTTP。Link の HTTP は全部リアルタイムでないスレッドから。
+- 第1段階では **エンジン 1 つ = プロジェクト 1 つ = Link 1 つ**。2 つ目の Link は「使用中」と出す。
+
+### 共有バッファのファイル(§5 の表を確定)
+`%LOCALAPPDATA%\physpianouffers\<project-id>.<generation>.ppbuf`。数はリトルエンディアン。
+
+| 位置 | 型 | 中身 | 書く側 |
+|---|---|---|---|
+| 0 | char[4] | `PPBF` | エンジン |
+| 4 | u32 | 版(1) | エンジン |
+| 8 | u32 | sample_rate | エンジン |
+| 12 | u32 | channels(2) | エンジン |
+| 16 | u64 | frames(容量) | エンジン |
+| 24 | u32 | block_frames(1024) | エンジン |
+| 28 | u32 | 予備 | |
+| 32 | u64 | generation | エンジン |
+| 40 | u8[16] | プロジェクトのハッシュ | エンジン |
+| 56 | u64 | header_seq(テンポ表の seqlock。書く前に奇数、書いたら偶数) | エンジン |
+| 64 | u32 + u32 予備 + (f64 拍, f64 秒, f64 bpm) × 最大 256 | テンポ表(§2.1 を整えたもの) | エンジン |
+| 7168 | 下の「Link の状態」256 バイト | | Link |
+| 8192 | ブロックごと 8 バイト × n_blocks | `u32 seq`(seqlock)+ `u8 状態`(0 空、1 下書き、2 本番、3 古い本番)+ 予備 3 | エンジン |
+| 8192 + 8 × n_blocks を 4096 の倍数に切り上げた位置 | f32[frames × 2] | 音(左右交互) | エンジン |
+
+Link の状態(7168〜):
+
+| 位置 | 型 | 中身 |
+|---|---|---|
+| 7168 | u32 | seq(seqlock。書く前に奇数、書いたら偶数) |
+| 7172 | u32 | 版(1) |
+| 7176 | u32 | playing(0 / 1) |
+| 7180 | u32 | offline(0 / 1。バウンス中) |
+| 7184 | u32 | DAW の sample_rate |
+| 7188 | u32 | 予備 |
+| 7192 | f64 | ppq(このブロックの頭の拍。拍 0 = DAW の 1 小節目) |
+| 7200 | f64 | DAW の bpm |
+| 7208 | f64 | wall_time(Link の単調な時計の秒。遅れの見積もりに使う) |
+| 7216 | u64 | heartbeat(processBlock ごとに +1。止まっていればエンジンは Link がいないとみなす) |
+| 7224 | f64 | need_start_s(バウンス中にいま要る区間。要らなければ −1) |
+| 7232 | f64 | need_end_s |
+
+- サンプルレート: バッファの sample_rate と DAW の sample_rate が違う間は、Link は無音にして画面に出す。エンジンは状態の場所で
+  DAW の sample_rate を見て、その周波数で計算し直す(新しい generation のファイル)。
+- 再生: Link は ppq をバッファのテンポ表で秒に、`floor(秒 × fs)` でサンプルに。ブロックの状態が 1〜3 なら音を読む(seqlock が
+  合わなければそのブロックは無音)、0 なら無音。DAW の bpm がプロジェクトのテンポと違えば画面に警告。
+- バウンス(offline): 読むブロックが 2(本番)になるまで、need に区間を書いて待つ(最長 30 秒。過ぎたら下書きか無音で出して警告)。
+- エンジンは Link の playing が 1 の間、自分のスタンドアロン再生を止める(`transport.play` は `error: host_playing`)。
+  画面には `host` メッセージ(§4.2)で DAW の再生位置を送り、画面はそれで再生位置を描く。
+
+### HTTP(token は `X-Physpiano-Token` ヘッダか `?token=`。どれも JSON)
+| 要求 | 中身 | 返事 |
+|---|---|---|
+| `POST /link/attach` | `{instance, project}`(project は DAW のソングに保存してあったもの。なければ null) | `{project_id, rev, buffer, generation, engine_version}`。project があればそれに置き換え(Link の版が勝つ。画面には `project.load`)、null なら今のプロジェクト(なければ新しく作る) |
+| `GET /link/status?instance=` | | `{project_id, rev, buffer, generation, sample_rate, editor, pending, eta_s, attached}`。Link は 0.5 秒ごとに読み、buffer が変われば開き直す |
+| `GET /link/project` | | `{rev, project}`(最新。Link は rev が変わったら取り直して、DAW に保存する中身として持っておく) |
+| `POST /link/detach` | `{instance}` | `{}` |
+| `POST /app/show` | | `{}`(エディタの窓を前に出す。窓がなければ開く) |
+
+### Link が探すもの
+- エンジンの場所: `%LOCALAPPDATA%\physpiano\engine.json` の `{port, pid, token}`。ない・つながらなければ「エンジンを起動」のボタン。
+- 起動のしかた: `%LOCALAPPDATA%\physpiano\install.json` の `{"command": [...], "cwd": "..."}`(インストーラが書く。開発中は
+  `python -m engine --headless` をリポジトリで、を書いておく)。
+
+### 作ってみて決めたこと(2026-11-30)
+- ブロックの状態: ブロック全体が本番のときだけ 2。混ざっていれば 下書き 1 > 古い本番 3 > 空 0 の順(本番と空が混ざれば 3)。
+  エンジンは 64 ブロックずつ seq を奇数 → 音 → 状態 → 偶数の順で書く。
+- バッファは Link が attach してから作る。最初に 60 秒ぶん、足りなければ要る長さの 1.25 倍で次の generation。
+  サンプルレートかプロジェクトの id が変わったときも新しいファイル。古いファイルは 3 秒後に外して消す(消せなければ 1 秒ごと、起動時にも)。
+- heartbeat が 0.5 秒変わらなければ Link なし。generation を変えた直後は古いファイルの状態も読み、heartbeat の大きいほうを使う。
+- DAW のサンプルレートが 0.3 秒続けてエンジンの fs と違ったら、その fs で計算し直す(弦のキャッシュも新しい fs で一から)。
+- `host` は再生中 25 Hz、止まったら 1 回。画面は DAW の再生中、再生位置を `host` から描き(次が来るまでテンポで進める)、Space の再生は DAW に任せる。
+- DAW から来たプロジェクトを守る: attach で来たプロジェクトは画面に `project.load`。そのあと 3 秒の間に画面から来る別の id の
+  `project.set` は捨てる。Link がつながっている間に画面が hello したら、エンジンのプロジェクトを `project.load` で渡す
+  (§8.5 の「つなぎ直したときは画面の `project.set` が勝つ」は、Link がいないときだけ)。
+- 2 つ目の Link は 409 `{"error": "in_use"}`。前の Link が 5 秒 heartbeat も status も出していなければ置き換える。
+  HTTP のエラーは `{"error": コード, "message": …}`(プロジェクトが正しくなければ 400 で code・message・path)。
+- attach が null で、エンジンにプロジェクトがなければ `project_min.json` から新しい id で作る。
+- 起動: `python -m engine --headless`。開発中は `install.json` がなければ「今の python で `-m engine --headless`、cwd はリポジトリ」を書く。
+  `--headless` のエンジンは、engine.json のエンジンが答えれば何もせず終わる(二重に起動しない。numba を読む前に調べる)。
+  Link も画面もいない状態が `--idle-exit` 秒(既定 90)続いたら自分で終わる(起動した時から数える)。出力は 1 行ずつ UTF-8。
+- Link はエンジンを起動したら、そのプロセスが生きている間は起動し直さない(起動に 8 秒ほど。numba を読み直すともっと)。
+  出力は `%LOCALAPPDATA%\physpiano\engine.log`(起動のたびに作り直す。渡すハンドルはこれだけ)。エンジンが終わったら
+  終わり方と engine.log の最後の行を窓に出す(0 で終わってつながっていれば、もう動いていたエンジンがいただけなので出さない)。
+  2 分つながらなければ engine.log の最後の行を出す。Link が消えてもエンジンは止めない(誰もいなくなれば自分で終わる)。
+- Link 側: DAW の状態は VST3 ホストが自分の包みに入れて保存・復元する(Link の JSON は包みの中)。setStateInformation は
+  Link の HTTP のスレッドが attach している途中に来ることがあるので、受けた中身に版の番号を付け、attach が済んでも
+  途中で新しい中身が来ていればもう一度 attach する。Link の記録は `%LOCALAPPDATA%\physpiano\link.log`(200 KB で作り直す)。
+- 確かめ方: `tools/fake_link.py`(Python の偽の Link)、`link/Tools/LinkHost`(本物の Link を読み込む小さいホスト。
+  `--save-state` / `--load-state` で DAW の保存・開き直しをまねる、`--offline` でバウンス)。`python tests_link.py`。
+- まだ: 試聴は Link からではなくエンジンの出力装置から鳴る(§6 の試聴用のリングはまだ)。バッファには毎回音を全部書く。
+- Link の窓: エンジンにつながったら、エンジンが配るエディタを WebView2 で窓の中に出す(URL に `host=link`)。上に状態の帯と
+  「BROWSER」(ふつうのブラウザで開く)。窓の大きさはソングに `"window": {w, h}`、初めては画面の作業領域の約 9 割。
+  WebView2 の SDK は NuGet の `Microsoft.Web.WebView2` を `link/third_party/` に展開(git に入れない。ローダーは静的リンク)。
+- 窓の中のエディタで Space を押しても DAW は動かさない(エディタのプレビュー再生のまま)。試した結果:
+  ページ → `window.__JUCE__.backend.emitEvent` → Link が親の HWND に WM_KEYDOWN/WM_CHAR/WM_KEYUP(VK_SPACE)を PostMessage
+  すれば Studio Pro は再生・停止した(フォーカスを動かして SendInput は効かなかった)。ただ VST3 にはプラグインから DAW の
+  再生位置を動かす取り決めがないので、DAW は自分の位置から鳴り、エディタで選んだ位置と合わない。だから戻した。
+
 ## 7. 画面(第1段階で作る範囲)
 
 - ピアノロール(Canvas で描く): 行 = `tuning.keys` の鍵(鳴らない鍵は表示しない)。各行に周波数と 12 平均律との差(セント)。

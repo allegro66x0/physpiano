@@ -154,6 +154,10 @@ python -m engine                       # 127.0.0.1:47110(空いていなけれ�
 python -m engine --fs 48000 --threads 8 --no-audio --allow-origin http://127.0.0.1:5173
 python tests_engine.py [--bench]       # 確認(と速さ)
 python tests_bend.py [--bench]         # ピッチベンド(project.bend)の確認(と速さ)
+python -m engine --headless            # physpiano Link が起動するとき(画面は開かない)
+python tests_link.py                   # Link とのつなぎ(共有バッファ・HTTP)の確認
+python tools/fake_link.py [--seconds 4] [--sr 48000] [--offline] [--project p.json] [--out out/fake_link.wav]
+                                       # 偽の Link: DAW なしで共有バッファを読んで wav に
 ```
 
 - 起動すると画面の URL(`http://127.0.0.1:<port>/?port=…&token=…`)を表示し、
@@ -171,6 +175,20 @@ python tests_bend.py [--bench]         # ピッチベンド(project.bend)の確�
 - 音量は正規化しない: `gain_db = 0` で C4・vel 100 の単音のピークが −12 dBFS(`engine/render.py` の `CAL_GAIN`)。
 - wav の書き出し(`export`)は 32 bit float で `Documents\physpiano\exports\` に書く。
 - スレッドの総数は `--threads`(既定 コア数 − 2)。numba の並列もこの数。プロセスの優先度は下げる。
+- **physpiano Link とのつなぎ**(`docs/app_design.md` §6.1。`engine/linkapi.py`・`engine/buffer.py`):
+  - Link が `POST /link/attach` してから、計算した音を共有バッファ
+    `%LOCALAPPDATA%\physpianouffers\<project-id>.<generation>.ppbuf` にも書く(下書き 1・本番 2・古い本番 3・空 0 の
+    ブロックごとの状態つき)。`project.set` を受けたら、変わったところから後ろの本番を古い本番に下げる。
+  - 50 Hz でバッファの「Link の状態」(7168〜)を読む。heartbeat が 0.5 秒止まったら Link なし。Link が再生中はスタンドアロン再生を
+    止め(`transport.play` は `error: host_playing`)、画面に `host` を 20 Hz ほどで送る。DAW のサンプルレートが 0.3 秒続けて違えば、
+    その周波数で計算し直す(新しい generation のファイル)。バウンス中(offline)は need の時刻を先に計算する。
+  - HTTP: `POST /link/attach`・`GET /link/status`・`GET /link/project`・`POST /link/detach`・`POST /app/show`
+    (token は `X-Physpiano-Token` か `?token=`)。Link は 1 つだけ(2 つ目は 409)。attach で来たプロジェクトは画面に
+    `project.load` で渡し、そのあと 3 秒の間に画面から届く別の id の `project.set` は捨てる(DAW のソングの版を守る)。
+    Link がつながっている間に画面がつないだときも、エンジンのプロジェクトを `project.load` で渡す。
+  - 起動したとき `%LOCALAPPDATA%\physpiano\install.json`(Link がエンジンを起動する方法)がなければ、開発用に
+    「この python でこのリポジトリから `python -m engine --headless`」を書く(あれば触らない。インストーラが書く)。
+  - 古いバッファのファイルは 3 秒後にマップを外して消す。Link がまだ開いていて消せなければ、1 秒ごと・次の起動時に消し直す。
 
 | ファイル | 中身 |
 |---|---|
@@ -178,6 +196,8 @@ python tests_bend.py [--bench]         # ピッチベンド(project.bend)の確�
 | engine/render.py | 書き出し(音ごとの弦のキャッシュ → 共鳴弦 → 響板・部屋)、計算のスレッド、status の中身 |
 | engine/draft.py | 下書き(鍵 × 強さ 5 段 × 4 秒の力) |
 | engine/player.py / server.py | スタンドアロン再生(sounddevice)/ HTTP + WebSocket(aiohttp) |
+| engine/buffer.py / linkapi.py | Link との共有バッファ(.ppbuf)/ Link の HTTP・状態の読み取り・サンプルレートの切り替え |
+| tools/fake_link.py | 偽の Link(DAW なしで共有バッファを読む。突き合わせ用) |
 
 ## 書き出しの速さ
 

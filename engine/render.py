@@ -498,6 +498,8 @@ class Renderer:
         self.rev = None
         self.final = None                    # (rev, ステレオ float32)。今の版の本番
         self.buffer = None                   # 再生用のバッファ
+        self.buffer_segs = []                # その区間ごとの状態 [(a, b, "final" | "draft" | "stale" | "empty")]
+        self.buffer_cp = None                # その版の Compiled
         self._prev = None                    # 前に本番ができた版 (Compiled, audio)
         self._sym_cache = None               # (sym_sig, F_audio, F_sym)
         self.focus_s = 0.0                   # 先に計算したい時刻(再生位置・画面の左端)
@@ -805,6 +807,8 @@ class Renderer:
         if buffer or ctx.cov is None:
             buf, ctx.cov = ctx.compose(self.fs)
             self.buffer = buf
+            self.buffer_segs = ctx.segs      # [(a, b, 状態)](サンプル。共有バッファのブロックの状態に使う §6.1)
+            self.buffer_cp = ctx.cp
             self.on_buffer(buf, ctx.rev)
         cov = ctx.cov
         with self._lock:
@@ -846,12 +850,14 @@ class _Ctx:
         self.use_draft = True
         self.strings_done = False
         self.cov = None
+        self.segs = []
 
     def compose(self, fs):
         """→ (再生用のバッファ, coverage [[拍, 拍, 状態]])"""
         tm = self.cp.tempo
         if self.final is not None:
             n = len(self.final)
+            self.segs = [(0, n, "final" if self.plan.jobs else "empty")]
             return self.final, ([[0.0, round(tm.beat(n / fs), 6), "final"]] if self.plan.jobs else
                                 [[0.0, round(tm.beat(n / fs), 6), "empty"]])
         lens = [len(a) for a in (self.draft, self.prev) if a is not None]
@@ -890,6 +896,7 @@ class _Ctx:
                         old[: mm - a] = prev_arr[a:mm]
                 buf[a:e] = old * (1 - w) + buf[a:e] * w
             prev_arr = arr
+        self.segs = [(a, b, st) for a, b, st, _ in src]
         cov = []
         for a, b, st, _ in src:
             ba, bb = round(tm.beat(a / fs), 6), round(tm.beat(b / fs), 6)

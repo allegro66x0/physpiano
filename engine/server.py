@@ -10,7 +10,7 @@
   `error: replaced` を送って切る。切れてもキャッシュは残す。
 
 受けるメッセージ(§4.1): hello・project.set・view・transport.play・transport.stop・audition・audition.stop・export。
-link.*(link.host・link.need・link.state)はまだ作っていない → bad_request。
+link.* の WebSocket のメッセージは使わない(Link は共有バッファ + HTTP。§6.1。linkapi.py)→ bad_request。
 送るメッセージ(§4.2): hello.ok・tuning.keys・status(§4.3。rev が変わった最初は full、そのあとは変わった音符だけ。
 多くても 5 Hz)・transport(再生中は 20 Hz)・export.progress / export.done / export.error・error。
 """
@@ -28,7 +28,8 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from . import ENGINE_VERSION, PROTOCOL, ROOT
-from .project import ProjectError, compile_project, make_tuning, prep_keys, sample_of, tuning_keys
+from .linkapi import LinkMixin
+from .project import ProjectError, compile_project, make_tuning, sample_of, tuning_keys
 
 STATUS_HZ = 5
 TRANSPORT_HZ = 20
@@ -66,8 +67,8 @@ def pick_port(host="127.0.0.1", start=DEFAULT_PORT, tries=20) -> int:
         return s.getsockname()[1]
 
 
-class Engine:
-    """サーバー1つ分の状態(計算・再生・接続)。"""
+class Engine(LinkMixin):
+    """サーバー1つ分の状態(計算・再生・接続)。Link とのつなぎは LinkMixin(linkapi.py)。"""
 
     def __init__(self, fs=None, audio=True, port=None, static_dir=None, allow_origins=(), export_dir=None,
                  write_state=True, string_cache_bytes=1 << 30):
@@ -82,6 +83,7 @@ class Engine:
         self.allow_origins = set(allow_origins)
         self.export_dir = Path(export_dir) if export_dir else documents_dir() / "physpiano" / "exports"
         self.write_state = write_state
+        self.string_cache_bytes = string_cache_bytes
         self.loop: asyncio.AbstractEventLoop | None = None
         self.renderer = Renderer(self.fs, on_buffer=self._on_buffer, on_error=self._on_render_error,
                                  string_cache_bytes=string_cache_bytes)
@@ -97,11 +99,13 @@ class Engine:
         self._last_status = {}     # ws → (rev, notes, coverage, pending)
         self.runner = None
         self.state_path = state_dir() / "engine.json"
+        self._link_init()
 
     # --- 計算のスレッドから -------------------------------------------------------
     def _on_buffer(self, buf, rev):
         if self.player is not None:
             self.player.set_buffer(buf)
+        self._link_publish(buf, rev)   # Link がつながっていれば共有バッファにも
 
     def _on_render_error(self, msg):
         if self.loop is not None:
@@ -205,7 +209,8 @@ class Engine:
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=64 << 20)
         await ws.prepare(request)
         self.conns.add(ws)
-        state = {"hello": False, "client": None}
+        state = {"hello": False, "client": None, "load_pid": None, "load_t": 0.0}
+        self._ws_state[ws] = state
         try:
             async for m in ws:
                 if m.type != WSMsgType.TEXT:
@@ -230,6 +235,7 @@ class Engine:
                     await self._send(ws, err)
         finally:
             self.conns.discard(ws)
+            self._ws_state.pop(ws, None)
             self._last_status.pop(ws, None)
             if self.ws is ws:
                 self.ws = None
@@ -267,7 +273,7 @@ class Engine:
             asyncio.ensure_future(self.on_export(ws, msg))
             return
         if t.startswith("link."):
-            return await self._bad(ws, f"{t} はまだ作っていない(physpiano Link は第2段階)", req)
+            return await self._bad(ws, f"{t} は使わない(physpiano Link は共有バッファ + HTTP。§6.1)", req)
         return await self._bad(ws, f"知らない type: {t}", req)
 
     async def _bad(self, ws, message, req=None):
@@ -295,6 +301,7 @@ class Engine:
         await self._send(ws, {"type": "tuning.keys", "rev": self.rev if self.rev is not None else 0, "keys": keys})
         if ws is self.ws:
             self._last_status.pop(ws, None)
+            await self._link_on_hello(ws)   # Link がつながっていれば、DAW のソングの版を画面に渡す
 
     async def on_project_set(self, ws, msg):
         rev, doc = msg.get("rev"), msg.get("project")
@@ -305,27 +312,24 @@ class Engine:
                 self.ws = ws
             else:
                 return await self._bad(ws, "project.set を送れるのは最後に hello した画面だけ")
+        if self._guard_set(ws, doc):
+            return   # project.load を渡した直後に届いた、読み込む前のプロジェクト(DAW のソングの版を守る)
+        fs = self.fs
         try:
-            cp = await asyncio.get_running_loop().run_in_executor(None, compile_project, doc, self.fs)
+            cp = await asyncio.get_running_loop().run_in_executor(None, compile_project, doc, fs)
         except ProjectError as e:
             return await self._send(ws, e.to_msg(rev=rev))
-        self.project, self.cp, self.rev, self.project_id = doc, cp, rev, cp.project_id
-        if self._sent_tuning != cp.tuning_sig:
-            self._sent_tuning = cp.tuning_sig
-            await self._send(ws, {"type": "tuning.keys", "rev": rev, "keys": cp.keys})
-        psig = (cp.preps_sig, cp.grid)
-        if self._sent_preps != psig:
-            # 弦ごとの仕込み(画面は TOML を読まずにこれで描く)。表か格子(pitch_grid。§8.13)が変わったときだけ
-            self._sent_preps = psig
-            await self._send(ws, {"type": "preps.keys", "rev": rev, **prep_keys(cp.prep_table, cp.grid)})
-        for nid, err in cp.silent.items():
-            await self._send(ws, err.to_msg(rev=rev))
-        self.renderer.submit(rev, cp)
+        if fs != self.fs:   # 計算している間にサンプルレートが変わった
+            cp = await asyncio.get_running_loop().run_in_executor(None, compile_project, doc, self.fs)
+        await self._set_project(doc, cp, rev, ws)
 
     async def on_play(self, ws, msg, req):
         beat = msg.get("beat", 0.0)
         if not isinstance(beat, (int, float)) or isinstance(beat, bool) or beat < 0:
             return await self._bad(ws, "transport.play の beat は 0 以上の数", req)
+        if self.link_playing:
+            return await self._send(ws, {"type": "error", "code": "host_playing",
+                                         "message": "DAW が再生している(physpiano Link)。DAW のほうで止めてから", **req})
         if self.player is None:
             return await self._send(ws, {"type": "error", "code": "internal", "message": "音声の出力をしない設定で起動している(--no-audio)", **req})
         tm = self.cp.tempo if self.cp is not None else None
@@ -474,6 +478,7 @@ class Engine:
         app.router.add_get("/", self.handle_root)
         app.router.add_get("/mockups/{name}", self.handle_mockup)
         app.router.add_get("/preps/{name}", self.handle_preps)
+        self._link_routes(app)
         if self.static_dir.is_dir():
             app.router.add_get("/{path:.+}", self.handle_static)
         return app
@@ -492,7 +497,8 @@ class Engine:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             self.state_path.write_text(json.dumps({"port": self.port, "pid": os.getpid(), "token": self.token}),
                                        encoding="utf-8")
-        self._tasks = [asyncio.ensure_future(self._status_pump()), asyncio.ensure_future(self._transport_pump())]
+        self._tasks = [asyncio.ensure_future(self._status_pump()), asyncio.ensure_future(self._transport_pump()),
+                       asyncio.ensure_future(self._link_pump())]
 
     async def stop(self):
         for t in getattr(self, "_tasks", []):
@@ -504,6 +510,8 @@ class Engine:
         if self.player is not None:
             self.player.close()
         self.renderer.close()
+        if self.buffers is not None:
+            self.buffers.close()
         if self.write_state:
             try:
                 d = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -517,19 +525,46 @@ class Engine:
         return f"http://127.0.0.1:{self.port}/?port={self.port}&token={self.token}"
 
 
-async def serve(**kw):
+def write_install_json():
+    """%LOCALAPPDATA%/physpiano/install.json(Link がエンジンを起動するときの方法。§6.1)がなければ、開発用に
+    「この python で、このリポジトリの直下から python -m engine --headless」を書く。あれば触らない(インストーラが書いたもの)。"""
+    p = state_dir() / "install.json"
+    if p.exists():
+        return p, False
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"command": [sys.executable, "-m", "engine", "--headless"], "cwd": str(ROOT)},
+                            ensure_ascii=False, indent=1), encoding="utf-8")
+    return p, True
+
+
+async def serve(headless=False, idle_exit=0.0, **kw):
     eng = Engine(**kw)
     await eng.start()
+    ip, wrote = write_install_json()
     from . import threads
     print(f"physpiano engine {ENGINE_VERSION}  fs={eng.fs}  threads={threads.count()}")
     print(f"  画面: {eng.url}")
     print(f"  楽器の画面の試作: http://127.0.0.1:{eng.port}/mockups/instrument.html?port={eng.port}&token={eng.token}")
     print(f"  ws:   ws://127.0.0.1:{eng.port}/ws?token={eng.token}")
     print(f"  状態: {eng.state_path}")
+    print(f"  Link の起動のしかた: {ip}{'(開発用に書いた)' if wrote else ''}")
+    if headless:
+        print("  (--headless: physpiano Link から起動。画面は DAW の Link の窓か上の URL で)")
     if not eng.static_dir.is_dir():
         print(f"  (画面のファイル {eng.static_dir} がないので配らない)")
+    if idle_exit > 0:
+        print(f"  Link も画面もいない状態が {idle_exit:.0f} 秒続いたら終わる")
+    last_busy = time.monotonic()   # 起動した時から数える(Link は数秒で attach する)
     try:
         while True:
-            await asyncio.sleep(3600)
+            await asyncio.sleep(2.0 if idle_exit > 0 else 3600)
+            if idle_exit <= 0:
+                continue
+            now = time.monotonic()
+            if eng.conns or (eng.link is not None and now - eng.link["seen"] < 5.0):
+                last_busy = now
+            if now - last_busy > idle_exit:
+                print(f"physpiano engine: Link も画面も {now - last_busy:.0f} 秒いないので終わる")
+                break
     finally:
         await eng.stop()

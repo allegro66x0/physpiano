@@ -1,0 +1,5 @@
+build/
+build.log
+build-configure.log
+build-host.log
+third_party/

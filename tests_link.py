@@ -1,0 +1,323 @@
+"""physpiano Link とのつなぎ(docs/app_design.md §6.1)の確認。
+
+    python tests_link.py            # 全部
+    python tests_link.py server     # 名前に server を含むものだけ
+
+共有バッファの形(位置・大きさ・seqlock)、書いた音が読める、generation の切り替えと古いファイルの片付け、Link の状態の読み取り、
+HTTP(attach / status / project / detach / 409 / token)、host_playing と host、サンプルレートを変えたときの作り直し、
+attach したプロジェクトを画面の古い project.set から守る、偽の Link(tools/fake_link.py)で読んで無音でないこと・バウンス。
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import os
+import struct
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "tools"))
+
+from engine import threads  # noqa: E402
+
+threads.configure(None, lower_priority=False)
+
+import numpy as np  # noqa: E402
+
+from engine import buffer as B  # noqa: E402
+from engine.project import TempoMap  # noqa: E402
+
+EX = HERE / "docs" / "schema" / "examples"
+
+
+def load(name):
+    return json.loads((EX / name).read_text(encoding="utf-8"))
+
+
+def small_project(pid="11111111-1111-4111-8111-111111111111"):
+    d = load("project_min.json")
+    d["id"] = pid
+    d["notes"] = [
+        {"id": "a", "beat": 0.0, "len": 1.0, "key": 60, "cents": 0.0, "vel": 90},
+        {"id": "b", "beat": 1.0, "len": 1.0, "key": 64, "cents": 0.0, "vel": 80},
+        {"id": "c", "beat": 2.0, "len": 2.0, "key": 67, "cents": 0.0, "vel": 85},
+    ]
+    return d
+
+
+# ----------------------------------------------------------------------------
+# バッファのファイル
+# ----------------------------------------------------------------------------
+def test_layout():
+    tmp = Path(tempfile.mkdtemp(prefix="ppbuf_"))
+    cap, nb, aoff, size = B.layout(5000)
+    assert cap == 5 * 1024 and nb == 5 and aoff == 12288 and size == aoff + cap * 8
+    sb = B.SharedBuffer(tmp / "x.1.ppbuf", "pid", 48000, 5000, 7)
+    mm = sb.mm
+    h = struct.unpack_from(B.HEADER_FMT, mm, 0)
+    assert h[0] == b"PPBF" and h[1] == 1 and h[2] == 48000 and h[3] == 2 and h[4] == cap and h[5] == 1024 and h[7] == 7
+    assert len(mm) == size
+    # テンポ表: 64 に個数、72 から (拍, 秒, bpm)、header_seq は偶数
+    tm = TempoMap([{"beat": 0, "bpm": 120}, {"beat": 4, "bpm": 60}])
+    sb.write_tempo(tm.beats, tm.secs, tm.bpms)
+    assert struct.unpack_from("<Q", mm, 56)[0] % 2 == 0 and struct.unpack_from("<Q", mm, 56)[0] > 0
+    assert struct.unpack_from("<I", mm, 64)[0] == 2
+    assert struct.unpack_from("<3d", mm, 72 + 24) == (4.0, 2.0, 60.0)
+    # 音と状態
+    buf = np.random.default_rng(0).standard_normal((3000, 2)).astype(np.float32)
+    sb.write(buf, [(0, 1500, "final"), (1500, 3000, "draft")])
+    st = np.ndarray((nb,), B.STATE_DTYPE, buffer=mm, offset=8192)
+    assert list(st["state"]) == [B.FINAL, B.DRAFT, B.DRAFT, B.EMPTY, B.EMPTY]   # 2 番目のブロックは本番と下書きが混ざる → 下書き
+    assert all(int(x) % 2 == 0 and int(x) > 0 for x in st["seq"])
+    au = np.ndarray((cap, 2), "<f4", buffer=mm, offset=aoff)
+    assert np.array_equal(au[:3000], buf) and not np.any(au[3000:])
+    sb.mark_stale_from(0)
+    assert list(st["state"][:2]) == [B.STALE, B.DRAFT]
+    # 本番 + 空 のブロックは古い本番(バウンスは本番を待つ)
+    sb.write(buf[:1500], [(0, 1500, "final"), (1500, 2048, "empty")])
+    assert list(st["state"][:2]) == [B.FINAL, B.STALE]
+    # Link の状態の場所: 何も書かれていなければ全部 0
+    ls = sb.read_link()
+    assert ls["heartbeat"] == 0 and ls["playing"] == 0
+    struct.pack_into(B.LINK_FMT, mm, B.LINK_OFF, 4, 1, 1, 0, 48000, 0, 3.5, 120.0, 1.0, 42, -1.0, -1.0)
+    ls = sb.read_link()
+    assert ls["ppq"] == 3.5 and ls["heartbeat"] == 42 and ls["sample_rate"] == 48000 and ls["playing"] == 1
+    struct.pack_into("<I", mm, B.LINK_OFF, 5)      # 書いている途中(奇数)なら読めない
+    assert sb.read_link() is None
+    del st, au, mm
+    sb.close()
+
+
+def test_generation():
+    tmp = Path(tempfile.mkdtemp(prefix="ppbuf_"))
+    old_retire = B.RETIRE_S
+    B.RETIRE_S = 0.0
+    try:
+        bm = B.BufferManager(tmp)
+        tm = TempoMap([{"beat": 0, "bpm": 120}])
+        a = bm.publish("p1", 44100, tm, np.ones((1000, 2), np.float32), [(0, 1000, "final")])
+        assert a.generation == 1 and a.frames >= int(B.MIN_SECONDS * 44100)
+        same = bm.publish("p1", 44100, tm, np.ones((2000, 2), np.float32), [(0, 2000, "draft")])
+        assert same is a                                              # 入るなら同じファイル
+        big = bm.publish("p1", 44100, tm, np.ones((a.frames + 10, 2), np.float32), [(0, a.frames + 10, "final")])
+        assert big.generation == 2 and big.frames >= int((a.frames + 10) * B.GROW) - 1024
+        r48 = bm.publish("p1", 48000, tm, np.ones((10, 2), np.float32), [(0, 10, "final")])
+        assert r48.generation == 3 and r48.fs == 48000                 # サンプルレートが変わったら新しいファイル
+        other = bm.publish("p2", 48000, tm, np.ones((10, 2), np.float32), [(0, 10, "final")])
+        assert other.generation == 4 and other.path.name.startswith("p2.")
+        bm.sweep(force=True)
+        assert sorted(p.name for p in tmp.glob("*.ppbuf")) == ["p2.4.ppbuf"]   # 古いものはマップを外して消す
+        bm.close()
+        assert not list(tmp.glob("*.ppbuf"))                             # 終わるときに消す
+        # 前に動いたエンジンの残り: 起動したら generation はその続きから、残りは消す
+        (tmp / "p9.7.ppbuf").write_bytes(b"x")
+        bm2 = B.BufferManager(tmp)
+        assert bm2.generation == 7 and not list(tmp.glob("*.ppbuf"))
+        bm2.close()
+    finally:
+        B.RETIRE_S = old_retire
+
+
+def test_read_link_prefers_live_file():
+    """generation が変わってすぐは、Link はまだ古いファイルに書いている → heartbeat の大きいほうを読む"""
+    tmp = Path(tempfile.mkdtemp(prefix="ppbuf_"))
+    bm = B.BufferManager(tmp)
+    tm = TempoMap([{"beat": 0, "bpm": 120}])
+    a = bm.publish("p", 44100, tm, np.zeros((10, 2), np.float32), [(0, 10, "final")])
+    struct.pack_into(B.LINK_FMT, a.mm, B.LINK_OFF, 2, 1, 1, 0, 44100, 0, 1.0, 120.0, 0.0, 99, -1.0, -1.0)
+    bm.publish("p", 48000, tm, np.zeros((10, 2), np.float32), [(0, 10, "final")])
+    st, path = bm.read_link()
+    assert st["heartbeat"] == 99 and path == a.path
+    bm.close()
+
+
+# ----------------------------------------------------------------------------
+# サーバー
+# ----------------------------------------------------------------------------
+class _Client:
+    def __init__(self, ws):
+        self.ws = ws
+        self.got = []
+
+    async def send(self, **m):
+        await self.ws.send_str(json.dumps(m, ensure_ascii=False))
+
+    async def recv_until(self, pred, timeout=300):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            m = await asyncio.wait_for(self.ws.receive_json(), timeout=timeout)
+            self.got.append(m)
+            if pred(m):
+                return m
+        raise TimeoutError
+
+
+async def _wait_final(c, rev):
+    await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == rev and m["pending"] == 0
+                       and m["coverage"] and all(x[2] in ("final", "empty") for x in m["coverage"]))
+
+
+def test_server_link():
+    asyncio.run(_test_server_link())
+
+
+async def _test_server_link():
+    import aiohttp
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["LOCALAPPDATA"] = str(tmp)
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    run = lambda f, *a, **k: loop.run_in_executor(None, lambda: f(*a, **k))   # noqa: E731
+    fl = fl2 = None
+    try:
+        base = f"http://127.0.0.1:{eng.port}"
+        H = {"X-Physpiano-Token": eng.token}
+        async with aiohttp.ClientSession() as s:
+            # token
+            async with s.post(f"{base}/link/attach", json={"instance": "x", "project": None}) as r:
+                assert r.status == 403
+            async with s.get(f"{base}/link/project?token=wrong") as r:
+                assert r.status == 403
+            # 画面: hello → 小さいプロジェクト
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            await c.recv_until(lambda m: m["type"] == "hello.ok")
+            p1 = small_project()
+            await c.send(type="project.set", rev=1, project=p1)
+            await _wait_final(c, 1)
+
+            # attach(project なし)→ 今のプロジェクト。バッファができて、今の本番が書いてある
+            fl = FakeLink(tmp / "physpiano" / "engine.json")
+            r = await run(fl.attach, None)
+            assert r["project_id"] == p1["id"] and r["rev"] == 1 and r["buffer"] and Path(r["buffer"]).is_file()
+            assert r["engine_version"]
+            st = await run(fl.status)
+            assert st["attached"] is True and st["editor"] is True and st["sample_rate"] == eng.fs
+            assert set(st) >= {"project_id", "rev", "buffer", "generation", "sample_rate", "editor", "pending", "eta_s", "attached"}
+            pr = await run(fl.project)
+            assert pr["rev"] == 1 and pr["project"]["id"] == p1["id"]
+            # 2 つ目の Link は 409
+            fl2 = FakeLink(tmp / "physpiano" / "engine.json")
+            async with s.post(f"{base}/link/attach", json={"instance": fl2.instance, "project": None}, headers=H) as r2:
+                assert r2.status == 409 and (await r2.json())["error"] == "in_use"
+
+            # 偽の Link で 2 秒読む → 無音でない
+            y, sr = await run(fl.play, 2.0, realtime=False)
+            assert sr == eng.fs and float(np.max(np.abs(y))) > 1e-3
+            # 読んだところは本番
+            assert set(fl.block_states(0, int(2.0 * sr))) == {B.FINAL}
+
+            # 再生中(heartbeat + playing)→ host が来て、スタンドアロン再生は host_playing
+            fl.fields.update(playing=1, ppq=2.0, bpm=120.0, sample_rate=eng.fs)
+            fl.start_heartbeat()
+            m = await c.recv_until(lambda m: m["type"] == "host" and m["playing"])
+            assert abs(m["ppq"] - 2.0) < 1e-9 and m["sample_rate"] == eng.fs
+            await c.send(type="transport.play", beat=0)
+            m = await c.recv_until(lambda m: m["type"] == "error")
+            assert m["code"] == "host_playing"
+            fl.fields["playing"] = 0
+            m = await c.recv_until(lambda m: m["type"] == "host" and not m["playing"])
+
+            # 画面の編集 → 変わったところから後ろの本番は古い本番(3)に下がり、また本番になる
+            p2 = copy.deepcopy(p1)
+            p2["notes"][2]["vel"] = 60
+            await c.send(type="project.set", rev=2, project=p2)
+            await _wait_final(c, 2)
+            await asyncio.sleep(0.3)
+            assert set(fl.block_states(0, int(2.0 * eng.fs))) == {B.FINAL}
+
+            # DAW が 48 kHz → エンジンが 48 kHz で計算し直す(新しい generation)
+            fs0 = eng.fs
+            new_sr = 48000 if fs0 != 48000 else 44100
+            gen0 = fl.hdr["generation"]
+            fl.fields.update(sample_rate=new_sr)
+            st = await run(fl.follow, new_sr, 120.0)
+            assert eng.fs == new_sr and st["sample_rate"] == new_sr and fl.hdr["generation"] > gen0
+            y, sr = await run(fl.play, 1.5, sr=new_sr, offline=True)     # バウンス: 本番を待って読む
+            assert sr == new_sr and float(np.max(np.abs(y))) > 1e-3
+            assert set(fl.block_states(0, int(1.5 * sr))) == {B.FINAL}
+
+            # DAW のソングから読んだプロジェクトで attach し直す → 画面に project.load。そのすぐあとの古い id の project.set は捨てる
+            p3 = small_project("22222222-2222-4222-8222-222222222222")
+            r = await run(fl.attach, p3)
+            assert r["project_id"] == p3["id"] and r["rev"] == eng.rev
+            m = await c.recv_until(lambda m: m["type"] == "project.load")
+            assert m["project"]["id"] == p3["id"] and m["rev"] == r["rev"]
+            await c.send(type="project.set", rev=99, project=p2)       # 読み込む前の(古い id の)版
+            await asyncio.sleep(0.5)
+            assert eng.project_id == p3["id"]
+            p3b = copy.deepcopy(p3)
+            p3b["notes"][0]["vel"] = 70
+            await c.send(type="project.set", rev=r["rev"] + 1, project=p3b)   # 読み込んだあとの編集は通る
+            await asyncio.sleep(0.5)
+            assert eng.project["notes"][0]["vel"] == 70 and eng.rev == r["rev"] + 1
+            pr = await run(fl.project)
+            assert pr["project"]["notes"][0]["vel"] == 70
+
+            # detach
+            await run(fl.detach)
+            st = await run(fl.status)
+            assert st["attached"] is False
+            fl.fields["playing"] = 0
+            await ws.close()
+    finally:
+        if fl is not None:
+            fl.close()
+        if fl2 is not None:
+            fl2.close()
+        await eng.stop()
+
+
+def test_new_editor_gets_link_project():
+    """Link がつながっている間に画面がつなぐ → エンジンのプロジェクト(DAW のソングの版)が画面に project.load で行き、
+    画面がすぐ送ってくる自分の(別の id の)project.set では上書きされない"""
+    asyncio.run(_test_new_editor())
+
+
+async def _test_new_editor():
+    import aiohttp
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["LOCALAPPDATA"] = str(tmp)
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    fl = FakeLink(tmp / "physpiano" / "engine.json")
+    try:
+        p = small_project("33333333-3333-4333-8333-333333333333")
+        r = await loop.run_in_executor(None, fl.attach, p)
+        assert r["project_id"] == p["id"]
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            mine = small_project("44444444-4444-4444-8444-444444444444")
+            await c.send(type="project.set", rev=1, project=mine)      # 画面は hello のすぐあとに自分のものを送る
+            m = await c.recv_until(lambda m: m["type"] == "project.load")
+            assert m["project"]["id"] == p["id"]
+            await asyncio.sleep(0.5)
+            assert eng.project_id == p["id"]
+            await ws.close()
+    finally:
+        fl.close()
+        await eng.stop()
+
+
+if __name__ == "__main__":
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and (not args or any(a in name for a in args)):
+            t = time.time()
+            fn()
+            print(f"ok  {name}  ({time.time() - t:.1f} s)")

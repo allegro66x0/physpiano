@@ -1,9 +1,30 @@
-"""python -m engine [--port 47110] [--fs 48000] [--threads N] [--no-audio] [--allow-origin URL ...]"""
+"""python -m engine [--port 47110] [--fs 48000] [--threads N] [--no-audio] [--headless] [--idle-exit S] [--allow-origin URL ...]"""
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
+import os
 import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+
+def running_engine() -> dict | None:
+    """engine.json のエンジンが答えれば、その中身。numba などを読み込む前に調べる(二重に起動しない)"""
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
+    p = Path(base) / "physpiano" / "engine.json"
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        req = urllib.request.Request(f"http://127.0.0.1:{int(d['port'])}/link/status?instance=-",
+                                     headers={"X-Physpiano-Token": str(d.get("token", ""))})
+        urllib.request.urlopen(req, timeout=1.5).close()
+        return d
+    except urllib.error.HTTPError:
+        return d      # 答えた(token が古いなど)。エンジンはいる
+    except Exception:
+        return None
 
 
 def main(argv=None):
@@ -15,7 +36,26 @@ def main(argv=None):
     ap.add_argument("--static", default=None, help="画面の静的ファイルの場所(省くと editor/dist)")
     ap.add_argument("--allow-origin", action="append", default=[], help="WebSocket を許す Origin を足す(開発用。例 http://localhost:5173)")
     ap.add_argument("--no-low-priority", action="store_true", help="プロセスの優先度を下げない")
+    ap.add_argument("--headless", action="store_true",
+                    help="physpiano Link から起動するとき。もう動いているエンジンがあれば何もせず終わる。"
+                         "Link も画面もいなくなって --idle-exit 秒たったら終わる")
+    ap.add_argument("--idle-exit", type=float, default=None,
+                    help="Link も画面もつながっていない時間がこれだけ続いたら終わる(秒。--headless では既定 90、0 で終わらない)")
     a = ap.parse_args(argv)
+
+    if a.headless:
+        # Link が出力を engine.log に向けている。1 行ずつ書く(落ちたときに最後の行が残るように)
+        for f in (sys.stdout, sys.stderr):
+            try:
+                f.reconfigure(encoding="utf-8", line_buffering=True)
+            except Exception:
+                pass
+        if a.port is None:
+            d = running_engine()
+            if d is not None:
+                print(f"physpiano engine: もう動いている(pid {d.get('pid')}, port {d.get('port')})ので終わる")
+                return
+    idle = a.idle_exit if a.idle_exit is not None else (90.0 if a.headless else 0.0)
 
     from . import threads
     threads.configure(a.threads, lower_priority=not a.no_low_priority)   # numba を import する前に
@@ -23,7 +63,7 @@ def main(argv=None):
     from .server import serve
     try:
         asyncio.run(serve(fs=a.fs, audio=not a.no_audio, port=a.port, static_dir=a.static,
-                          allow_origins=a.allow_origin))
+                          allow_origins=a.allow_origin, headless=a.headless, idle_exit=idle))
     except KeyboardInterrupt:
         pass
 

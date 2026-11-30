@@ -100,7 +100,8 @@ function NumberField(props: { value: number | null; min: number; max: number; st
 
 function ConnBadge({ store }: { store: EditorStore }) {
   const s = store.conn;
-  const label = s === "connected" ? "Engine" : s === "mock" ? "Mock" : s === "connecting" ? "Connecting" : "Offline";
+  const daw = !!store.host && performance.now() / 1000 - store.hostAt < 5;
+  const label = s === "connected" ? (daw ? "Engine · DAW" : "Engine") : s === "mock" ? "Mock" : s === "connecting" ? "Connecting" : "Offline";
   const full = s === "connected" ? "エンジンに接続中" : s === "mock" ? "モック(偽のエンジン)" : s === "connecting" ? "接続しています" : "切れた";
   const st = store.status;
   return (
@@ -418,6 +419,7 @@ export function App({ store }: { store: EditorStore }) {
       }
       if (e.key === " ") {
         e.preventDefault();
+        if (e.repeat) return;
         store.togglePlay();
         return;
       }
