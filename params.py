@@ -62,12 +62,15 @@ _F_ANCH = np.array([27.5, 55.0, 110.0, 261.63, 523.25, 1046.5, 2093.0, 4186.0])
 _LOGF = np.log(_F_ANCH)
 
 
-def _curve(values):
+def _curve(values, freqs=None):
+    """代表音の値を log f0 – log 値 の PCHIP でつなぐ。freqs を省くと _F_ANCH(A0 A1 A2 C4 C5 C6 C7 C8)。"""
     from scipy.interpolate import PchipInterpolator
-    ip = PchipInterpolator(_LOGF, np.log(np.asarray(values, dtype=float)), extrapolate=False)
+    lf = _LOGF if freqs is None else np.log(np.asarray(freqs, dtype=float))
+    ip = PchipInterpolator(lf, np.log(np.asarray(values, dtype=float)), extrapolate=False)
+    lo, hi = float(lf[0]), float(lf[-1])
 
     def f(f0):
-        x = float(np.clip(math.log(f0), _LOGF[0], _LOGF[-1]))
+        x = float(np.clip(math.log(f0), lo, hi))
         return float(math.exp(ip(x)))
     return f
 
@@ -113,18 +116,22 @@ _T60H = _curve([1.6, 1.7, 1.8, 2.0, 1.6, 1.1, 0.6, 0.3])
 #   4 : 損失 + 打弦位置だけ(hammer_pos2)+ 打つ時刻のずれ 0.15 ms。版 3 の hammer2 は 1〜6 kHz を
 #       +2〜5 dB 上げて腰高にしていた(フェルトを硬く・1本あたりを軽くした分。balance.py の report.md)ので、
 #       質量・フェルト・指数は版 1 のまま、8 番目の倍音が消えないようにする打弦位置 1/8.6 だけを残す
-#       (既定。2026-11-27 の聴き比べで決めた)
+#       (2026-11-27 の聴き比べで決めた)
+#   5 : 4 + 高音のフェルト(hammer_treble5)+ 音域ごとの二段減衰(two_stage5)。ruler.py で Salamander Grand
+#       (Yamaha C5 の録音)と比べて決めた(既定。2026-12-01。docs/ruler.md)
 # hammer_pos2 : 打弦位置だけを版 2 の値(_XH2)にする(hammer2 が True なら hammer2 のほうが効く)
 # sym_tune2   : 共鳴弦(sympathetic.build_bank)の倍音の周波数を弾いた弦の格子にそろえる(版 4。
 #               版 1〜3 の共鳴弦は基音が f0·√(1+B) と高く、格子の分散も入っていない)
 #   版 4 の共鳴弦は loss2 も弾いた弦と同じ形(perform.render_performance が tone の版から選ぶ)
 # ----------------------------------------------------------------------------
-TONE_VERSION = 4
+TONE_VERSION = 5
 TONE_PRESETS = {
     1: dict(loss2=False, hammer2=False, beta_H=0.0, strike_spread=0.0),
     2: dict(loss2=True, hammer2=True, beta_H=0.0, strike_spread=0.0),
     3: dict(loss2=True, hammer2=True, beta_H=0.0, strike_spread=0.15e-3),
     4: dict(loss2=True, hammer2=False, hammer_pos2=True, beta_H=0.0, strike_spread=0.15e-3, sym_tune2=True),
+    5: dict(loss2=True, hammer2=False, hammer_pos2=True, beta_H=0.0, strike_spread=0.15e-3, sym_tune2=True,
+            hammer_treble5=True, two_stage5=True, inharm5=True, b_spread=0.06, t60_high5=2.0),
 }
 
 # 版 2 のハンマー(hammer2。A0〜C4 を見直し、C5 から上は版 1 と同じ値。C4 はフェルトだけ 50 → 55 N で、
@@ -137,6 +144,44 @@ _F1MM2 = _curve([5.0, 32.0, 50.0, 55.0, 70.0, 110.0, 200.0, 400.0])
 # 打弦位置 1/8.6: 消える倍音(1/x_h の倍数)が 8.6、17.2、25.8 番目と整数から離れる
 # (1/8.5 だと 17 番目がちょうど消える。版 1 の 0.122 ≈ 1/8.2 では 8 番目が −18 dB)
 _XH2 = _curve([1 / 8.6, 1 / 8.6, 1 / 8.6, 0.115, 0.10, 0.08, 0.07, 0.06])
+
+# 版 5 の直し(2026-12-01。ruler.py で Salamander Grand と比べた。docs/ruler.md「最初の測定」)
+#                        A0    A1    A2    C4    C5    C6    C7    C8
+# hammer_treble5: C6 より上のハンマーを軽く(実効の質量)・フェルトを硬く。版 4 は高音の pp でハンマーの接触が弦の周期の
+#   2〜4 倍に伸びて基音が打ち消され、pp(MIDI 30)→ ff(124)の幅が C7 で 34 dB、C8 で 35 dB あった(録音は 27・19 dB)。
+#   フェルトの非線形指数を下げても幅は縮むが、第 2・3 倍音が強くなって超高音がキンキンした(2026-12-01 に試してやめた)。
+#   軽く・硬くすると接触が短くなり、倍音の釣り合いは版 4 と同じくらいのまま幅が縮む(C7 23 dB、C8 22 dB)。
+#   質量は「弦 1 本あたりの実効の値」で、C7 で版 4 の 0.45 倍、C8 で 0.35 倍(C6 から下は版 4 と同じ)
+_MH5 = _curve([11.0e-3, 5.5e-3, 3.6e-3, 2.9e-3, 2.5e-3, 2.0e-3, 0.77e-3, 0.49e-3])
+_F1MM5 = _curve([5.0, 25.0, 35.0, 50.0, 70.0, 110.0, 300.0, 4000.0])
+# two_stage5: 二段減衰を音域ごとに(strings.two_stage_ratios)。初期の T60 / T60_low と、余韻の T60 / T60_low。
+#   版 4 は全音域で 0.6 と 1.5。録音の中高音は最初の 1 秒で 30 dB ほど落ち(C4 の初期の T60 ≈ 2 s)、そのあと
+#   長い余韻が残る(C4 ≈ 45 s、A4 ≈ 28 s、F#5 ≈ 16 s)。C6 より上は全体に速く消える(打鍵から 1 秒で C6 −37 dB、
+#   C7・C8 −55〜−59 dB)ので、初期も余韻も短くした(2026-12-01、高音が澄んで鳴り続けてキンキンすると聴いて直した)。
+#   低音(A2 まで)は版 4 のまま
+#   A3 までは速い初期の段を入れない(録音 2 つの A3 の初期の T60 は 8.5〜11 s で、C4 で 2〜3.4 s に急に変わる。版 5 の初版は
+#   A2〜C4 をなめらかにつないで A3 が 2.9 s になり、低中音の芯が細くなった。2026-12-02)
+#                        A0     A2     A3     A#3    C4      C5      C6      C7      C8
+_PROMPT5 = _curve([0.6, 0.6, 0.6, 0.45, 0.21, 0.24, 0.10, 0.11, 0.2],
+                  [27.5, 110.0, 220.0, 233.08, 261.63, 523.25, 1046.5, 2093.0, 4186.0])
+_AFTER5 = _curve([1.5, 1.5, 1.5, 2.2, 3.8, 3.1, 2.5, 2.5, 2.5],
+                 [27.5, 110.0, 220.0, 233.08, 261.63, 523.25, 1046.5, 2093.0, 4186.0])
+# inharm5: 中高音の弦の硬さ B を大きく(_B にかける倍率)。物差しで測った B が、録音 2 つ(Salamander・Ravel)の A4〜C6 の
+#   0.6〜0.75 倍、C4 で 0.8 倍だった(倍音の並びが整いすぎて、弦の張りが弱い)。低音は録音と合っているので 1 のまま
+#                      A0   A1   A2   C4    C5    C6    C7    C8
+_INHARM5 = _curve([1.0, 1.0, 1.0, 1.2, 1.45, 1.35, 1.25, 1.2])
+# b_spread・t60_high5(2026-12-02):「エレキギターのクリーントーンのような、弦の音そのまま」と聴いたので、倍音ごとの包絡を
+#   Ravel・Salamander と比べた。physpiano は (1) 高い倍音(第 8〜12)の T60 が半分(A3 で 3.6 s、録音 6.2 s)で、打鍵のあと
+#   すぐ丸い弦の音だけが残る、(2) 同じ鍵の弦がみな同じ B なので、どの倍音も同じようにうなる(録音はほとんど揺れない倍音と
+#   大きく揺れる倍音が入り混じる)。高い倍音の T60 を 2 倍、弦ごとの B を標準偏差 6 % でばらつかせた(聴き比べで両方の版)。
+#   まだ「エレキギター感が残る」(次に詰める)
+# two_stage5 では C4 より上の複弦のずれ(セント)も狭める(strings.string_cents)。高音でずれ(Hz)が駒の結合より大きいと
+#   3 本がばらばらに減って(弦 1 本ぶんの駒の損失で)余韻が残らない。C6 で 1.6 → 0.5 セント(0.3 Hz)
+_DETUNE5 = _curve([1.0, 1.0, 1.0, 1.0, 0.6, 0.6, 0.5, 0.5])
+# two_stage5 では高音の駒の実効の質量を軽くする(strings.default_bridge。版 4 は全音域 0.2 kg)。0.2 kg のままだと
+#   2 kHz で駒のリアクタンス(ωM ≈ 2500 kg/s)が抵抗 R より大きく、弦のエネルギーが響板へ速く移れない。録音の
+#   C6〜C8 は打鍵から 0.1 s で基音が 12〜22 dB 落ちる(高音の駒は細く、響板の端で動きやすい)。[kg]
+_BRIDGE_M5 = _curve([0.2, 0.2, 0.2, 0.2, 0.2, 0.05, 0.04, 0.02])
 
 
 def n_strings_for(f0):
@@ -182,7 +227,9 @@ class NoteParams:
     mistune_seed: int = 0
     # prompt      : 二段減衰の初期の速さ(None なら strings.PROMPT = 0.6)。複弦が同位相で駒を押す間の
     #               T60 = prompt × T60_low。小さいほど最初が速く減って、そのあと余韻(AFTER × T60_low)が残る。
-    #               0 < prompt < strings.AFTER(= 1.5)。単弦(最低音域)には効かない
+    #               0 < prompt < strings.AFTER(= 1.5)。単弦(最低音域)には効かない。
+    #               版 5(two_stage5)では音域ごとの値(_PROMPT5)にかける倍率 prompt / 0.6 として効く
+    #               (0.6 = 音域の値のまま。小さいほど最初が速い。strings.two_stage_ratios)
     prompt: float = None  # type: ignore[assignment]
     # strike      : 打弦位置(x_hammer)にかける倍率。小さいほど弦の端寄りを打つ(高い倍音が増えて硬い音)、
     #               大きいほど中央寄り(その位置に節がある倍音が抜けて丸い音。1/8 付近の第8倍音の抜けが動く)
@@ -201,6 +248,11 @@ class NoteParams:
     strike_spread: float = None  # type: ignore[assignment]  # 複弦を打つ時刻のずれ [s]
     hammer_pos2: bool = None  # type: ignore[assignment]  # 打弦位置だけ版 2 の値(_XH2)に
     sym_tune2: bool = None  # type: ignore[assignment]    # 共鳴弦の倍音を弾いた弦の格子にそろえる
+    hammer_treble5: bool = None  # type: ignore[assignment]  # 高音のハンマー(_MH5・_F1MM5)
+    two_stage5: bool = None  # type: ignore[assignment]   # 音域ごとの二段減衰(_PROMPT5・_AFTER5)
+    inharm5: bool = None  # type: ignore[assignment]      # 中高音の弦の硬さ B を大きく(_INHARM5)
+    b_spread: float = None  # type: ignore[assignment]    # 複弦の弦ごとの B のばらつき(標準偏差、比。strings.render_note)
+    t60_high5: float = None  # type: ignore[assignment]   # 高い倍音(f_high)の T60 にかける倍率(版 5 は 2)
 
     def __post_init__(self):
         f0 = self.f0
@@ -213,7 +265,7 @@ class NoteParams:
         if self.n_strings is None:
             self.n_strings = n_strings_for(f0)
         if self.B is None:
-            self.B = _B(f0) * self.inharm
+            self.B = _B(f0) * self.inharm * (_INHARM5(f0) if self.inharm5 else 1.0)
         if self.T60_low is None:
             self.T60_low = _T60L(f0) * self.sustain
         if self.f_high is None:
@@ -225,17 +277,19 @@ class NoteParams:
             # 高い倍音の伸び: +1 で 1.6 倍(上限も基音の 0.5 → 0.8 倍)、-1 で 0.5 倍
             scale = (1 + 0.6 * v) if v >= 0 else 2.0 ** v
             cap = (0.5 + 0.3 * v) if v >= 0 else 0.5
-            self.T60_high = min(_T60H(f0) * scale * self.sustain, cap * self.T60_low)
+            hi5 = float(self.t60_high5) if self.t60_high5 else 1.0
+            self.T60_high = min(_T60H(f0) * scale * self.sustain * hi5, cap * self.T60_low)
         if self.m_s is None:
             # Z = ρc、c = 2 L f0 より 弦の質量 m_s = ρL = Z / (2 f0)
             self.m_s = _Z(f0) / (2.0 * f0)
+        t5 = bool(self.hammer_treble5) and not v2
         if self.M_H is None:
-            self.M_H = (_MH_TOTAL2(f0) / max(int(self.n_strings), 1) if v2 else _MH(f0)) * self.hammer_mass
+            self.M_H = (_MH_TOTAL2(f0) / max(int(self.n_strings), 1) if v2 else _MH5(f0) if t5 else _MH(f0))                 * self.hammer_mass
         if self.alpha_H is None:
             self.alpha_H = (_ALPHA2 if v2 else _ALPHA)(f0)
         if self.K_H is None:
             # 整音: voicing=+1 で中高音のフェルト ×10、-1 で ×1/10(低音は控えめ)
-            self.K_H = (_F1MM2 if v2 else _F1MM)(f0) * 10 ** v / (1e-3) ** self.alpha_H
+            self.K_H = (_F1MM2 if v2 else _F1MM5 if t5 else _F1MM)(f0) * 10 ** v / (1e-3) ** self.alpha_H
         if self.x_hammer is None:
             self.x_hammer = (_XH2 if (v2 or self.hammer_pos2) else _XH)(f0) * self.strike
 

@@ -12,3 +12,7 @@ __pycache__/
 .venv/
 *.mid
 .DS_Store
+
+# 物差しの参考音源(ruler.py・ref_midi.py。配らない)。手元の市販の音源を測った値も入れない
+refs/
+analysis/ruler/ravel.json

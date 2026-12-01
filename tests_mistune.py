@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 import strings
+import params
 from params import FS, NoteParams
 from perform import Note, render_performance
 from strings import mistune_offsets, mistune_spread, render_note, string_cents, unison_layout
@@ -37,7 +38,9 @@ def same(a, b):
 def test_identity():
     for f0 in (32.7, 65.41, 261.63, 1046.5):
         p = NoteParams(f0)
-        check(string_cents(p) == unison_layout(f0, p.n_strings), f"mistune 1 @ {f0:.1f} Hz: unison_layout と同じ")
+        # 版 5 は C4 より上のユニゾンを params._DETUNE5 の倍率で狭める(版 4 までは 1)
+        dt = params._DETUNE5(f0) if p.two_stage5 else 1.0
+        check(string_cents(p) == unison_layout(f0, p.n_strings, detune=dt), f"mistune 1 @ {f0:.1f} Hz: unison_layout と同じ")
     f0 = 97.99886
     a = render_note(f0, 2.5, 0.5)
     b = render_note(f0, 2.5, 0.5, params=NoteParams(f0, mistune=1.0, mistune_seed=0))
@@ -89,9 +92,9 @@ def test_pitch():
         cs = string_cents(p)
         x = render_note(f0, 2.0, 2.0, params=p, nonlinear=False)
         got = 1200 * math.log2(_f0_of(x[int(0.3 * FS):], FS, f0) / f0)
-        # ユニゾンが広いとスペクトルで弦が分かれるので、いちばん強い山はどれか 1 本の弦の基音
-        near = min(cs, key=lambda c: abs(c - got))
-        check(abs(got - near) < 0.6 and abs(got) > 1.0,
+        # ユニゾンが広いとスペクトルで弦が分かれるので、いちばん強い山はどれかの弦の基音の近く。
+        # 駒の結合が強い(版 5 の速い二段減衰)と、山は弦と弦のあいだに寄ることがある
+        check(min(cs) - 0.6 < got < max(cs) + 0.6 and abs(got) > 1.0,
               f"C5 mistune {m} 種 {seed}: 弦のずれ {', '.join(f'{c:+.1f}' for c in cs)} → 書き出した音の山 {got:+.2f} セント")
 
 

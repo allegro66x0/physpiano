@@ -1,6 +1,6 @@
-"""今の既定(2026-11-27 から)の確認。  python tests_defaults.py
+"""今の既定(2026-12-01 から)の確認。  python tests_defaults.py
 
-1. 既定の値: 音色の版 4・響板 v3・弦の非線形 "soft"(縦の重み 0.1。A3〜A4 で弱めて A4 から上はなし)・ストレッチ 1
+1. 既定の値: 音色の版 5・響板 v4・弦の非線形 "physical"(縦の重み 1。A3〜A4 で弱めて A4 から上はなし)・ストレッチ 1
 2. 既定の呼び出しが、版などを明示した呼び出しとビット単位で同じ(render_note・bridge_coupling・to_audio・
    build_bank・render_performance・エンジンの音律)
 3. legacy_defaults.pin() で以前の既定(版 1・v1・なし・なし)の明示と同じに戻る
@@ -34,30 +34,31 @@ def same(a, b):
 
 
 def test_values():
-    check(params.TONE_VERSION == 4, "params.TONE_VERSION = 4")
-    check(body.BOARD == "v3", 'body.BOARD = "v3"')
-    check(strings.NONLINEAR == "soft" and strings.LONG_GAIN_SOFT == 0.1, 'strings.NONLINEAR = "soft"(縦の重み 0.1)')
+    check(params.TONE_VERSION == 5, "params.TONE_VERSION = 5")
+    check(body.BOARD == "v4", 'body.BOARD = "v4"')
+    check(strings.NONLINEAR == "physical" and strings.LONG_GAIN_PHYSICAL == 1.0 and strings.LONG_GAIN_SOFT == 0.1,
+          'strings.NONLINEAR = "physical"(縦の重み 1。"soft" は 0.1 のまま)')
     cfg = strings.nonlinear_config("default")
-    check(cfg is not None and cfg.tension and cfg.longitudinal and cfg.long_gain == 0.1,
-          '"default" → 張力の揺れ + 縦振動 0.1')
+    check(cfg is not None and cfg.tension and cfg.longitudinal and cfg.long_gain == 1.0,
+          '"default" → 張力の揺れ + 縦振動 1(物理どおり)')
     check(cfg is not None and cfg.long_fade == strings.LONG_FADE_SOFT == (220.0, 440.0),
           '"default" の縦は A3 まで全量、A4 から上はなし')
     check(tuning.DEFAULT_STRETCH == 1.0, "tuning.DEFAULT_STRETCH = 1")
     p = NoteParams(98.0)
-    check(p.tone == 4 and p.loss2 and p.hammer_pos2 and p.strike_spread == 0.15e-3 and p.sym_tune2 and not p.hammer2,
-          "NoteParams の既定は版 4 の中身")
+    check(p.tone == 5 and p.loss2 and p.hammer_pos2 and p.strike_spread == 0.15e-3 and p.sym_tune2 and not p.hammer2
+          and p.hammer_treble5 and p.two_stage5, "NoteParams の既定は版 5 の中身")
 
 
 def test_explicit():
     for f0 in (49.0, 97.99886, 261.63, 1046.5):
         a = render_note(f0, 2.5, 0.6)
-        b = render_note(f0, 2.5, 0.6, params=NoteParams(f0, tone=4), nonlinear="soft")
-        check(same(a, b), f"render_note @ {f0:.1f} Hz: 既定 = 版 4 + soft")
-        check(same(body.bridge_coupling(a, f0), body.bridge_coupling(a, f0, board="v3")),
-              f"bridge_coupling @ {f0:.1f} Hz: 既定 = v3")
+        b = render_note(f0, 2.5, 0.6, params=NoteParams(f0, tone=5), nonlinear="physical")
+        check(same(a, b), f"render_note @ {f0:.1f} Hz: 既定 = 版 5 + physical")
+        check(same(body.bridge_coupling(a, f0), body.bridge_coupling(a, f0, board="v4")),
+              f"bridge_coupling @ {f0:.1f} Hz: 既定 = v4")
     x = render_note(97.99886, 2.5, 0.8)
-    check(same(body.to_audio(x, f0=97.99886, normalize=False), body.to_audio(x, f0=97.99886, board="v3", normalize=False)),
-          "to_audio: 既定 = v3")
+    check(same(body.to_audio(x, f0=97.99886, normalize=False), body.to_audio(x, f0=97.99886, board="v4", normalize=False)),
+          "to_audio: 既定 = v4")
     _, f0s = piano_keys()
     b0, b4 = build_bank(f0s), build_bank(f0s, loss2=True, tune2=True)
     check(same(b0.r_free, b4.r_free) and same(b0.cos_th, b4.cos_th) and same(b0.gain, b4.gain),
@@ -65,20 +66,77 @@ def test_explicit():
     notes = [Note(0.0, 65.406, 1.5, 0.8), Note(0.1, 196.0, 1.0, 0.6), Note(0.3, 261.63, 1.0, 0.4)]
     ped = [(0.0, 1.0), (1.0, 0.0)]
     y0 = render_performance(notes, ped, tail=0.4, normalize=False)
-    y1 = render_performance(notes, ped, tail=0.4, normalize=False, tone={"tone": 4}, nonlinear="soft", board="v3")
-    check(same(y0, y1), "render_performance: 既定 = 版 4 + soft + v3")
+    y1 = render_performance(notes, ped, tail=0.4, normalize=False, tone={"tone": 5}, nonlinear="physical", board="v4")
+    check(same(y0, y1), "render_performance: 既定 = 版 5 + physical + v4")
+
+
+def test_version5():
+    """版 5 の直しは版 5 だけに効く(版 4 は二段減衰 0.6 / 1.5・フェルト・ユニゾンが以前のまま)。"""
+    from strings import string_cents, two_stage_ratios, unison_layout
+    for f0 in (220.0, 523.25, 2093.0):
+        p4, p5 = NoteParams(f0, tone=4), NoteParams(f0, tone=5)
+        check(two_stage_ratios(p4) == (0.6, 1.5) and p4.alpha_H == params._ALPHA(f0)
+              and string_cents(p4, 3) == unison_layout(f0, 3), f"{f0:.0f} Hz: 版 4 は以前のまま")
+        pr, af = two_stage_ratios(p5)
+        check(abs(pr - params._PROMPT5(f0)) < 1e-12 and abs(af - params._AFTER5(f0)) < 1e-12,
+              f"{f0:.0f} Hz: 版 5 の二段減衰は音域の値({pr:.2f} / {af:.2f})")
+        # prompt のつまみは音域の値への倍率(0.6 = そのまま、0.3 = 半分)
+        check(abs(two_stage_ratios(NoteParams(f0, tone=5, prompt=0.3))[0] - 0.5 * min(pr, 0.95 * af)) < 1e-9
+              or two_stage_ratios(NoteParams(f0, tone=5, prompt=0.3))[0] == 0.95 * af,
+              f"{f0:.0f} Hz: 版 5 の prompt は倍率")
+    # 低音(A2 まで)は二段減衰・ユニゾンが版 4 と同じ、高音のフェルトの指数は下がる
+    check(two_stage_ratios(NoteParams(98.0)) == (0.6, 1.5) or abs(two_stage_ratios(NoteParams(98.0))[0] - 0.6) < 1e-9,
+          "G2 の二段減衰は版 4 と同じ")
+    check(NoteParams(2093.0).M_H < NoteParams(2093.0, tone=4).M_H and NoteParams(2093.0).K_H > NoteParams(2093.0, tone=4).K_H
+          and NoteParams(2093.0).alpha_H == NoteParams(2093.0, tone=4).alpha_H, "C7 のハンマーは版 5 で軽く・硬い(指数は同じ)")
+    check(NoteParams(523.25).M_H == NoteParams(523.25, tone=4).M_H, "C5 のハンマーは版 4 と同じ")
+
+
+def test_board_v4():
+    """響板 v4: 打鍵の衝撃は speed を渡したときだけ・低音のローパスは A3 くらいまで・高域の持ち上げは v3 より小さい。"""
+    x = render_note(523.25, 2.5, 0.3)
+    check(same(body.bridge_coupling(x, 523.25, board="v4"), body.bridge_coupling(x, 523.25, board="v3")),
+          "v4: C5・speed なしでは v3 と同じ(ローパスも衝撃もなし)")
+    check(same(body.bridge_coupling(x, 523.25, board="v4", speed=2.26), body.bridge_coupling(x, 523.25, board="v4")),
+          "v4: C5 の bridge_coupling は速さによらない(低い打鍵の音は鍵の底の音 key_force に置き換えた)")
+    # 鍵の底の音: 先触れの「カチッ」が主な音の約 50 ms 前、mf では主な音が弦の打鍵と同時。弱いと主な音が遅れる。同じ音は同じ
+    pre, k = body.key_force(523.25, 2.26)
+    pre_pp, _ = body.key_force(523.25, 1.0)
+    check(abs(pre / body.FS + body.V4_KEY["click"][0]) < 1e-3 and pre_pp < pre and np.array_equal(body.key_force(523.25, 2.26)[1], k)
+          and abs(np.max(k[pre:pre + int(0.01 * body.FS)]) - body.V4_KEY["amp"]) < 0.4 * body.V4_KEY["amp"]
+          and body.key_force(523.25, 2.26, board="v3") is None and body.key_force(41.2, 2.26) is not None,
+          f"v4: 鍵の底の音(打鍵の {pre / body.FS * 1e3:.0f} ms 前から、pp では主な音が遅れる。全音域、v3 はなし)")
+    r = body.release_force(523.25)
+    check(r is not None and len(r) / body.FS < 0.02 and body.release_force(523.25, board="v3") is None,
+          f"v4: 離鍵の音({len(r) / body.FS * 1e3:.0f} ms)")
+    # アクションのノイズ: ステレオ(左右で別々の雑音)、打鍵の少し前(先触れ)から始まり、同じ音・同じ速さならいつも同じ。
+    # 低音(A3 より下)にはない
+    pre, y = body.action_noise(2093.0, 2.26)
+    coh = abs(np.sum(y[:, 0] * y[:, 1])) / np.sqrt(np.sum(y[:, 0] ** 2) * np.sum(y[:, 1] ** 2))
+    check(y.ndim == 2 and y.shape[1] == 2 and coh < 0.3 and 0.008 * body.FS <= pre <= 0.035 * body.FS
+          and np.max(np.abs(y[:pre])) > 0 and np.array_equal(body.action_noise(2093.0, 2.26)[1], y)
+          and body.action_noise(98.0, 2.26) is None and body.action_noise(2093.0, 2.26, board="v3") is None,
+          f"v4: アクションのノイズはステレオ(左右の相関 {coh:.2f})、打鍵の {pre / body.FS * 1e3:.0f} ms 前から(同じ音は同じ。G2・v3 はなし)")
+    N = np.zeros((body.FS, 2))
+    body.add_action_noise(N, 100, 2093.0, 2.26)
+    check(np.array_equal(N[:100 + len(y) - pre], y[pre - 100:]) and np.all(N[100 + len(y) - pre:] == 0),
+          "v4: add_action_noise は打鍵のサンプルの前から足し、配列の外は切る")
+    check(body.bass_lp_cutoff(65.41) is None and body.bass_lp_cutoff(65.41, board="v3") is None,
+          "v4: 低音のローパスはかけない(縦振動まで消してこもったため外した)")
+    t3, t4 = body._target_db(np.array([1000.0, 5000.0]), board="v3"), body._target_db(np.array([1000.0, 5000.0]), board="v4")
+    check((t4[1] - t4[0]) < (t3[1] - t3[0]) - 3, "v4: 1 kHz → 5 kHz の持ち上げが v3 より 3 dB 以上小さい")
 
 
 def test_long_fade():
-    """縦振動の音域の重み: A3 以下は以前の soft(縦 0.1)と同じ、A4 から上は張力の揺れだけと同じ、間はその間。"""
+    """縦振動の音域の重み: A3 以下は縦の重み 1 と同じ、A4 から上は張力の揺れだけと同じ、間はその間。"""
     w = strings.long_fade_weight
     check(w(110.0, (220.0, 440.0)) == 1.0 and w(440.0, (220.0, 440.0)) == 0.0
           and abs(w(220.0 * 2 ** 0.5, (220.0, 440.0)) - 0.5) < 1e-12 and w(1000.0, None) == 1.0,
           "long_fade_weight: 端は 1 と 0、対数で真ん中は 0.5")
-    old_soft = strings.Nonlinear(long_gain=0.1)   # 音域で弱める前の soft
+    old_soft = strings.Nonlinear(long_gain=1.0)   # 音域で弱める前の physical
     for f0 in (110.0, 196.0):
         check(same(render_note(f0, 3.0, 0.5), render_note(f0, 3.0, 0.5, nonlinear=old_soft)),
-              f"{f0:.0f} Hz: 既定 = 以前の soft(縦 0.1 のまま)")
+              f"{f0:.0f} Hz: 既定 = 縦の重み 1 のまま")
     for f0 in (440.0, 523.25, 659.26):
         check(same(render_note(f0, 3.0, 0.5), render_note(f0, 3.0, 0.5, nonlinear="tension")),
               f"{f0:.0f} Hz: 既定 = 張力の揺れだけ(縦なし)")
@@ -113,7 +171,7 @@ def test_legacy():
         from engine.project import make_tuning
         check(make_tuning(None).hz(21) == make_tuning(None, 0).hz(21), "pin(): ストレッチなし")
     finally:
-        params.TONE_VERSION, body.BOARD, strings.NONLINEAR, tuning.DEFAULT_STRETCH = 4, "v3", "soft", 1.0
+        params.TONE_VERSION, body.BOARD, strings.NONLINEAR, tuning.DEFAULT_STRETCH = 5, "v4", "physical", 1.0
 
 
 if __name__ == "__main__":
@@ -121,6 +179,8 @@ if __name__ == "__main__":
         sys.stdout.reconfigure(encoding="utf-8")
     test_values()
     test_explicit()
+    test_version5()
+    test_board_v4()
     test_long_fade()
     test_engine_tuning()
     test_legacy()

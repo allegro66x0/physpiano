@@ -65,8 +65,10 @@ WARMTH_DB = 3.0  # 100〜300 Hz のふくらみ [dB](0 で平ら)の既定値。
 #   "v2": 低中音域を実物に寄せた響板(モードの山谷を深く・非対称に、モードの減衰を Ege ら 2013 の
 #         η ≈ 2.3 % に、低い周波数ほど放射しにくい放射効率、ノックの結合を f0 になめらかに)
 #   "v3": v2 のモードの響きと山谷を残し、高域の持ち上げ・中低音のドン・基音を下げる放射効率を外したもの
-#         (既定。2026-11-27 の聴き比べで決めた。BOARDS は下の BOARD_SPECS から作る)
-BOARD = "v3"
+#         (2026-11-27 の聴き比べで決めた。BOARDS は下の BOARD_SPECS から作る)
+#   "v4": v3 の高域の持ち上げを弱め(V4_LIFT)、打鍵の衝撃(V4_THUMP)を足したもの(既定。2026-12-01、ruler.py で
+#         Salamander Grand と比べて決めた。docs/ruler.md)
+BOARD = "v4"
 
 # --- v2 の定数 ---------------------------------------------------------------
 V2_ETA = 0.023        # モードの損失係数の平均(Ege, Boutillon, Rébillat 2013: 1〜3 %、平均 2.3 %)。Q ≈ 43
@@ -121,6 +123,121 @@ BOARD_SPECS = {
                rad=(V3_RAD_DB_OCT, V2_RAD_F), knock=(V3_KNOCK_BASS, V3_KNOCK_F), gain_db=0.0,
                makeup=V3_MAKEUP, length=V2_LENGTH, peak_low=V3_PEAK_LOW, eta_low=V3_ETA_LOW),
 }
+# --- v4 の定数(2026-12-01。ruler.py で Salamander Grand と比べた。docs/ruler.md) -------------------------
+# 高域の持ち上げを弱める: T(f) の 400 Hz〜1.2 kHz と 1.2〜6 kHz の傾き [dB/oct](v1〜v3 は 3 と 6)。
+#   v3 は 1 kHz に対して 5〜9 kHz が約 +10 dB 高く、中音域の明るさ(重心 / f0)が録音の 1.2 倍、
+#   超高音の第 2・3 倍音と打鍵の雑音がキンキンした。1.5・2 で中音域の重心が録音とほぼ同じ(1.02 倍)
+V4_LIFT = (1.5, 2.0)
+# 打鍵の衝撃(アクション・鍵盤の底・フレームから響板と側板に伝わる「コトッ」。Askenfelt 1993 の knock / thump)。
+#   弦のモデルに入っていない力として、打鍵の瞬間に駒の力へ短いパルスを足す(bridge_coupling(speed=))。
+#   録音では打鍵直後 50 ms の 20〜250 Hz が強さとともに増え(C7 で pp → ff が約 25 dB)、響板の低いモードが
+#   0.5 s ほど鳴る。v3 まではこれがなく、高音が「弦だけを弾いた」音になっていた
+#   (amp, 長さ [s], 速さの指数): 力の振幅 = amp × (速さ / 2.26 m/s)^指数 [N] の Hann パルス
+V4_THUMP = (6.0, 0.006, 1.2)
+# アクションのノイズ(打鍵の「コトッ」「カタッ」。鍵・アクションの根元・キーベッドの木が鳴る音。action_noise)。
+#   録音(Salamander・UAD Ravel)の打鍵音から弦の倍音を除いた残りを調べると(docs/ruler.md):
+#   - 弦の打鍵とほぼ同時(最大は 5〜18 ms 後)。先触れ(鍵が下がる音)は打鍵の音より 30〜40 dB 小さい
+#   - 左右の相関が小さい(高音で 0.05〜0.13、中音で 0.2〜0.5。弦の倍音は 0.5〜0.98)。弦とは別の場所から、広がって鳴る
+#   - 帯域の重心は音の高さとともに上がる(角の周波数 C4 で約 400 Hz、C7 で約 2 kHz。そこから上は −12 dB/oct くらい)
+#   - 決まった音の高さの山はなく、0.1〜0.15 s で 20 dB 落ちる。強く弾いても弦の音ほどは大きくならない
+#   そこで、左右で別々の雑音の短い破裂を、木の空間のような密な響きに通したステレオの音を作り、響板を通さず(弦とは別の
+#   経路で)部屋の響きだけをかけて足す(perform.body_part の N)。弦の力と同じ響板に通すと、弦と同じ場所から鳴って
+#   「弦とノイズが離れていない」と聴いた。
+#   途中の版(2026-12-01〜02)では、ハンマーが弦を叩く力そのもの(Bank 2000 の F_S + g·F_H)や、決まった周波数の共振の
+#   束を響板に足していたが、「硬い板を叩いたよう・金属っぽい・音程感がある」と聴いたのでやめた。
+#   ただし、響板を通さない分だけにすると「ノイズがノイズすぎて、弦の成分が足りない(まとまりがない)」と聴いた。
+#   そこで土台は響板を通す分(V4_ACTION_BOARD。弦と一緒に響板で鳴る、まとまりのある「コトッ」)にして、
+#   響板を通さず左右に広がる分(V4_ACTION)を少し足す。
+V4_ACTION_BOARD = dict(
+    # 音域ごとの量(f0, 倍率)。間は log f0 で直線、範囲の外は端の値(A3 より下はなし)
+    level=((220.0, 0.0), (440.0, 0.6), (1046.5, 1.0), (2093.0, 0.8), (4186.0, 0.8)),
+    gain=2.4,             # 全体の倍率(速さ 2.26 m/s のとき。駒の力の単位。2026-12-02 に聴いて選んだ版)
+    speed_exp=1.3,        # 速さの指数
+    pre_s=0.025, pre_exp=0.5, pre_gain=0.3,   # 先触れ(打鍵の 8〜35 ms 前、打鍵の瞬間に対して 0.3 倍)
+    burst_s=0.006,        # 破裂の長さ(指数減衰の時定数)[s]
+    # 木の空間の響き: (下 [Hz], 上 [Hz], 高さ [dB], T60 [s])。2026-12-02 に聴いて選んだ「低め・中くらい」の版
+    bands=((70.0, 900.0, 0.0, 0.15), (900.0, 2000.0, -15.0, 0.08)),
+    # 響きの全体にかけるローパス (遮断 [Hz], 次数)。帯域を区切る 2 次のフィルタのすそが高い帯域に漏れ、響板の高域の傾きで
+    # 持ち上がって、速いスタッカートが「カサカサ」と聞こえた(弦の音は高音のローパスで 8 kHz より上がほとんどないので、
+    # ノイズの 4〜16 kHz がむき出しになる)。録音のノイズは 2〜4 kHz で低い帯域より 25〜30 dB 下
+    lp=(1200.0, 4),
+)
+V4_ACTION = dict(
+    # 音域ごとの量(f0, 倍率)。間は log f0 で直線、範囲の外は端の値(A3 より下はなし)
+    #   形は録音 2 つ(Salamander・Ravel)の打鍵まわりのノイズの量に合わせたもの。量は gain で全体に下げる
+    level=((220.0, 0.0), (440.0, 0.49), (1046.5, 0.58), (2093.0, 0.15), (4186.0, 0.22)),
+    gain=30.0 * 0.125,    # 全体の倍率(速さ 2.26 m/s のとき。音の単位: CAL_GAIN をかける前の to_audio の出力と同じ。
+                          # 録音に合わせた量(30)の 0.125 倍 = −18 dB。2026-12-02 に −18・−12・−6 dB を聴いて選んだ。
+                          # 多いと破裂の「バリッ」が歪みのように聞こえる)
+    speed_exp=1.3,        # 速さの指数
+    corner=((261.6, 400.0), (440.0, 800.0), (1046.5, 1000.0), (2093.0, 2500.0), (4186.0, 3000.0)),  # 帯域の角 [Hz]
+    pre_s=0.025,          # 先触れが打鍵より前に出る時間 [s](速さ 2.26 m/s のとき。遅いほど早く出る)
+    pre_exp=0.5,          # 先触れの時間の速さの指数(pre = pre_s·(2.26 / 速さ)^pre_exp、8〜35 ms)
+    pre_gain=0.03,        # 先触れの大きさ(打鍵の瞬間に対して。録音では 30〜40 dB 小さい)
+    burst_s=0.006,        # 破裂の長さ(指数減衰の時定数)[s]
+    t60=(0.25, 0.10),     # 木の空間の響きの T60 [s](角の半分より下, 上)
+    lp_order=4,           # 角のローパスの次数(2 次だと高い帯域が残って「カサカサ」と聞こえた)
+)
+# 鍵の底の音と離鍵の音(アクションの低い「ゴトッ」「コトコトッ」。key_force・release_force)。
+#   ピアノのアクションの音のサンプル(鍵を押した音・離した音。弦を止めてアクションの近くで録ったもの。数値の目安だけに使う)
+#   を調べると(docs/ruler.md):
+#   - 押した音: 主な「ゴトッ」(鍵が底に当たる)の 46〜52 ms 前に小さな「カチッ」(−19〜−23 dB)。跳ね返りがはっきりあるのは
+#     3 つのうち 1 つ(50 ms 後に −2 dB)で、ほかは 0.26〜0.49 s 後の小さな音(−17〜−28 dB)だけ。「ゴトッ」1 つは低く
+#     (63〜250 Hz がほとんど、重心 110〜270 Hz)、0.11〜0.2 s で 20 dB 落ちる
+#   - 離した音: 「コトッ」1 回(0.2〜0.3 s 後にもう 1 回小さいのがあるものも)。帯域は押した音と同じくらい低い
+#   (最初は 2 ms ごとの音量で山を数えて「跳ね返りが何回も続く」と読んだが、低い音の波そのものの揺れを数えていた。
+#   2026-12-02 に包絡をなめらかにして数え直した。跳ね返りを何回も入れた版は「中音でゴツゴツ」「離鍵がぎゅむぎゅむ」と聴いた)
+#   どちらも駒の力として響板に足す(V4_THUMP の 1 回のパルスはこれに置き換えた)。事象 1 つは、低い「ゴトッ」(Hann、thud_s)と
+#   小さな「コツ」(短い Hann、tick)の和(響きは響板が作る)。時刻と大きさには、音ごとに決まった小さなゆらぎを入れる。
+#   量は聴き比べで決めた(押す音は以前の V4_THUMP の −10 dB、離す音はさらに小さく)。
+V4_KEY = dict(
+    amp=1.9,              # 主な「ゴトッ」の振幅 [N](速さ 2.26 m/s のとき。以前の V4_THUMP(6 N)の −10 dB)
+    speed_exp=1.2,        # 速さの指数
+    # 主な「ゴトッ」の時刻の、弦の打鍵に対するずれ [s](速さ [m/s] ごと。間は直線)。弱く弾くと鍵が底に当たるのは
+    # ハンマーが弦に当たったあと、強く弾くと前(Askenfelt & Jansson の講義、mf でほぼ同時、p で最大 約 20 ms 遅れ)
+    offset=((0.6, 0.015), (1.0, 0.010), (2.26, 0.0), (5.5, -0.005)),
+    click=(-0.048, 0.09),  # 先触れの「カチッ」(主な音に対する時刻 [s], 大きさ)。指と鍵・鍵が動き出す音
+    thud_s=0.008,         # 「ゴトッ」の長さ [s]
+    tick=(0.0012, 0.25),  # 「コツ」の長さ [s] と大きさ(「ゴトッ」に対して)
+    # 跳ね返り: (主な音からの間隔 [s], 大きさ [dB])
+    bounces=((0.050, -8.0),),
+    jitter=(0.004, 1.0),  # 跳ね返りの時刻 [s] と大きさ [dB] のゆらぎ(標準偏差)
+)
+V4_RELEASE = dict(
+    amp=0.5,              # 「コトッ」の振幅 [N](押す音の主な「ゴトッ」の約 −12 dB。強さによらない)
+    thud_s=0.008,
+    tick=(0.0012, 0.15),
+    # 事象: (前の事象からの間隔 [s], 大きさ [dB])。最初の事象は鍵を離した瞬間
+    events=((0.0, 0.0),),
+    jitter=(0.004, 1.0),
+)
+# 高音の弦の力の高い倍音を落とす 4 次のローパス(bridge_coupling)。遮断 = k·f0、k は C6 で 5.0、C7 で 1.35、C8 で 1.3(log f0 で直線)、
+#   C6 より下は 5.0·(1046.5/f0)³、700 Hz より下はなし。録音の C7・C8 の第 2 倍音(4〜16 kHz)は基音より 30〜50 dB 下だが、
+#   版 5 は 15〜20 dB 下までしか下がらなかった(強くかけすぎるとこもるので、C6 はほとんどかけない)。
+#   (C6 の k, C8 の k, 次数, かけ始める f0)
+#   2026-12-02: C7 の第 2 倍音が録音 2 つより 15 dB ほど強く(基音の −21 dB、録音は −35〜−41 dB)、「最高音がきつい」と
+#   聴いたので、C7 で 1.35·f0、C8 で 1.3·f0 まで下げた(4 次で第 2 倍音が約 −15 dB、基音は −0.5 dB くらい)
+#   ((f0, k) の点(C6 から上。間は log f0 で直線), 次数, かけ始める f0)
+V4_TREBLE_LP = (((1046.5, 5.0), (2093.0, 1.35), (4186.0, 1.3)), 4, 700.0)
+# 低音の弦の力の高い倍音を落とす 2 次のローパス(bridge_coupling)。遮断 = k(f0)·f0·(速さ / 2.26 m/s)^q、
+#   k = K(A1〜A2)、A1 より下は K·(55/f0)^a(A0 で約 17 倍 = 470 Hz。A0 は録音と明るさが合っていたので弱く)、
+#   A2 より上は K·(f0/110)²(A3 で 12 倍、C4 で 17 倍。中音より上はほぼ効かない)。
+#   遮断をハンマーの速さに比例させる(q = 1): 実物の低音は強く弾くと開いて明るくなる(録音の A1 は ff の重心が
+#   pp の 2.2 倍)。遮断を固定すると強さで音色が変わらなくなった。
+#   版 4 の低音(A1〜A2)は打弦位置の幾何(1/8.6)で第 3〜6 倍音が第 2 倍音と同じ高さまで出て、明るさ(重心 / f0)が
+#   録音の 1.4〜2 倍だった(録音は第 3 倍音から −4〜−20 dB)。ハンマー(重さ・硬さ・ヒステリシス)では数 dB しか
+#   動かなかったので、実物の太いフェルト・低音の駒と響板で高い倍音が弱まる分をここでまとめて近似する
+#   (K, 下の f0, 上の f0, a, q)
+V4_BASS_LP = (3.0, 55.0, 110.0, 2.5, 1.0)
+
+BOARD_SPECS["v4"] = dict(BOARD_SPECS["v3"], lift=V4_LIFT, thump=V4_THUMP, bass_lp=V4_BASS_LP,
+                         action=V4_ACTION, action_board=V4_ACTION_BOARD, treble_lp=V4_TREBLE_LP,
+                         key=V4_KEY, release=V4_RELEASE)
+BOARD_SPECS["v4"]["thump"] = None   # v4 の低い打鍵の音は鍵の底の音(V4_KEY、跳ね返りつき)に置き換えた
+# v4 の低音のローパス(V4_BASS_LP)は外した(2026-12-02)。Salamander の低音の明るさに合わせて入れたが、低音の縦振動
+# (基音の 15〜17 倍、A1 で 800 Hz〜)まで消して「アップライトのミュートペダルのよう」にこもっていた。縦振動を物理どおりに
+# した(strings.NONLINEAR = "physical")うえで、ローパスなしを UAD Ravel と聴き比べて選んだ
+BOARD_SPECS["v4"]["bass_lp"] = None
 BOARDS = ("v1",) + tuple(BOARD_SPECS)
 
 
@@ -153,8 +270,9 @@ def _target_db(f, brightness=0.0, warmth_db=None, board="v1"):
     db += 10 * np.log10(1 / (1 + (lo / f) ** 4))           # 2次のハイパス
     fd = 70.0
     db += 10 * np.log10((f / fd) ** 2 / (1 + (f / fd) ** 2))  # 双極子: これより下で -6 dB/oct
-    db += np.clip(np.log2(f / 400.0), 0, np.log2(1200 / 400)) * 3.0   # 400 Hz〜1.2 kHz で +3 dB/oct
-    db += np.clip(np.log2(f / 1200.0), 0, np.log2(6000 / 1200)) * 6.0  # 1.2〜6 kHz で +6 dB/oct(キラッとした帯域)
+    s_mid, s_hi = (3.0, 6.0) if board == "v1" else _spec(board).get("lift", (3.0, 6.0))
+    db += np.clip(np.log2(f / 400.0), 0, np.log2(1200 / 400)) * s_mid   # 400 Hz〜1.2 kHz で +3 dB/oct(v4 は V4_LIFT)
+    db += np.clip(np.log2(f / 1200.0), 0, np.log2(6000 / 1200)) * s_hi  # 1.2〜6 kHz で +6 dB/oct(キラッとした帯域)
     db -= np.clip(np.log2(f / 8000.0), 0, None) * 6.0      # 8 kHz 以上 -6 dB/oct
     db -= np.clip(np.log2(f / 14000.0), 0, None) * 6.0     # 14 kHz 以上さらに -6 dB/oct
     db += brightness * np.clip(np.log2(f / 1000.0), -3, 4)  # 好みの傾き(dB/oct)
@@ -609,17 +727,274 @@ def knock_gain(f0, knock=None, board=None):
     return 1.0 if f0 <= 150 else k
 
 
-def bridge_coupling(x, f0, knock=None, fs=FS, board=None):
+_ACTION_CACHE: dict = {}
+
+
+def _pts(pts, f0):
+    return float(np.interp(np.log(f0), np.log([f for f, _ in pts]), [a for _, a in pts]))
+
+
+def action_noise(f0, speed, fs=FS, board=None):
+    """アクションのノイズ(V4_ACTION)→ (pre, ステレオの音 (n, 2))。音は打鍵の pre サンプル前から始まる(響板を通さない)。
+    響板の版に action がない(v3 まで)か、その音域で量が 0 なら None。乱数は (f0, 速さ) で決まる(同じ音はいつも同じ)。"""
+    b_ = _board(board)
+    ac = None if (b_ == "v1" or speed is None or f0 is None) else _spec(b_).get("action")
+    if not ac or speed <= 0:
+        return None
+    lv = _pts(ac["level"], f0)
+    if lv <= 0:
+        return None
+    key = (b_, round(float(f0), 2), round(float(speed), 4), fs, id(ac))
+    if key in _ACTION_CACHE:
+        return _ACTION_CACHE[key]
+    rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000))])
+    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], 0.008, 0.035) * fs)
+    nb = int(ac["burst_s"] * 6 * fs)
+    tb = np.arange(nb) / fs
+    env = (1 - np.exp(-tb / 0.0005)) * np.exp(-tb / ac["burst_s"])
+    fc = min(_pts(ac["corner"], f0), 0.4 * fs)
+    t_lo, t_hi = ac["t60"]
+    n_ir = int(t_lo * 1.2 * fs)
+    t = np.arange(n_ir) / fs
+    lp = butter(int(ac.get("lp_order", 2)), fc, "lowpass", fs=fs, output="sos")
+    hp = butter(2, 60.0, "highpass", fs=fs, output="sos")
+    split = butter(2, 0.5 * fc, "lowpass", fs=fs, output="sos")
+    chans = []
+    for _ in range(2):   # 左右で別々の雑音(左右の相関を小さく)
+        e = np.zeros(pre + nb)
+        e[:nb] += ac["pre_gain"] * rng.standard_normal(nb) * env
+        e[pre:pre + nb] += rng.standard_normal(nb) * env
+        w = rng.standard_normal(n_ir)
+        low = sosfilt(split, w)
+        ir = low * np.exp(-t * 6.91 / t_lo) + (w - low) * np.exp(-t * 6.91 / t_hi)
+        ir = sosfilt(hp, sosfilt(lp, ir))
+        ir /= np.sqrt(np.sum(ir ** 2))
+        chans.append(fftconvolve(e, ir))
+    y = np.stack(chans, axis=1) * (ac["gain"] * lv * (speed / 2.26) ** ac["speed_exp"])
+    if len(_ACTION_CACHE) > 2048:
+        _ACTION_CACHE.clear()
+    _ACTION_CACHE[key] = (pre, y)
+    return pre, y
+
+
+def action_force(f0, speed, fs=FS, board=None):
+    """アクションのノイズのうち響板を通す分(V4_ACTION_BOARD)→ (pre, 駒の力の列)。力の列は打鍵の pre サンプル前から。
+    響板の版に action_board がないか、その音域で量が 0 なら None。乱数は (f0, 速さ) で決まる。"""
+    b_ = _board(board)
+    ac = None if (b_ == "v1" or speed is None or f0 is None) else _spec(b_).get("action_board")
+    if not ac or speed <= 0:
+        return None
+    lv = _pts(ac["level"], f0)
+    if lv <= 0:
+        return None
+    key = ("board", b_, round(float(f0), 2), round(float(speed), 4), fs, id(ac))
+    if key in _ACTION_CACHE:
+        return _ACTION_CACHE[key]
+    rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000)), 1])
+    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], 0.008, 0.035) * fs)
+    nb = int(ac["burst_s"] * 6 * fs)
+    tb = np.arange(nb) / fs
+    env = (1 - np.exp(-tb / 0.0005)) * np.exp(-tb / ac["burst_s"])
+    e = np.zeros(pre + nb)
+    e[:nb] += ac["pre_gain"] * rng.standard_normal(nb) * env
+    e[pre:pre + nb] += rng.standard_normal(nb) * env
+    n = int(max(b[3] for b in ac["bands"]) * 1.2 * fs)
+    t = np.arange(n) / fs
+    w = rng.standard_normal(n)
+    ir = np.zeros(n)
+    for lo, hi, db, t60 in ac["bands"]:
+        ir += 10 ** (db / 20) * sosfilt(butter(2, [lo, min(hi, 0.45 * fs)], "bandpass", fs=fs, output="sos"), w) \
+            * np.exp(-t * 6.91 / t60)
+    if ac.get("lp"):
+        fc, order = ac["lp"]
+        ir = sosfilt(butter(order, min(fc, 0.45 * fs), "lowpass", fs=fs, output="sos"), ir)
+    ir /= np.sqrt(np.sum(ir ** 2))
+    y = fftconvolve(e, ir) * (ac["gain"] * lv * (speed / 2.26) ** ac["speed_exp"])
+    if len(_ACTION_CACHE) > 2048:
+        _ACTION_CACHE.clear()
+    _ACTION_CACHE[key] = (pre, y)
+    return pre, y
+
+
+def _events_force(events, fs, thud_s, tick, rng, jitter):
+    """[(時刻 [s], 振幅)] の事象(「ゴトッ」+「コツ」)を並べた力の列(時刻 0 = 列の先頭)。"""
+    L = max(3, int(thud_s * fs))
+    Lt = max(3, int(tick[0] * fs))
+    thud = np.hanning(L)
+    tk = tick[1] * np.hanning(Lt)
+    end = max(t for t, _ in events)
+    out = np.zeros(int(end * fs) + L + 2)
+    for t, a in events:
+        i = int(round(t * fs))
+        out[i:i + L] += a * thud
+        out[i:i + Lt] += a * tk
+    return out
+
+
+def key_force(f0, speed, fs=FS, board=None):
+    """鍵の底の音(V4_KEY。先触れの「カチッ」・主な「ゴトッ」・跳ね返り)→ (pre, 駒の力の列)。列は弦の打鍵の pre サンプル前から。
+    響板の版に key がないか speed が None なら None。ゆらぎは (f0, 速さ) で決まる。"""
+    b_ = _board(board)
+    k = None if (b_ == "v1" or speed is None or f0 is None) else _spec(b_).get("key")
+    if not k or speed <= 0:
+        return None
+    key = ("key", b_, round(float(f0), 2), round(float(speed), 4), fs, id(k))
+    if key in _ACTION_CACHE:
+        return _ACTION_CACHE[key]
+    rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000)), 2])
+    sp, of = zip(*k["offset"])
+    t_main = float(np.interp(speed, sp, of))
+    jt, ja = k["jitter"]
+    ev = [(k["click"][0], k["click"][1]), (0.0, 1.0)]
+    t = 0.0
+    for gap, db in k["bounces"]:
+        t += max(0.005, gap + rng.normal(0.0, jt))
+        ev.append((t, 10 ** ((db + rng.normal(0.0, ja)) / 20)))
+    t0 = min(et for et, _ in ev) + t_main            # いちばん早い事象の、弦の打鍵に対する時刻(負 = 前)
+    ev = [(et + t_main - t0, a) for et, a in ev]
+    y = _events_force(ev, fs, k["thud_s"], k["tick"], rng, k["jitter"]) * k["amp"] * (speed / 2.26) ** k["speed_exp"]
+    pre = int(round(-t0 * fs))
+    if len(_ACTION_CACHE) > 2048:
+        _ACTION_CACHE.clear()
+    _ACTION_CACHE[key] = (pre, y)
+    return pre, y
+
+
+def release_force(f0, fs=FS, board=None):
+    """離鍵の音(V4_RELEASE)→ 駒の力の列(列の先頭 = 鍵を離した瞬間)。響板の版に release がなければ None。"""
+    b_ = _board(board)
+    r = None if (b_ == "v1" or f0 is None) else _spec(b_).get("release")
+    if not r:
+        return None
+    key = ("release", b_, round(float(f0), 2), fs, id(r))
+    if key in _ACTION_CACHE:
+        return _ACTION_CACHE[key]
+    rng = np.random.default_rng([int(round(f0 * 100)), 3])
+    jt, ja = r["jitter"]
+    ev, t = [], 0.0
+    for gap, db in r["events"]:
+        t += max(0.0, gap + (rng.normal(0.0, jt) if gap > 0 else 0.0))
+        ev.append((t, 10 ** ((db + rng.normal(0.0, ja)) / 20)))
+    y = _events_force(ev, fs, r["thud_s"], r["tick"], rng, r["jitter"]) * r["amp"]
+    _ACTION_CACHE[key] = y
+    return y
+
+
+def add_release_force(F, i_off, f0, fs=FS, board=None):
+    """F(駒の力の合計)の、鍵を離したサンプル i_off のところに離鍵の音を足す(範囲の外は切る)。"""
+    y = release_force(f0, fs, board)
+    if y is None or i_off >= len(F) or i_off < 0:
+        return
+    m = min(len(y), len(F) - i_off)
+    F[i_off:i_off + m] += y[:m]
+
+
+def add_action_force(F, i0, f0, speed, fs=FS, board=None):
+    """F(駒の力の合計)の、打鍵のサンプル i0 のところに、アクションのノイズの響板を通す分と鍵の底の音を足す
+    (先触れは i0 より前から)。"""
+    for an in (action_force(f0, speed, fs, board), key_force(f0, speed, fs, board)):
+        if an is None:
+            continue
+        pre, y = an
+        a = i0 - pre
+        lo, hi = max(0, a), min(len(F), a + len(y))
+        if hi > lo:
+            F[lo:hi] += y[lo - a:hi - a]
+
+
+def add_action_noise(N, i0, f0, speed, fs=FS, board=None):
+    """N(アクションのノイズのステレオの合計 (n, 2))の、打鍵のサンプル i0 のところに足す(先触れは i0 より前から。
+    範囲の外は切る)。"""
+    an = action_noise(f0, speed, fs, board)
+    if an is None:
+        return
+    pre, y = an
+    a = i0 - pre
+    lo, hi = max(0, a), min(len(N), a + len(y))
+    if hi > lo:
+        N[lo:hi] += y[lo - a:hi - a]
+
+
+def action_audio(N, fs=FS, wet=0.3, room_size=1.0, **_):
+    """アクションのノイズ N(ステレオ、響板を通さない)に部屋の響きをかける(弦と同じ部屋。左右は別々に)。"""
+    if N is None or not np.any(N):
+        return None
+    room = _room_pair(fs, room_size)
+    out = np.array(N, dtype=np.float64)
+    if wet > 0:
+        e = np.sqrt(np.sum(out ** 2) / 2)
+        rv = np.stack([fftconvolve(out[:, c], room[:, c]) for c in range(2)], axis=1)
+        rv *= wet * e / (np.sqrt(np.sum(rv ** 2) / 2) + 1e-12)
+        pad = np.zeros((len(rv), 2))
+        pad[: len(out)] = out
+        out = pad + rv
+    return out
+
+
+def action_thump(n, speed, fs=FS, board=None, f0=None):
+    """打鍵の衝撃の低い力(長さ n、V4_THUMP)。アクションのノイズ(先触れつき)は action_noise で別に足す。
+    響板の版に thump がない(v3 まで)か speed が None なら None。"""
+    b_ = _board(board)
+    th = None if (b_ == "v1" or speed is None) else _spec(b_).get("thump")
+    if not th or n <= 0:
+        return None
+    amp, dur, ex = th
+    g = (max(float(speed), 0.0) / 2.26) ** ex
+    out = np.zeros(n)
+    L = max(3, int(dur * fs))
+    m = min(L, n)
+    out[:m] = (amp * g * np.hanning(L))[:m]
+    return out
+
+
+def bass_lp_cutoff(f0, fs=FS, board=None, speed=None):
+    """低音の弦の力にかけるローパスの遮断周波数 [Hz](V4_BASS_LP)。かけないなら None。
+    speed(ハンマーの速さ [m/s])を省くと mf(2.26 m/s)の値。"""
+    b_ = _board(board)
+    bl = None if (b_ == "v1" or f0 is None) else _spec(b_).get("bass_lp")
+    if not bl:
+        return None
+    K, fa, fb, a, q = bl
+    k = K * (fa / f0) ** a if f0 < fa else (K if f0 <= fb else K * (f0 / fb) ** 2)
+    fc = k * f0 * ((max(float(speed), 0.05) / 2.26) ** q if speed is not None else 1.0)
+    return fc if fc < min(8000.0, 0.4 * fs) else None
+
+
+def treble_lp(f0, fs=FS, board=None):
+    """高音の弦の力にかけるローパス (遮断 [Hz], 次数)(V4_TREBLE_LP)。かけないなら None。"""
+    b_ = _board(board)
+    tl = None if (b_ == "v1" or f0 is None) else _spec(b_).get("treble_lp")
+    if not tl or f0 < tl[2]:
+        return None
+    pts, order, _ = tl
+    if f0 >= pts[0][0]:
+        k = float(np.exp(np.interp(np.log(f0), np.log([f for f, _ in pts]), np.log([v for _, v in pts]))))
+    else:
+        k = pts[0][1] * (pts[0][0] / f0) ** 3
+    fc = k * f0
+    return (fc, int(order)) if fc < 0.45 * fs else None
+
+
+def bridge_coupling(x, f0, knock=None, fs=FS, board=None, speed=None):
     """1音ぶんの駒の力に、駒の位置による「低いモードとの結合の弱さ」をかける。
 
     高音の駒は響板の端に近く、低いモードの腹から外れている。f0 の半分より下
     (ハンマーが押している間の準静的な力 = ノック音)を knock_gain(f0, knock, board) 倍にする
     (knock の既定は 0.25)。和音を混ぜる前に1音ずつかけ、混ぜたものを to_audio に渡す使い方を想定。
     v1(既定): f0 が 150 Hz 以下なら何もしない。v2・v3: 倍率は knock_gain(v2 は低音で 1 より大きい)。
+    speed: ハンマーの速さ [m/s]。響板の版が v4 なら、打鍵の衝撃(action_thump)を足す(駒の位置によらない)。
+    v4 は低音・高音の弦の力にローパス(bass_lp_cutoff・treble_lp)をかけてから結合する。
     """
     x = np.asarray(x, dtype=np.float64)
     if f0 is None:
         return x
+    fc_lp = bass_lp_cutoff(f0, fs, board, speed)
+    if fc_lp is not None:
+        x = sosfilt(butter(2, fc_lp, "lowpass", fs=fs, output="sos"), x)
+    tl = treble_lp(f0, fs, board)
+    if tl is not None:
+        x = sosfilt(butter(tl[1], tl[0], "lowpass", fs=fs, output="sos"), x)
+    th = action_thump(len(x), speed, fs, board, f0)
     b_ = _board(board)
     if b_ == "v1" or _spec(b_)["knock"] is None:
         if f0 <= 150:
@@ -628,10 +1003,11 @@ def bridge_coupling(x, f0, knock=None, fs=FS, board=None):
     else:
         knock = knock_gain(f0, knock, b_)
         if knock == 1.0:
-            return x
+            return x if th is None else x + th
     fc = min(0.5 * f0, fs * 0.2)
     hp = sosfilt(butter(2, fc, "highpass", fs=fs, output="sos"), x)
-    return hp + knock * (x - hp)
+    y = hp + knock * (x - hp)
+    return y if th is None else y + th
 
 
 def to_audio(x, fs=FS, wet=0.3, room_size=1.0, lid=1.0, width=1.0, brightness=0.0,

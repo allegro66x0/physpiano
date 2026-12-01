@@ -58,9 +58,9 @@ export const ITEMS: Record<string, NumberItem> = {
 
 /** 選ぶ項目(tone の中。まだエンジンが読まないもの。§8.7「データ」) */
 export const CHOICES: Record<string, { key: string; def: string; options: string[]; toData: (s: string) => unknown }> = {
-  nonlinear: { key: "nonlinear", def: "soft", options: ["soft", "off", "tension", "long", "both"], toData: (s) => s },
-  tone_version: { key: "version", def: "4", options: ["4", "3", "2", "1"], toData: (s) => Number(s) },
-  board: { key: "board", def: "v3", options: ["v3", "v2", "v1"], toData: (s) => s },
+  nonlinear: { key: "nonlinear", def: "physical", options: ["physical", "soft", "off", "tension", "long", "both"], toData: (s) => s },
+  tone_version: { key: "version", def: "5", options: ["5", "4", "3", "2", "1"], toData: (s) => Number(s) },
+  board: { key: "board", def: "v4", options: ["v4", "v3", "v2", "v1"], toData: (s) => s },
 };
 
 /** 詳細(右から出る仕様書)の並び。試作 docs/mockups/instrument.html と同じ */

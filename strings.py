@@ -59,9 +59,24 @@ AFTER = 1.5
 HIGH_AFTER = 1.2  # 高い倍音(T60_high)の内部損失の伸ばし方(駒の質量で高域は駒損失が小さい)
 
 
+def two_stage_ratios(p, prompt: float | None = None) -> tuple[float, float]:
+    """二段減衰の (初期の T60 / T60_low, 余韻の T60 / T60_low)。
+    版 4 まで: (prompt か PROMPT, AFTER)。版 5(p.two_stage5): 音域ごとの params._PROMPT5・_AFTER5 で、
+    prompt(引数か p.prompt)は音域の値にかける倍率 prompt / PROMPT として効く(0.6 = 音域の値のまま)。
+    初期は余韻の 0.95 倍より短くする。"""
+    if prompt is None:
+        prompt = getattr(p, "prompt", None)
+    if getattr(p, "two_stage5", False):
+        from params import _AFTER5, _PROMPT5
+        af = _AFTER5(p.f0)
+        pr = _PROMPT5(p.f0) * (1.0 if prompt is None else float(prompt) / PROMPT)
+        return min(pr, 0.95 * af), af
+    return (PROMPT if prompt is None else float(prompt)), AFTER
+
+
 def internal_params(p: NoteParams) -> NoteParams:
     """弦の内部損失に使う T60(余韻の長さ)を入れた NoteParams。"""
-    T_low = AFTER * p.T60_low
+    T_low = two_stage_ratios(p)[1] * p.T60_low
     T_high = min(HIGH_AFTER * p.T60_high, 0.5 * T_low)
     return replace(p, T60_low=T_low, T60_high=T_high)
 
@@ -82,19 +97,20 @@ def default_bridge(f0: float, p: NoteParams | None = None, n_strings: int = 3,
              小さいほど R が小さく(駒が響板に速くエネルギーを渡す)、最初が速く減る。0 < prompt < AFTER
     """
     p = p or NoteParams(f0)
-    if prompt is None:
-        prompt = getattr(p, "prompt", None)
-    pr = PROMPT if prompt is None else float(prompt)
-    if not 0.0 < pr < AFTER:
-        raise ValueError(f"prompt は 0 より大きく AFTER ({AFTER}) より小さく: {pr}")
+    pr, af = two_stage_ratios(p, prompt)
+    if not 0.0 < pr < af:
+        raise ValueError(f"prompt は 0 より大きく余韻の比 ({af:.3g}) より小さく: {pr}")
     Z0 = 2.0 * p.m_s * f0
     T = p.T60_low
     if n_strings >= 2:
-        T_b = n_strings * T * (1.0 / (1.0 / pr - 1.0 / AFTER))  # = n·T(PROMPT=0.6, AFTER=1.5)
+        T_b = n_strings * T * (1.0 / (1.0 / pr - 1.0 / af))  # = n·T(版 4: PROMPT=0.6, AFTER=1.5)
     else:
-        T_b = 1.0 / (1.0 / T - 1.0 / (AFTER * T))
+        T_b = 1.0 / (1.0 / T - 1.0 / (af * T))
     R = 2.0 * f0 * Z0 * T_b / (3.0 * math.log(10))
     M = 0.2
+    if getattr(p, "two_stage5", False):
+        from params import _BRIDGE_M5
+        M = _BRIDGE_M5(f0)      # 版 5: 高音の駒を軽く(params._BRIDGE_M5)
     K = M * (2 * math.pi * 40.0) ** 2
     return Bridge(M=M, K=K, R=float(R))
 
@@ -282,6 +298,9 @@ def string_cents(p, n: int | None = None) -> list[float]:
     render_note と共鳴弦(sympathetic.build_bank)で同じものを使う。mistune = 1 なら unison_layout と同じ。"""
     m = float(getattr(p, "mistune", 1.0))
     dt = float(getattr(p, "detune", 1.0))
+    if getattr(p, "two_stage5", False):
+        from params import _DETUNE5
+        dt *= _DETUNE5(p.f0)      # 版 5: 高音のユニゾンを狭く(余韻の段が残るように)
     if n is None:
         ns = getattr(p, "n_strings", None)
         n = int(ns) if ns else None
@@ -800,9 +819,16 @@ LONG_GAIN_SOFT = 0.1
 # ファントム倍音が効くのは低音〜中低音なので、そこは残す
 LONG_FADE_SOFT = (220.0, 440.0)
 
+# "physical": 縦の重みを物理どおり(1)にし、音域の弱め方は "soft" と同じ(A3 まで全量、A4 から上はなし)。
+# 2026-12-02、低音を UAD Ravel(手元の音源)と比べると、倍音から外れた縦振動の山(A1 で 819・1233・1592 Hz など、基音の
+# 15〜17 倍の帯域)が基音と同じくらい強く鳴っていて、それが低音のクリアさ(「抜け」)だった。physpiano は "soft"(0.1)で
+# 13 dB ほど少なく、響板 v4 の低音のローパスがさらに消していた。重み 0.1・1.0・2.5 を聴き比べて 1.0 を選んだ
+# (2.5 は「音によって倍音が制御できていない」)。"soft" の 2026-11-27 の「強すぎる」は、高域を持ち上げる響板 v3 のとき
+LONG_GAIN_PHYSICAL = 1.0
+
 # 既定の非線形(render_note・render_performance の nonlinear="default" がこれになる)。
-# False にすると以前(2026-11-27 まで)の既定と同じオフ
-NONLINEAR = "soft"
+# False にすると以前(2026-11-27 まで)の既定と同じオフ。"soft" は 2026-11-27〜12-02 の既定
+NONLINEAR = "physical"
 
 
 def nonlinear_config(x):
@@ -810,7 +836,8 @@ def nonlinear_config(x):
     False / None / "off" … オフ(以前とビット単位で同じ)
     True / "both"        … 両方(張力の揺れ + 縦振動)
     "default"            … NONLINEAR(既定 "soft")
-    "soft"               … 両方、縦の重みを LONG_GAIN_SOFT(0.1)に弱め、LONG_FADE_SOFT で中高音(A4 から上)は縦なし(既定)
+    "soft"               … 両方、縦の重みを LONG_GAIN_SOFT(0.1)に弱め、LONG_FADE_SOFT で中高音(A4 から上)は縦なし
+    "physical"           … 両方、縦の重みは物理どおり(LONG_GAIN_PHYSICAL)、音域の弱め方は "soft" と同じ(既定)
     "long"               … 縦振動だけ(Bank & Sujbert。横の弦はオフとビット単位で同じ → ピッチグライドなし)
     "tension"            … 張力の揺れだけ(Kirchhoff–Carrier。ピッチグライドと 2 f_n、ファントム倍音はほぼなし)
     Nonlinear(...)       … そのまま"""
@@ -824,6 +851,8 @@ def nonlinear_config(x):
         return Nonlinear()
     if x == "soft":
         return Nonlinear(long_gain=LONG_GAIN_SOFT, long_fade=LONG_FADE_SOFT)
+    if x == "physical":
+        return Nonlinear(long_gain=LONG_GAIN_PHYSICAL, long_fade=LONG_FADE_SOFT)
     if x in ("long", "longitudinal"):
         return Nonlinear(tension=False)
     if x == "tension":
@@ -979,10 +1008,20 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     pi = internal_params(p)  # 弦の内部損失(余韻)
 
     # 全弦で共通の時間刻み(os は一番細かいものに合わせる)
-    os = max(tune_scheme(replace(pi, f0=p.f0 * 2 ** (c / 1200))).os for c in cents)
+    # 複弦の弦ごとの硬さ B のばらつき(NoteParams.b_spread。版 5)。同じ鍵の 2〜3 本でも B はわずかに違い、倍音 n のずれは
+    # n³ で効くので、倍音によってうなりが打ち消し合ったり強め合ったりする(実物は「ほとんど揺れない倍音」と「大きく揺れる
+    # 倍音」が入り混じる。すべての弦を同じ B にすると、どの倍音も同じようにうなって「弦の音そのまま」に聞こえた)
+    pis = [pi] * len(cents)
+    bs = float(getattr(p, "b_spread", 0.0) or 0.0)
+    if bs > 0 and len(cents) > 1:
+        rng_b = np.random.default_rng([int(round(1200 * math.log2(p.f0 / 440.0))) + 100000, 7])
+        u = rng_b.standard_normal(len(cents))
+        u -= u.mean()
+        pis = [replace(pi, B=pi.B * (1.0 + bs * float(v))) for v in u]
+    os = max(tune_scheme(replace(q, f0=p.f0 * 2 ** (c / 1200))).os for q, c in zip(pis, cents))
     nl_cfg = _with_long_fade(nonlinear_config(nonlinear), p.f0)
     top = _nl_top(nl_cfg)
-    schemes = [_tune_at(pi, fs, os, p.f0 * 2 ** (c / 1200), top) for c in cents]
+    schemes = [_tune_at(q, fs, os, p.f0 * 2 ** (c / 1200), top) for q, c in zip(pis, cents)]
     k = schemes[0].k
     nsteps = int(duration * fs) * os
     rel_step = nsteps + 1 if hold is None else int(hold * fs) * os

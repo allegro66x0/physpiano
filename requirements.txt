@@ -2,6 +2,7 @@
 numpy>=1.26,<2.2
 scipy>=1.11
 numba>=0.59
-matplotlib>=3.6   # analyze.py の図だけで使う
+matplotlib>=3.6   # analyze.py・ruler.py の図だけで使う
+soundfile>=0.12   # ruler.py が参考の録音(FLAC)を読む
 aiohttp>=3.9      # engine/(python -m engine)の HTTP + WebSocket
 sounddevice>=0.4  # engine/ のスタンドアロン再生
