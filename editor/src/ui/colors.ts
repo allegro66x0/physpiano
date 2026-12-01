@@ -14,6 +14,8 @@ interface Palette {
   hair: string;
   faint: string;
   shade: string;
+  /** ピアノロールの黒鍵の行(白鍵の行 = case とはっきり分ける) */
+  blackRow: string;
   red: string;
   text: string;
   dim: string;
@@ -28,6 +30,7 @@ const PALETTES: Record<Theme, Palette> = {
     hair: "#c4c4c1",
     faint: "#e0e0dd",
     shade: "#f1f1ef",
+    blackRow: "#e1e1de",
     red: "#d71921",
     text: "#161616",
     dim: "#8a8a87",
@@ -40,6 +43,7 @@ const PALETTES: Record<Theme, Palette> = {
     hair: "#353535",
     faint: "#202020",
     shade: "#151515",
+    blackRow: "#1d1d1d",
     red: "#e5232b",
     text: "#e8e8e6",
     dim: "#7c7c7a",
@@ -90,7 +94,7 @@ function build(p: Palette) {
     bg: p.bg,
     case: p.case,
     gridBg: p.case,
-    gridBgBlack: p.shade,
+    gridBgBlack: p.blackRow,
     rowLine: p.faint,
     octaveLine: p.hair,
     barLine: p.line,

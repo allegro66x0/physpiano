@@ -1410,8 +1410,6 @@ button.play {
   position: absolute;
   z-index: 7;
   min-width: 160px;
-  max-height: 260px;
-  overflow-y: auto;
   background: var(--case);
   border: 1px solid var(--hair);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
@@ -1434,6 +1432,9 @@ button.play {
 .peek-menu button.danger {
   color: var(--red);
   border-bottom: 1px solid var(--faint);
+}
+.peek-menu-grid {
+  display: grid;
 }
 .peek-menu-h {
   padding: 4px 12px 5px;

@@ -60,16 +60,28 @@ interface LaneState {
   lanes: LaneKind[];
   open: boolean;
   bendRange: number;
+  /** レーンごとの高さ [px](上の縁をドラッグで変える) */
+  heights: Partial<Record<LaneKind, number>>;
 }
 
+export const LANE_H_DEFAULT = 62;
+export const LANE_H_MIN = 36;
+export const LANE_H_MAX = 480;
+
 function loadLanes(): LaneState {
-  const def: LaneState = { lanes: ["velocity", "sustain"], open: true, bendRange: 200 };
+  const def: LaneState = { lanes: ["velocity", "sustain"], open: true, bendRange: 200, heights: {} };
   try {
     const j = JSON.parse(localStorage.getItem(LANES_KEY) ?? "null") as Partial<LaneState> | null;
     if (!j) return def;
     const kinds = new Set(LANE_KINDS.map((k) => k.kind));
     const lanes = Array.isArray(j.lanes) ? [...new Set(j.lanes.filter((k): k is LaneKind => kinds.has(k as LaneKind)))] : def.lanes;
-    return { lanes, open: j.open !== false, bendRange: j.bendRange === 1200 ? 1200 : 200 };
+    const heights: Partial<Record<LaneKind, number>> = {};
+    for (const [k, v] of Object.entries(j.heights ?? {})) {
+      if (kinds.has(k as LaneKind) && typeof v === "number" && Number.isFinite(v)) {
+        heights[k as LaneKind] = Math.min(LANE_H_MAX, Math.max(LANE_H_MIN, Math.round(v)));
+      }
+    }
+    return { lanes, open: j.open !== false, bendRange: j.bendRange === 1200 ? 1200 : 200, heights };
   } catch {
     return def;
   }
@@ -111,8 +123,8 @@ export class EditorStore {
   snap: Snap = this.snapNote * TUPLET_FACTOR[this.tuplet];
   /** 吸着をオフにする前の刻み(E でオンに戻すとき使う) */
   lastSnap: Exclude<Snap, null> = this.snapNote * TUPLET_FACTOR[this.tuplet];
-  defaultLen = 1;
-  defaultVel = 80;
+  /** クリックで置く音符の強さ(前に触った音符からは引き継がない) */
+  readonly defaultVel = 80;
   keys: KeyInfo[] = [];
   status: StatusView = { rev: -1, notes: {}, coverage: [], pending: 0, eta_s: null };
   conn: ConnState = "connecting";
@@ -390,7 +402,6 @@ export class EditorStore {
     const sel = this.selectedNotes();
     if (sel.length === 0) return;
     const vel = clampVel(v);
-    this.defaultVel = vel;
     this.apply(upsertNotes(this.project, sel.map((n) => (n.vel === vel ? n : { ...n, vel }))));
   }
 
@@ -399,7 +410,6 @@ export class EditorStore {
     const sel = this.selectedNotes();
     if (sel.length === 0) return;
     this.apply(upsertNotes(this.project, sel.map((n) => ({ ...n, vel: clampVel(n.vel + d) }))));
-    this.defaultVel = clampVel(sel[0].vel + d);
   }
 
   // ------------------------------------------------------------ 下のレーン(画面の中の設定。覚えておく)
@@ -455,6 +465,17 @@ export class EditorStore {
 
   setBendRange(r: number): void {
     this.setLanes({ bendRange: r === 1200 ? 1200 : 200 });
+  }
+
+  /** そのレーンの高さ [px] */
+  laneHeight(kind: LaneKind): number {
+    return this.laneState.heights[kind] ?? LANE_H_DEFAULT;
+  }
+
+  setLaneHeight(kind: LaneKind, h: number): void {
+    const v = Math.min(LANE_H_MAX, Math.max(LANE_H_MIN, Math.round(h)));
+    if (v === this.laneHeight(kind)) return;
+    this.setLanes({ heights: { ...this.laneState.heights, [kind]: v } });
   }
 
   /** 下の帯の読み出し(ピアノロールでマウスの下にあるもの) */

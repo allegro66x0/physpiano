@@ -129,7 +129,20 @@ def test_validate():
     _expect(_single([[0]]))
     _expect(_single([[0, 1, 2]]))
     _expect(_single([[2, 0], [1, 50]]), "/bend/1/0")
-    compile_project(_single([[0, -1200], [1, 1200], [1, 0]]))   # 同じ拍は後が勝つ(形としてはよい)
+    compile_project(_single([[0, -1200], [1, 1200], [1, 0]]))   # 同じ拍の 2 点はその拍で飛ぶ(形としてはよい)
+
+
+def test_step_pairs():
+    """同じ拍に 2 点 = その拍で垂直に飛ぶ。3 点以上は最初と最後。§8.10"""
+    from engine.project import TempoMap, _step_pairs, bend_seconds
+    assert _step_pairs([[1, 0], [0, 5], [1, 100], [1, 200]]) == [(0.0, 5.0), (1.0, 0.0), (1.0, 200.0)]
+    tm = TempoMap([{"beat": 0, "bpm": 60}])
+    pts = bend_seconds([[0, 0], [2, 0], [2, 1200], [4, 1200]], tm)
+    secs = np.array([t for t, _ in pts])
+    assert np.all(np.diff(secs) > 0), secs
+    c = np.interp([1.9, 1.99999, 2.0, 2.1, 3], secs, [v for _, v in pts])
+    assert abs(c[0]) < 1e-6 and abs(c[1]) < 1e-3, c
+    assert abs(c[2] - 1200) < 1e-6 and abs(c[3] - 1200) < 1e-6 and abs(c[4] - 1200) < 1e-6, c
 
 
 def test_cache_hit_on_bend_change():

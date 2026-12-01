@@ -9,6 +9,8 @@ import { rowStringOf } from "../../model/pitchGrid";
 import type { EditorStore } from "../../store";
 
 const H = 118;
+/** 右クリックの一覧の 1 列の幅 [px] */
+const MENU_COL_W = 150;
 const HEAD = 24;
 const PAD = 18;
 const STRIKE = 1 / 8.6;
@@ -174,6 +176,10 @@ export function StringPeek({ store, left, top, width }: { store: EditorStore; le
   };
 
   const menuItem = menu?.item ? items.find((it) => it.id === menu.item) : null;
+  // 一覧はスクロールさせずに全部見せる(Ctrl を押したままなので、ホイールは使わせない)。1 列 7 個までで列を増やす
+  const names = objectNames(doc).filter((name) => resolvePreset(name, doc));
+  const cols = Math.max(1, Math.ceil(names.length / 7));
+  const menuW = cols * MENU_COL_W + 2;
   return (
     <div className="peek" style={{ left, top, width }} onPointerDown={(e) => e.stopPropagation()}>
       <svg
@@ -239,7 +245,11 @@ export function StringPeek({ store, left, top, width }: { store: EditorStore; le
         Prep ↗
       </button>
       {menu ? (
-        <div className="peek-menu" style={{ left: Math.min(menu.x, width - 170), top: Math.min(menu.y, H - 10) }} onPointerDown={(e) => e.stopPropagation()}>
+        <div
+          className="peek-menu"
+          style={{ left: Math.max(0, Math.min(menu.x, width - menuW)), top: Math.min(menu.y, H - 10), width: menuW }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
           {menuItem ? (
             <button className="danger" onClick={() => remove(menuItem.id)}>
               Remove
@@ -247,9 +257,9 @@ export function StringPeek({ store, left, top, width }: { store: EditorStore; le
           ) : (
             <div className="peek-menu-h">{menu.strings === "all" ? "All strings" : `String ${menu.strings[0]}`} · {menu.pos.toFixed(2)}</div>
           )}
-          {objectNames(doc).map((name) => {
-            const r = resolvePreset(name, doc);
-            if (!r) return null;
+          <div className="peek-menu-grid" style={{ gridTemplateColumns: `repeat(${cols}, ${MENU_COL_W}px)` }}>
+          {names.map((name) => {
+            const r = resolvePreset(name, doc)!;
             return (
               <button key={name} title={r.note} className={menuItem?.object === name ? "on" : ""} onClick={() => place(name, menu)}>
                 <svg width="12" height="12" viewBox="-6 -6 12 12" aria-hidden="true">
@@ -261,6 +271,7 @@ export function StringPeek({ store, left, top, width }: { store: EditorStore; le
               </button>
             );
           })}
+          </div>
         </div>
       ) : null}
     </div>

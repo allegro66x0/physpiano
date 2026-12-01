@@ -305,10 +305,28 @@ def pedal_value(points, beat: float) -> float:
     return 0.0 if i < 0 else float(pts[i][1])
 
 
+def _step_pairs(points):
+    """ピッチベンドの点: 拍で安定ソートし、同じ拍の点は並びの最初と最後の 2 つを残す(3 つ以上なら間は捨てる)。
+    同じ拍の 2 点 = その拍で値が飛ぶ(最初 = 左から来る値、最後 = 右へ出る値。§8.10)。"""
+    pts = sorted(((float(b), float(v)) for b, v in points), key=lambda e: e[0])
+    out = []
+    for b, v in pts:
+        if len(out) >= 2 and out[-1][0] == b and out[-2][0] == b:
+            out[-1] = (b, v)
+        else:
+            out.append((b, v))
+    return out
+
+
 def bend_seconds(points, tm: TempoMap):
-    """ピッチベンド [拍, セント] → ((秒, セント), ...)。同じ拍は後の点が勝つ。全部 0 なら ()(ベンドなしと同じ)。
-    点と点の間は直線、最初の点より前は最初の値、最後の点より後は最後の値(np.interp と同じ)。"""
-    pts = tuple((tm.sec(b), float(v)) for b, v in _last_wins(points or []))
+    """ピッチベンド [拍, セント] → ((秒, セント), ...)。全部 0 なら ()(ベンドなしと同じ)。
+    点と点の間は直線、最初の点より前は最初の値、最後の点より後は最後の値(np.interp と同じ)。
+    同じ拍の 2 点はその拍で値が飛ぶ(左の点をほんの少し(1e-7 秒)前にずらして、np.interp の x を増える並びにする)。"""
+    pts = [(tm.sec(b), v) for b, v in _step_pairs(points or [])]
+    for i in range(1, len(pts)):
+        if pts[i][0] <= pts[i - 1][0]:
+            pts[i - 1] = (pts[i][0] - 1e-7, pts[i - 1][1])
+    pts = tuple(pts)
     return pts if any(v != 0.0 for _, v in pts) else ()
 
 

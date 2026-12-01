@@ -23,11 +23,11 @@ import {
   setTempoPoint,
   validMeterPart,
 } from "../model/timeline";
-import { KEY_MAX, KEY_MIN, type Note, type PedalName, type Project } from "../model/types";
-import { bendAt, eraseBend, paintBend, setBend } from "../model/bend";
+import { KEY_MAX, KEY_MIN, type BendPoint, type Note, type PedalName, type Project } from "../model/types";
+import { addBendPoint, bendAt, cleanBend, deleteBendPoint, eraseBend, moveBendPoint, setBend } from "../model/bend";
 import { keyPitch, notePitch, noteStringOf, placePitch, snapPitch, stringAt } from "../model/pitchGrid";
 import type { KeyInfo, NoteState } from "../engine/messages";
-import type { EditorStore, LaneKind } from "../store";
+import { LANE_H_DEFAULT, type EditorStore, type LaneKind } from "../store";
 import { COVERAGE_STYLES, NOTE_STYLES, PIX_FONT, UI } from "./colors";
 
 export const LEFT = 172;
@@ -45,11 +45,11 @@ const TEMPO_H = 46;
 const TOP = TEMPO_Y + TEMPO_H;
 const TEMPO_PAD = 7;
 const TEMPO_HIT = 6;
-/** 下のレーン(強さ・ペダル・ピッチベンド)。上に出し入れの帯(LANE_BAR_H)、レーンは 1 本 LANE_H */
+/** 下のレーン(強さ・ペダル・ピッチベンド)。上に出し入れの帯(LANE_BAR_H)。レーンの高さはレーンごと(store.laneHeight)*/
 const LANE_BAR_H = 24;
-const LANE_H = 62;
 /** ピッチベンドを塗るときの点の間隔(拍) */
-const BEND_STEP = 1 / 16;
+/** ピッチベンドの点をつかめる距離 [px] */
+const BEND_HIT = 6;
 const SEP = 4;
 /** 行の高さの既定(Ctrl+ホイールで 6〜40 px) */
 const ROW_H_DEFAULT = 14;
@@ -58,7 +58,9 @@ const EDGE_PX = 6;
 type Drag =
   | { kind: "create"; base: Project; note: Note; x0: number; moved: boolean }
   | { kind: "move"; base: Project; anchor: Note; orig: Note[]; beat0: number; y0: number; x0: number; lastPitch: number; moved: boolean; clickedSelected: boolean }
-  | { kind: "resize"; base: Project; anchor: Note; orig: Note[]; beat0: number }
+  | { kind: "resize"; base: Project; anchor: Note; orig: Note[]; beat0: number; x0: number; moved: boolean }
+  /** レーンの上の縁をドラッグして高さを変える */
+  | { kind: "laneSize"; lane: LaneKind; y0: number; h0: number }
   | { kind: "select"; x0: number; y0: number; x1: number; y1: number; base: Set<string>; right?: boolean; hit?: string | null }
   /** 強さの棒をドラッグ(group の強さを、つかんだ棒の動いた分だけ変える) */
   | { kind: "vel"; base: Project; top: number; group: Note[]; v0: number }
@@ -66,7 +68,10 @@ type Drag =
   | { kind: "loop"; b0: number; moved: boolean }
   | { kind: "pedal"; base: Project; name: PedalName; top: number; b0: number; x0: number; erase: boolean; moved: boolean }
   /** ピッチベンドを塗る(右ボタンは消す)。painted = 塗った点(拍 → セント) */
-  | { kind: "bend"; base: Project; top: number; range: number; erase: boolean; painted: Map<number, number>; lo: number; hi: number; lastBeat: number; lastV: number }
+  /** ピッチベンドの点を動かす(置いたばかりの点も)。pts = つかんだときの並び、index = 動かす点 */
+  | { kind: "bendPt"; base: Project; pts: BendPoint[]; index: number; top: number; range: number; x0: number; y0: number; moved: boolean }
+  /** ピッチベンドを右ドラッグで消す([lo, hi] の点を消す) */
+  | { kind: "bendErase"; base: Project; b0: number }
   | { kind: "seek" }
   /** テンポの点を動かす(beat 0 の点と、段の横線をつかんだときは bpm だけ) */
   | { kind: "tempo"; base: Project; beat: number; bpm0: number; x0: number; y0: number; lockBeat: boolean; moved: boolean; range: [number, number] }
@@ -167,7 +172,8 @@ export class RollController {
 
   /** 下のレーンの高さの合計(しまっていれば 0) */
   private get lanesH(): number {
-    return this.store.lanesOpen ? this.store.lanes.length * (LANE_H + SEP) : 0;
+    if (!this.store.lanesOpen) return 0;
+    return this.store.lanes.reduce((s, k) => s + this.store.laneHeight(k) + SEP, 0);
   }
   private get gridBottom(): number {
     return this.h - this.lanesH - LANE_BAR_H;
@@ -177,17 +183,28 @@ export class RollController {
     return this.gridBottom;
   }
   /** 出ているレーンの位置(上から)。画面の左の列のプルダウン・ボタンもこれに合わせて置く */
-  laneLayout(): { i: number; kind: LaneKind; top: number }[] {
+  laneLayout(): { i: number; kind: LaneKind; top: number; h: number }[] {
     if (!this.store.lanesOpen) return [];
-    const t0 = this.gridBottom + LANE_BAR_H;
-    return this.store.lanes.map((kind, i) => ({ i, kind, top: t0 + i * (LANE_H + SEP) }));
+    let t = this.gridBottom + LANE_BAR_H;
+    return this.store.lanes.map((kind, i) => {
+      const h = this.store.laneHeight(kind);
+      const l = { i, kind, top: t, h };
+      t += h + SEP;
+      return l;
+    });
   }
-  private laneAt(y: number): { i: number; kind: LaneKind; top: number } | null {
-    return this.laneLayout().find((l) => y >= l.top && y < l.top + LANE_H) ?? null;
+  private laneAt(y: number): { i: number; kind: LaneKind; top: number; h: number } | null {
+    return this.laneLayout().find((l) => y >= l.top + 3 && y < l.top + l.h) ?? null;
+  }
+  /** 高さを変えるつまみ(レーンの上の縁とその上のすき間)の上なら、そのレーン。レーンは下から積むので、上の縁を上へ引くと高くなる */
+  private laneEdgeAt(y: number): { kind: LaneKind; h: number } | null {
+    const l = this.laneLayout().find((l) => y >= l.top - SEP - 1 && y < l.top + 3);
+    return l ? { kind: l.kind, h: l.h } : null;
   }
   /** レーンの中で値を描く範囲 [上, 下] */
   private laneInner(top: number): [number, number] {
-    return [top + 7, top + LANE_H - 5];
+    const l = this.laneLayout().find((l) => l.top === top);
+    return [top + 7, top + (l?.h ?? LANE_H_DEFAULT) - 5];
   }
   private velOfY(y: number, top: number): number {
     const [t, b] = this.laneInner(top);
@@ -288,8 +305,9 @@ export class RollController {
     return this.store.snap;
   }
 
-  private minLen(): number {
-    return this.store.snap ?? 1 / 16;
+  /** クリックで置く音符の長さ: 吸着の刻み(グリッドの最小単位)。吸着がオフなら 16 分。前の音符の長さは引き継がない */
+  private placeLen(): number {
+    return this.store.snap ?? 1 / 4;
   }
 
   private snap(beat: number, mode: "round" | "floor" | "ceil" = "round"): number {
@@ -384,6 +402,12 @@ export class RollController {
       if (!store.playing) store.seek(this.snap(this.beatOf(x)));
       return;
     }
+    // レーンの上の縁: 上下にドラッグで高さを変える(鍵盤の列の下でも)
+    const edge = this.laneEdgeAt(y);
+    if (edge) {
+      this.drag = { kind: "laneSize", lane: edge.kind, y0: y, h0: edge.h };
+      return;
+    }
     // 下のレーン
     const lane = x >= LEFT ? this.laneAt(y) : null;
     if (y >= this.gridBottom && !lane) return; // 出し入れの帯・レーンの間・左の列
@@ -413,16 +437,34 @@ export class RollController {
       this.applyPedal(x, y);
       return;
     }
-    // ピッチベンドのレーン: ドラッグで曲線を塗る。右ドラッグで消す
+    // ピッチベンドのレーン: 点を置いて直線でつなぐ。クリックで点を足し(そのままドラッグで動かせる)、点をドラッグで動かす。
+    // 点がある拍にもう 1 つ足すと 2 点になり、その拍で垂直に飛ぶ。右クリックで点を消す。右ドラッグで範囲の点を消す
     if (lane && lane.kind === "bend") {
+      const pts = cleanBend(project.bend ?? []);
+      const hitI = this.hitBendPoint(x, y, lane.top);
+      if (e.button === 2) {
+        store.beginGesture();
+        if (hitI !== null) {
+          store.apply(setBend(project, deleteBendPoint(pts, hitI)));
+          store.endGesture();
+          return;
+        }
+        this.drag = { kind: "bendErase", base: project, b0: Math.max(0, this.beatOf(x)) };
+        return;
+      }
+      const range = store.bendRange;
       store.beginGesture();
-      const b = Math.max(0, Math.round(this.beatOf(x) / BEND_STEP) * BEND_STEP);
-      const v = this.bendOfY(y, lane.top, store.bendRange);
-      this.drag = {
-        kind: "bend", base: project, top: lane.top, range: store.bendRange, erase: e.button === 2,
-        painted: new Map([[b, v]]), lo: b, hi: b, lastBeat: b, lastV: v,
-      };
-      this.applyBend();
+      if (hitI !== null) {
+        this.drag = { kind: "bendPt", base: project, pts, index: hitI, top: lane.top, range, x0: x, y0: y, moved: false };
+        return;
+      }
+      const added = addBendPoint(pts, this.bendBeat(x, e.altKey), this.bendOfY(y, lane.top, range));
+      if (!added) {
+        store.endGesture();
+        return;
+      }
+      store.apply(setBend(project, added.pts));
+      this.drag = { kind: "bendPt", base: project, pts: added.pts, index: added.index, top: lane.top, range, x0: x, y0: y, moved: true };
       return;
     }
     // 鍵盤: 試聴。Ctrl + クリックはその鍵の仕込みを PREP のタブで開く
@@ -466,13 +508,12 @@ export class RollController {
       const orig = project.notes.filter((m) => sel.has(m.id));
       store.beginGesture();
       if (hit.edge) {
-        this.drag = { kind: "resize", base: project, anchor: n, orig, beat0: this.beatOf(x) };
+        this.drag = { kind: "resize", base: project, anchor: n, orig, beat0: this.beatOf(x), x0: x, moved: false };
       } else {
         this.drag = {
           kind: "move", base: project, anchor: n, orig, beat0: this.beatOf(x), x0: x, y0: y,
           lastPitch: notePitch(n, store.pitchCtx), moved: false, clickedSelected: wasSelected && !additive,
         };
-        store.defaultVel = n.vel;
         store.audition(n);
       }
       return;
@@ -486,11 +527,12 @@ export class RollController {
     // 何もないところ: 音符を足す(縦は置ける高さに吸着。Alt で 1 ¢ 刻み)
     const beat = Math.max(0, this.snap(this.beatOf(x), "floor"));
     const pitch = this.pitchAt(y, e.altKey);
-    const at = placePitch(pitch, { beat, len: store.defaultLen }, project.notes, store.pitchCtx);
+    const len = this.placeLen();
+    const at = placePitch(pitch, { beat, len }, project.notes, store.pitchCtx);
     const note: Note = {
       id: nextNoteId(project.notes),
       beat,
-      len: store.defaultLen,
+      len,
       key: at.key,
       cents: at.cents,
       vel: store.defaultVel,
@@ -513,27 +555,29 @@ export class RollController {
     }
     if (d.kind === "move" || d.kind === "create" || d.kind === "resize") this.updateReadout(x, y, e.altKey);
     switch (d.kind) {
+      case "laneSize": {
+        // 譜面が狭くなりすぎないように(譜面は 80 px は残す)
+        const room = this.gridBottom - TOP - 80;
+        store.setLaneHeight(d.lane, Math.min(d.h0 + (d.y0 - y), store.laneHeight(d.lane) + room));
+        break;
+      }
       case "seek":
         if (!store.playing) store.seek(this.snap(this.beatOf(x)));
         break;
       case "vel":
         this.applyVel(y);
         break;
-      case "bend": {
-        const b = Math.max(0, Math.round(this.beatOf(x) / BEND_STEP) * BEND_STEP);
-        const v = this.bendOfY(y, d.top, d.range);
-        // 前の位置から今の位置まで、間の点を直線で埋める(速く動かしても途切れない)
-        const n = Math.round(Math.abs(b - d.lastBeat) / BEND_STEP);
-        for (let i = 1; i <= n; i++) {
-          const bb = d.lastBeat + Math.sign(b - d.lastBeat) * i * BEND_STEP;
-          d.painted.set(Math.round(bb * 1e6) / 1e6, Math.round(d.lastV + ((v - d.lastV) * i) / n));
-        }
-        d.painted.set(b, v);
-        d.lo = Math.min(d.lo, b);
-        d.hi = Math.max(d.hi, b);
-        d.lastBeat = b;
-        d.lastV = v;
-        this.applyBend();
+      case "bendPt": {
+        if (!d.moved && Math.abs(x - d.x0) <= 2 && Math.abs(y - d.y0) <= 2) break;
+        d.moved = true;
+        const step = this.snapStep() ?? 1 / 64;
+        const next = moveBendPoint(d.pts, d.index, this.bendBeat(x, e.altKey), this.bendOfY(y, d.top, d.range), step);
+        store.apply(setBend(d.base, next));
+        break;
+      }
+      case "bendErase": {
+        const b = Math.max(0, this.beatOf(x));
+        store.apply(setBend(d.base, eraseBend(d.base.bend ?? [], Math.min(d.b0, b), Math.max(d.b0, b))));
         break;
       }
       case "loop": {
@@ -576,7 +620,7 @@ export class RollController {
         if (Math.abs(x - d.x0) > 4) d.moved = true;
         if (!d.moved) break;
         const end = this.snap(this.beatOf(x), "ceil");
-        const len = Math.max(this.minLen(), end - d.note.beat);
+        const len = Math.max(d.note.len, end - d.note.beat);
         store.apply(upsertNotes(d.base, [{ ...d.note, len }]));
         break;
       }
@@ -620,14 +664,24 @@ export class RollController {
         break;
       }
       case "resize": {
+        // 3 px 動かすまでは変えない(つかんだだけで長さが跳ばないように)
+        if (!d.moved && Math.abs(x - d.x0) <= 3) break;
+        d.moved = true;
         const raw = this.beatOf(x) - d.beat0;
         const endRaw = d.anchor.beat + d.anchor.len + raw;
-        const end = this.snapStep() === null ? endRaw : this.snap(endRaw);
-        const newLen = Math.max(this.minLen(), end - d.anchor.beat);
+        const step = this.snapStep();
+        let newLen: number;
+        if (step === null) newLen = Math.max(1 / 64, endRaw - d.anchor.beat);
+        else {
+          // 終わりはグリッドの線に吸着。始まりが線の間(今の刻みより細かい位置)にあっても、
+          // 始まりより後の最初の線までは縮められる(刻みより短くなってよい)
+          const first = this.snap(d.anchor.beat + 1e-6, "ceil");
+          const end = Math.max(first, this.snap(endRaw));
+          newLen = end - d.anchor.beat;
+        }
         const dl = newLen - d.anchor.len;
-        const changed = d.orig.map((n) => ({ ...n, len: Math.max(this.minLen(), n.len + dl) }));
+        const changed = d.orig.map((n) => ({ ...n, len: Math.max(Math.min(n.len, 1 / 64), n.len + dl, 1 / 64) }));
         store.apply(upsertNotes(d.base, changed));
-        store.defaultLen = newLen;
         break;
       }
       case "select": {
@@ -662,12 +716,11 @@ export class RollController {
         if (store.playing) store.seek(this.snap(this.beatOf(x)));
         break;
       }
-      case "create": {
-        const cur = store.project.notes.find((n) => n.id === d.note.id);
-        if (d.moved && cur) store.defaultLen = cur.len;
+      case "create":
         store.endGesture();
         break;
-      }
+      case "laneSize":
+        break;
       case "move":
         // 複数選んだうちの1つをクリックしただけなら、それだけを選ぶ
         if (!d.moved && d.clickedSelected && store.selection.size > 1) store.setSelection([d.anchor.id]);
@@ -676,7 +729,8 @@ export class RollController {
       case "resize":
       case "pedal":
       case "vel":
-      case "bend":
+      case "bendPt":
+      case "bendErase":
         store.endGesture();
         break;
       case "tempo":
@@ -706,7 +760,7 @@ export class RollController {
 
   private onCancel = (): void => {
     const d = this.drag;
-    if (d && d.kind !== "select" && d.kind !== "seek" && d.kind !== "loop" && !(d.kind === "meter" && d.isNew)) this.store.endGesture();
+    if (d && d.kind !== "select" && d.kind !== "seek" && d.kind !== "loop" && d.kind !== "laneSize" && !(d.kind === "meter" && d.isNew)) this.store.endGesture();
     this.drag = null;
     this.tempoRange = null;
     this.dirty = true;
@@ -987,12 +1041,27 @@ export class RollController {
     );
   }
 
-  private applyBend(): void {
-    const d = this.drag;
-    if (!d || d.kind !== "bend") return;
-    const base = d.base.bend ?? [];
-    const pts = d.erase ? eraseBend(base, d.lo, d.hi) : paintBend(base, d.painted, d.lo, d.hi);
-    this.store.apply(setBend(d.base, pts));
+  /** ピッチベンドの点の拍: 吸着の刻みに(Alt で外して 1/64 拍) */
+  private bendBeat(x: number, free: boolean): number {
+    const b = Math.max(0, this.beatOf(x));
+    if (free || this.snapStep() === null) return Math.round(b * 64) / 64;
+    return Math.max(0, this.snap(b));
+  }
+
+  /** ピッチベンドのレーンで (x, y) に一番近い点の番号(BEND_HIT px より遠ければ null)。2 点の拍では上下で近いほう */
+  private hitBendPoint(x: number, y: number, top: number): number | null {
+    const pts = cleanBend(this.store.project.bend ?? []);
+    const range = this.store.bendRange;
+    let best: number | null = null;
+    let bd = BEND_HIT;
+    pts.forEach(([b, v], i) => {
+      const d = Math.hypot(this.xOf(b) - x, this.yOfBend(v, top, range) - y);
+      if (d <= bd) {
+        bd = d;
+        best = i;
+      }
+    });
+    return best;
   }
 
   private applyVel(y: number): void {
@@ -1002,7 +1071,6 @@ export class RollController {
     const dv = v - d.v0;
     const changed = d.group.map((n) => ({ ...n, vel: Math.min(127, Math.max(1, Math.round(n.vel + dv))) }));
     this.store.apply(upsertNotes(d.base, changed));
-    this.store.defaultVel = v;
   }
 
   private applyPedal(x: number, y: number): void {
@@ -1070,14 +1138,15 @@ export class RollController {
 
   private updateCursor(x: number, y: number): void {
     let c = "default";
-    if (y >= METER_Y && y < TEMPO_Y && x >= LEFT) c = this.hitMeter(x) ? "ew-resize" : "pointer";
+    if (y >= this.gridBottom && this.laneEdgeAt(y)) c = "row-resize";
+    else if (y >= METER_Y && y < TEMPO_Y && x >= LEFT) c = this.hitMeter(x) ? "ew-resize" : "pointer";
     else if (y >= TEMPO_Y && y < TOP && x >= LEFT) {
       const hit = this.hitTempo(x, y);
       c = !hit ? "copy" : hit.kind === "segment" || hit.beat === 0 ? "ns-resize" : "move";
     } else if (y < TOP && x >= LEFT) c = "pointer";
     else if (y >= this.gridBottom && x >= LEFT) {
       const ln = this.laneAt(y);
-      c = !ln ? "default" : ln.kind === "velocity" ? "ns-resize" : "crosshair";
+      c = !ln ? "default" : ln.kind === "velocity" ? "ns-resize" : ln.kind === "bend" ? (this.hitBendPoint(x, y, ln.top) ? "move" : "copy") : "crosshair";
     }
     else if (x < LEFT) c = "pointer";
     else {
@@ -1413,13 +1482,18 @@ export class RollController {
    * 置ける高さの格子。pitch_grid(24・19 平均律など)は、行の真ん中にない高さに点線を引く(24 平均律なら行の境目)。
    * 鍵ごとに調律している音律(純正律など)は、鍵の高さが真ん中からずれている行の左端に短い印。
    */
+  /**
+   * 12 音でない音律のしるし: 格子の音律(24・19 平均律など)では何も描かない(点線は見にくいので出さない。
+   * 鍵の間の高さは置いた音符と左の鍵盤で分かる)。12 音の音律では、12 平均律からずれた鍵の左端に赤い短い線
+   */
   private drawPitchGrid(y0: number, y1: number): void {
-    const { ctx, w } = this;
+    const { ctx } = this;
     const pc = this.store.pitchCtx;
+    if (pc.gridMode) return;
     const pLo = this.pitchOfY(y1) - 1;
     const pHi = this.pitchOfY(y0) + 1;
     ctx.save();
-    ctx.strokeStyle = pc.gridMode ? UI.barLine : UI.red;
+    ctx.strokeStyle = UI.red;
     ctx.lineWidth = 1;
     for (const p of pc.grid) {
       if (p < pLo || p > pHi) continue;
@@ -1427,14 +1501,8 @@ export class RollController {
       if (Math.abs(off) < 0.005) continue;
       const y = Math.round(this.yOfPitch(p)) + 0.5;
       ctx.beginPath();
-      if (pc.gridMode) {
-        ctx.setLineDash([2, 3]);
-        ctx.moveTo(LEFT, y);
-        ctx.lineTo(w, y);
-      } else {
-        ctx.moveTo(LEFT, y);
-        ctx.lineTo(LEFT + 10, y);
-      }
+      ctx.moveTo(LEFT, y);
+      ctx.lineTo(LEFT + 10, y);
       ctx.stroke();
     }
     ctx.restore();
@@ -1455,17 +1523,17 @@ export class RollController {
     for (const l of this.laneLayout()) {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(LEFT, l.top, w - LEFT, LANE_H);
+      ctx.rect(LEFT, l.top, w - LEFT, l.h);
       ctx.clip();
       ctx.fillStyle = UI.pedalBg;
-      ctx.fillRect(LEFT, l.top, w - LEFT, LANE_H);
-      this.drawVLines(lines, l.top, l.top + LANE_H);
+      ctx.fillRect(LEFT, l.top, w - LEFT, l.h);
+      this.drawVLines(lines, l.top, l.top + l.h);
       if (l.kind === "velocity") this.drawVelLane(l.top);
       else if (l.kind === "bend") this.drawBendLane(l.top, at);
       else this.drawPedalLane(l.kind, l.top);
       ctx.restore();
       ctx.fillStyle = UI.octaveLine;
-      ctx.fillRect(LEFT, l.top + LANE_H, w - LEFT, 1);
+      ctx.fillRect(LEFT, l.top + l.h, w - LEFT, 1);
     }
   }
 
@@ -1483,7 +1551,7 @@ export class RollController {
     ctx.font = `11px ${PIX_FONT}`;
     for (const l of this.laneLayout()) {
       ctx.fillStyle = UI.pedalBg;
-      ctx.fillRect(0, l.top, LEFT - 1, LANE_H);
+      ctx.fillRect(0, l.top, LEFT - 1, l.h);
       ctx.fillStyle = UI.textDim;
       let text = "";
       if (l.kind === "velocity") {
@@ -1501,7 +1569,7 @@ export class RollController {
       }
       ctx.fillText(text, 10, l.top + 42);
       ctx.fillStyle = UI.octaveLine;
-      ctx.fillRect(0, l.top + LANE_H, LEFT - 1, 1);
+      ctx.fillRect(0, l.top + l.h, LEFT - 1, 1);
     }
   }
 
@@ -1599,15 +1667,11 @@ export class RollController {
     });
     ctx.stroke();
     ctx.lineWidth = 1;
-    // 点(間が狭いときは描かない)
-    if (this.pxPerBeat * BEND_STEP >= 4) {
-      ctx.fillStyle = UI.red;
-      for (const [pb, pv] of pts) {
-        if (pb < vb0 - 1 || pb > vb1 + 1) continue;
-        ctx.beginPath();
-        ctx.arc(this.xOf(pb), this.yOfBend(pv, top, range), 1.8, 0, Math.PI * 2);
-        ctx.fill();
-      }
+    // 点(四角。つかんで動かす)
+    ctx.fillStyle = UI.red;
+    for (const [pb, pv] of pts) {
+      if (pb < vb0 - 1 || pb > vb1 + 1) continue;
+      ctx.fillRect(Math.round(this.xOf(pb)) - 2.5, Math.round(this.yOfBend(pv, top, range)) - 2.5, 5, 5);
     }
     // 範囲の目盛りの数(左端)
     ctx.fillStyle = UI.textDim;

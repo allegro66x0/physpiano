@@ -6,6 +6,8 @@ import { applyTheme, savedTheme } from "./ui/colors";
 import "./styles.css";
 
 applyTheme(savedTheme()); // 前に選んだ配色(紙 / 夜)
+// Ctrl + ホイールでページごと拡大しない(ピアノロールの Ctrl + ホイールは Canvas が受ける。弦のピークで Ctrl を押したままホイールしても崩れない)
+window.addEventListener("wheel", (e) => e.ctrlKey && e.preventDefault(), { passive: false });
 
 // 接続先・token は URL の ?port=…&token=… から(エンジンが配るときに付ける)。
 // ?mock=1 か port がなければモック。port があってもつながらなければモックに切り替える。
