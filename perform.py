@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.signal import fftconvolve
 
-from body import bridge_coupling, to_audio
+from body import action_audio, add_action_force, add_action_noise, add_release_force, bridge_coupling, to_audio
 from params import FS, NoteParams
 from strings import render_note
 from sympathetic import BLOCK, build_bank, piano_keys, render_sympathetic
@@ -157,8 +157,9 @@ def sympathetic_part(F_raw, bank, engage, gate, fs, resonance):
     return render_sympathetic(F_raw, bank, engage, gate, fs, resonance) if resonance > 0 else np.zeros(n)
 
 
-def body_part(F_audio, F_sym, fs=FS, **audio_kw):
+def body_part(F_audio, F_sym, fs=FS, N=None, **audio_kw):
     """響板・部屋の段: 音にする力 F_audio と共鳴弦の力 F_sym → ステレオ(正規化しない)。
+    N: アクションのノイズ(ステレオ。響板を通さず、部屋の響きだけかけて足す。body.action_audio)。
     audio_kw は body.to_audio に渡す(normalize は渡さないこと)。"""
     # 共鳴弦は駒の別の位置(別の鍵)につながっているので、響板の応答も違う(モードの振幅・符号が違う)。
     # 同じ1点に足すと、弾いた弦と一致する倍音で逆位相に打ち消し合ってしまうため、
@@ -170,6 +171,11 @@ def body_part(F_audio, F_sym, fs=FS, **audio_kw):
         kw2["seed"] = audio_kw.get("seed", 7) + SYM_SEED_OFFSET
         Fd = fftconvolve(F_sym, _decorrelator(fs))[: len(F_sym)]
         y = y + to_audio(Fd, fs=fs, normalize=False, **kw2)
+    a = action_audio(N, fs, wet=audio_kw.get("wet", 0.3), room_size=audio_kw.get("room_size", 1.0))
+    if a is not None:
+        m = min(len(a), len(y))
+        y = y.copy()
+        y[:m] += a[:m]
     return y
 
 
@@ -224,6 +230,7 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
 
     F_raw = np.zeros(n)     # 駒を揺する力(弾いた弦の合計)
     F_audio = np.zeros(n)   # 音にする力(1音ずつ駒の位置の結合をかけたもの)
+    N = np.zeros((n, 2))    # アクションのノイズ(響板を通さない)
     # 音ごとの弦の計算は互いに独立なので、スレッドで並べて回す(_simulate は nogil)。
     # 足し込むのはあとで notes の順に行うので、結果は1つずつ計算したときとビット単位で同じ
     pool = ThreadPoolExecutor(_workers(len(notes)))
@@ -239,14 +246,17 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
         # (T60_release を長くしたときは 4 × T60_release まで。既定では 1 秒のまま)
         dur = (n - i0) / fs if td is None else min((n - i0) / fs, td - nt.t + max(1.0, 4.0 * p.T60_release))
         uc = nt.una_corda if nt.una_corda is not None else float(U[i0])
-        pending.append((i0, nt.f0, pool.submit(render_note, nt.f0, nt.vel, dur, hold=hold, preps=nt.preps,
+        pending.append((i0, nt.f0, nt.vel, int((nt.t + nt.dur) * fs), pool.submit(render_note, nt.f0, nt.vel, dur, hold=hold, preps=nt.preps,
                                                 fs=fs, params=p, una_corda=uc,
                                                 nonlinear=nonlinear if nt.nonlinear is None else nt.nonlinear)))
         mark_held(held, active, nt, td, string_f0s, fs, nb)
-    for i0, f0, fut in pending:
+    for i0, f0, speed, i_off, fut in pending:
         x = fut.result()
         F_raw[i0:i0 + len(x)] += x
-        F_audio[i0:i0 + len(x)] += bridge_coupling(x, f0, fs=fs, board=audio_kw.get("board"))
+        F_audio[i0:i0 + len(x)] += bridge_coupling(x, f0, fs=fs, board=audio_kw.get("board"), speed=speed)
+        add_action_force(F_audio, i0, f0, speed, fs, audio_kw.get("board"))
+        add_action_noise(N, i0, f0, speed, fs, audio_kw.get("board"))
+        add_release_force(F_audio, i_off, f0, fs, audio_kw.get("board"))
     pool.shutdown()
 
     engage = damper_engage(P, held, sos, nb)
@@ -254,7 +264,7 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
     F_sym = sympathetic_part(F_raw, bank, engage, gate, fs, resonance)
 
     normalize = audio_kw.pop("normalize", True)
-    y = body_part(F_audio, F_sym, fs, **audio_kw)
+    y = body_part(F_audio, F_sym, fs, N=N, **audio_kw)
     if normalize:
         y = y * (0.9 / (np.max(np.abs(y)) + 1e-12))
     if return_parts:

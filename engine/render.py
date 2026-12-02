@@ -20,7 +20,9 @@
 ■ 音量の較正(§3.4): normalize しない。出力 = body_part(...) × CAL_GAIN × 10^(gain_db / 20)。
   CAL_GAIN は「gain_db = 0・既定の楽器(warmth 3 dB、wet 0.3、room 1、lid 1、width 1、brightness 0、resonance 1)・
   44.1 kHz で、C4(12 平均律)・vel 100・1 秒押さえた単音(ペダルなし)のステレオのピークが −12 dBFS」になる定数。
-  エンジンの版 0.1.0 で測った値(tests_engine.py の test_calibration が確かめる)。
+  エンジンの版 0.3.0(音色の版 5・響板 v4)で測り直した値(0.1.0 では 0.02255。v4 は響板の高域を下げて
+  単位エネルギーに正規化するので、中低音が約 9 dB 大きくなる分を戻している。アクションのノイズ・鍵の底の音のピークも含む。
+  tests_engine.py の test_calibration が確かめる)。
 
 ■ 段のキャッシュ: 音符・ペダル・音律・共鳴が前の版と同じ(部屋・蓋・明るさ・warmth・gain だけ変えた)なら、
   F_audio・F_sym をそのまま使い、響板・部屋の段だけ計算し直す。そのときはつまみの操作が止まるのを 0.3 秒待つ。
@@ -46,7 +48,7 @@ from .project import Compiled, prep_numbers, sample_of, tone_kwargs, tone_nonlin
 
 # gain_db = 0 のとき C4・vel 100 の単音のピークが −12 dBFS になる定数(上の docstring)
 # 0.01849 は音色の版 1・響板 v1・非線形なし(エンジン 0.1)の値。0.2 の既定の音は 1.7 dB 小さいので合わせ直した
-CAL_GAIN = 0.02255
+CAL_GAIN = 0.008093
 CAL_PEAK_DBFS = -12.0
 
 MAX_FREE_S = 30.0    # ダンパーが降りないときの弦の長さの上限 [s]
@@ -65,9 +67,9 @@ def seg_frames(fs):
 def free_len_s(f0: float) -> float:
     """ダンパーが降りないときに弦を計算する長さ: 余韻の T60 の 1.5 倍(−90 dB)、上限 MAX_FREE_S。"""
     from params import NoteParams
-    from strings import AFTER
+    from strings import two_stage_ratios
     p = NoteParams(float(f0))
-    return float(min(MAX_FREE_S, max(2.0, 1.5 * AFTER * p.T60_low)))
+    return float(min(MAX_FREE_S, max(2.0, 1.5 * two_stage_ratios(p)[1] * p.T60_low)))
 
 
 # ----------------------------------------------------------------------------
@@ -130,7 +132,8 @@ def tone_sig():
     import body
     import params
     import strings
-    return (params.TONE_VERSION, repr(strings.NONLINEAR), strings.LONG_GAIN_SOFT, strings.LONG_FADE_SOFT, body.BOARD)
+    return (params.TONE_VERSION, repr(strings.NONLINEAR), strings.LONG_GAIN_SOFT, getattr(strings, "LONG_GAIN_PHYSICAL", None),
+            strings.LONG_FADE_SOFT, body.BOARD)
 
 
 def string_key(f0r, vel, hold_n, dur_n, preps, voicing, una_corda, fs, mistune=(1.0, 0), tone=()):
@@ -335,15 +338,17 @@ def _trim_ir_cache():
 
 
 def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None):
-    """キャッシュにそろった弦から、共鳴弦・響板・部屋まで。→ (ステレオ float32, F_audio, F_sym)。"""
+    """キャッシュにそろった弦から、共鳴弦・響板・部屋まで。→ (ステレオ float32, F_audio, F_sym, N)。
+    N はアクションのノイズ(ステレオ。響板を通さない。body.action_noise)。"""
     import perform
-    from body import bridge_coupling
+    from body import add_action_force, add_action_noise, add_release_force, bridge_coupling
     fs, n = plan.fs, plan.n
     if sym_cache is not None and sym_cache[0] == plan.sym_sig:
-        F_audio, F_sym = sym_cache[1], sym_cache[2]
+        F_audio, F_sym, N = sym_cache[1], sym_cache[2], sym_cache[3]
     else:
         F_raw = np.zeros(n)
         F_audio = np.zeros(n)
+        N = np.zeros((n, 2))
         for jb in plan.jobs:
             x = cache.get(jb.key)
             if x is None:
@@ -351,20 +356,23 @@ def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None)
             x = bend_warp(x.astype(np.float64), jb.i0, cp.bend, fs)
             m = min(len(x), n - jb.i0)
             F_raw[jb.i0:jb.i0 + m] += x[:m]
-            F_audio[jb.i0:jb.i0 + m] += bridge_coupling(x, jb.f0r, fs=fs)[:m]
+            F_audio[jb.i0:jb.i0 + m] += bridge_coupling(x, jb.f0r, fs=fs, speed=jb.cn.speed)[:m]
+            add_action_force(F_audio, jb.i0, jb.f0r, jb.cn.speed, fs)   # 響板 v4: アクションの音(響板を通す分)
+            add_action_noise(N, jb.i0, jb.f0r, jb.cn.speed, fs)   # 〃(響板を通さず左右に広がる分)
+            add_release_force(F_audio, jb.i0 + max(1, int(round(jb.cn.dur * fs))), jb.f0r, fs)   # 離鍵の音
         if len(cp.string_f0s) and plan.jobs:
             bank = string_bank(cp.string_f0s, cp.string_voicing, fs, cp.mistune)
             threads.apply_numba()
             F_sym = perform.sympathetic_part(F_raw, bank, plan.engage, plan.gate, fs, cp.resonance)
         else:
             F_sym = np.zeros(n)
-    y = finish_body(cp, F_audio, F_sym, fs)
-    return y, F_audio, F_sym
+    y = finish_body(cp, F_audio, F_sym, fs, N)
+    return y, F_audio, F_sym, N
 
 
-def finish_body(cp: Compiled, F_audio, F_sym, fs):
+def finish_body(cp: Compiled, F_audio, F_sym, fs, N=None):
     import perform
-    y = perform.body_part(F_audio, F_sym, fs, tail=True, **body_kw(cp))
+    y = perform.body_part(F_audio, F_sym, fs, N=N, tail=True, **body_kw(cp))
     _trim_ir_cache()
     return (y * (CAL_GAIN * 10 ** (cp.gain_db / 20))).astype(np.float32)
 
@@ -387,7 +395,7 @@ def render_offline(cp: Compiled, fs: int, cache: StringCache | None = None, pool
         cache.renders += 1
     if own:
         pool.shutdown()
-    y, _, _ = mix_and_finish(cp, plan, cache)
+    y, _, _, _ = mix_and_finish(cp, plan, cache)
     return y, plan
 
 
@@ -501,7 +509,7 @@ class Renderer:
         self.buffer_segs = []                # その区間ごとの状態 [(a, b, "final" | "draft" | "stale" | "empty")]
         self.buffer_cp = None                # その版の Compiled
         self._prev = None                    # 前に本番ができた版 (Compiled, audio)
-        self._sym_cache = None               # (sym_sig, F_audio, F_sym)
+        self._sym_cache = None               # (sym_sig, F_audio, F_sym, N)
         self.focus_s = 0.0                   # 先に計算したい時刻(再生位置・画面の左端)
         self.rate = {"strings": 40.0, "sym": 0.06, "body": 0.01}  # 弦: 音の秒 / 壁時計の秒。共鳴弦・響板: 壁時計 / 音の秒
         self.timings = []                    # [(rev, 段, 秒)](測定用)
@@ -669,7 +677,7 @@ class Renderer:
         # 3) 共鳴弦・響板・部屋
         t0 = time.perf_counter()
         reuse = self._sym_cache is not None and self._sym_cache[0] == plan.sym_sig
-        y, F_audio, F_sym = mix_and_finish(cp, plan, self.cache, self._sym_cache)
+        y, F_audio, F_sym, N = mix_and_finish(cp, plan, self.cache, self._sym_cache)
         dt = time.perf_counter() - t0
         secs = plan.n / fs
         if secs > 1:
@@ -678,7 +686,7 @@ class Renderer:
         self.timings.append((rev, "body" if reuse else "sym+body", dt))
         if self._stale(rev):
             return
-        self._sym_cache = (plan.sym_sig, F_audio, F_sym)
+        self._sym_cache = (plan.sym_sig, F_audio, F_sym, N)
         self.final = (rev, y)
         self._prev = (cp, y)
         ctx.final = y
@@ -719,7 +727,9 @@ class Renderer:
 
     def _draft_mix(self, cp: Compiled, plan: Plan):
         import perform
+        from body import add_action_force, add_action_noise, add_release_force
         F = np.zeros(plan.n)
+        N = np.zeros((plan.n, 2))
         for jb in plan.jobs:
             x = self.drafts.note_force(jb.cn.f0, jb.cn.vel, jb.cn.voicing, jb.hold_n)
             if x is None:
@@ -727,7 +737,10 @@ class Renderer:
             x = bend_warp(x, jb.i0, cp.bend, self.fs)
             m = min(len(x), plan.n - jb.i0)
             F[jb.i0:jb.i0 + m] += x[:m]
-        y = perform.body_part(F, np.zeros(plan.n), self.fs, tail=True, **body_kw(cp))
+            add_action_force(F, jb.i0, jb.f0r, jb.cn.speed, self.fs)   # 本番と同じアクションの音
+            add_action_noise(N, jb.i0, jb.f0r, jb.cn.speed, self.fs)
+            add_release_force(F, jb.i0 + max(1, int(round(jb.cn.dur * self.fs))), jb.f0r, self.fs)
+        y = perform.body_part(F, np.zeros(plan.n), self.fs, N=N, tail=True, **body_kw(cp))
         return (y * (CAL_GAIN * 10 ** (cp.gain_db / 20))).astype(np.float32)
 
     def audition_final(self, cp: Compiled | None, key, cents, vel, len_s):
@@ -767,11 +780,22 @@ class Renderer:
             self.cache.renders += 1
         if gen != self._aud_gen:
             return None   # もっと新しい試聴が来た
-        from body import bridge_coupling
-        F = bridge_coupling(x.astype(np.float64), f0r, fs=fs)
+        from body import (action_force, action_noise, add_action_force, add_action_noise, add_release_force,
+                          bridge_coupling, key_force)
+        F = bridge_coupling(x.astype(np.float64), f0r, fs=fs, speed=cn.speed)
+        pres = [a[0] for a in (action_noise(f0r, cn.speed, fs), action_force(f0r, cn.speed, fs),
+                               key_force(f0r, cn.speed, fs)) if a is not None]
+        N = None
+        if pres:   # 先触れのぶん前を空ける
+            pre = max(pres)
+            F = np.concatenate([np.zeros(pre), F])
+            N = np.zeros((len(F), 2))
+            add_action_force(F, pre, f0r, cn.speed, fs)
+            add_action_noise(N, pre, f0r, cn.speed, fs)
+            add_release_force(F, pre + int(max(0.02, len_s) * fs), f0r, fs)
         kw = body_kw(cp) if cp is not None else {}
         gain = CAL_GAIN * 10 ** ((cp.gain_db if cp is not None else 0.0) / 20)
-        y = perform.body_part(F, np.zeros(len(F)), fs, tail=True, **kw)
+        y = perform.body_part(F, np.zeros(len(F)), fs, N=N, tail=True, **kw)
         if gen != self._aud_gen:
             return None
         return (y * gain).astype(np.float32)

@@ -104,13 +104,19 @@ def test_default_unchanged():
     pedal = [(0.0, 0.0), (0.5, 1.0), (1.4, 0.0), (1.5, 0.7)]
     soft = [(0.0, 0.0), (1.0, 1.0)]
     kw = dict(length=3.0, return_parts=True)
-    y0, Fa0, Fs0 = base.render_performance([Note(**vars(x)) for x in notes], pedal, soft=soft, **kw)
-    y1, Fa1, Fs1 = render_performance(notes, pedal, soft=soft, **kw)
+    # 響板 v4 は音ごとの速さで打鍵の衝撃・低音のローパスを変える(変更前の perform.py は速さを渡さない)ので、v3 で比べる
+    import body
+    old_board, body.BOARD = body.BOARD, "v3"
+    try:
+        y0, Fa0, Fs0 = base.render_performance([Note(**vars(x)) for x in notes], pedal, soft=soft, **kw)
+        y1, Fa1, Fs1 = render_performance(notes, pedal, soft=soft, **kw)
+        # 何も押さえていないときに踏む(ずっと上げたまま、を含む)なら、ソステヌートがあっても変わらない
+        for sos in ([(0.0, 0.0)], [(2.5, 1.0)], [(0.1, 0.0), (0.25, 1.0), (0.28, 0.0)]):
+            y2, Fa2, Fs2 = render_performance(notes, pedal, soft=soft, sostenuto=sos, **kw)
+            assert np.array_equal(y0, y2) and np.array_equal(Fs0, Fs2), sos
+    finally:
+        body.BOARD = old_board
     assert np.array_equal(y0, y1) and np.array_equal(Fa0, Fa1) and np.array_equal(Fs0, Fs1)
-    # 何も押さえていないときに踏む(ずっと上げたまま、を含む)なら、ソステヌートがあっても変わらない
-    for sos in ([(0.0, 0.0)], [(2.5, 1.0)], [(0.1, 0.0), (0.25, 1.0), (0.28, 0.0)]):
-        y2, Fa2, Fs2 = render_performance(notes, pedal, soft=soft, sostenuto=sos, **kw)
-        assert np.array_equal(y0, y2) and np.array_equal(Fs0, Fs2), sos
 
 
 # ---- 音の減り方 ----

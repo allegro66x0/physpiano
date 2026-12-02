@@ -100,7 +100,7 @@ class DraftBank:
         f = k[0]
         p = NoteParams(f, voicing=voicing, mistune=k[6][0], mistune_seed=k[6][1], **dict(k[7]))
         x = render_note(f, velocity_to_speed(level), DRAFT_S, fs=self.fs, params=p, nonlinear=tone_nonlinear(self.tone))
-        x = bridge_coupling(x, f, fs=self.fs).astype(np.float32)
+        x = bridge_coupling(x, f, fs=self.fs, speed=velocity_to_speed(level)).astype(np.float32)
         self.renders += 1
         self._put(k, x)
 

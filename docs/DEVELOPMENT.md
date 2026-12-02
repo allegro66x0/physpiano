@@ -42,9 +42,9 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | `to_audio(..., brightness=, wet=, room_size=, lid=, width=)` | 響板・部屋 | 1 kHz より上の傾き、残響の量、部屋の大きさ、蓋、ステレオ幅 |
 | `NoteParams(f0, mistune=, mistune_seed=)` / `render_performance(..., tone={"mistune": 2})` / `render_midi.py --mistune 2` / エディタの `instrument.mistune` | 調律の狂い | 0 = 調律したて(複弦のずれ 0.3 倍)、1 = ふつう(既定、以前と同じ)、2 = しばらく調律していない、3〜4 = ホンキートンク。1 より上は複弦のずれが広がり、鍵ごと・弦ごとの決まった乱数のずれが乗る(`strings.string_cents`)。種(`mistune_seed`)でピアノの個体を変える。共鳴弦も同じずれ。聴き比べは `python mistune_lab.py`(`out/tone_lab/mistune/`)、確認は `python tests_mistune.py` |
 | `NoteParams(f0, sustain=, detune=, prompt=, strike=, inharm=, hammer_mass=, T60_release=)` / `render_performance(..., tone={...})` | 候補(聴き比べ中) | 余韻の長さ・ユニゾンのずれ・二段減衰の初期の速さ・打弦位置・弦の硬さ(B)・ハンマーの重さの倍率と、ダンパーの T60。既定値なら出力は前とビット単位で同じ(`python tests_tone_knobs.py`)。共鳴弦には効かない |
-| `params.TONE_VERSION`(1〜4、既定 4)/ `NoteParams(f0, tone=, loss2=, hammer2=, hammer_pos2=, beta_H=, strike_spread=, sym_tune2=)` / `render_performance(..., tone={"tone": 1})` | 音色の版 | 4(既定。2026-11-27 から)= 弦の減衰の直し + 打弦位置 1/8.6 + 複弦を打つ時刻のずれ 0.15 ms(アタックのピック感を消す) + 共鳴弦の減衰と倍音の周波数の直し。1 = 以前の音(ビット単位で同じ)、2 = 減衰 + ハンマー(フェルトを硬く。腰高になる)、3 = 2 + 時刻のずれ。1つずつ上書きもできる。測定は `python bass_strings.py`・`python balance.py`(`out/tone_lab/balance/`)、確認は `python tests_tone_version.py` |
-| `body.BOARD`("v1" / "v2" / "v3"、既定 "v3")/ `to_audio(..., board=)` | 響板の版 | v3(既定)= モードの山谷と減衰を実物に寄せ、高域の持ち上げと中低音の「ドン」はなし。v1 = 以前の響板、v2 = v3 + 高域の持ち上げ(腰高) |
-| `strings.NONLINEAR`(既定 "soft")/ `render_performance(..., nonlinear=)` / `Note.nonlinear` | 弦の非線形 | "soft"(既定)= 張力の揺れ(ピッチグライド)+ 縦振動(ファントム倍音)を重み 0.1 で。縦は A3 まで全量、A3〜A4 で弱めて A4 から上はなし(`strings.LONG_FADE_SOFT`。中高音で縦のモードがピッチのブレたノイズに聞こえたため。聴き比べは `python long_c5_lab.py` → `out/long_c5/`)。False = 以前どおりオフ、"tension" / "long" / "both" / `strings.Nonlinear(...)`。弦の計算は 2〜3 倍遅くなる |
+| `params.TONE_VERSION`(1〜5、既定 5)/ `NoteParams(f0, tone=, loss2=, hammer2=, hammer_pos2=, beta_H=, strike_spread=, sym_tune2=, hammer_treble5=, two_stage5=)` / `render_performance(..., tone={"tone": 1})` | 音色の版 | 4(2026-11-27〜12-01 の既定)= 弦の減衰の直し + 打弦位置 1/8.6 + 複弦を打つ時刻のずれ 0.15 ms(アタックのピック感を消す) + 共鳴弦の減衰と倍音の周波数の直し。5(既定。2026-12-01 から)= 4 + 高音のフェルト(`hammer_treble5`)+ 音域ごとの二段減衰と高音の狭いユニゾン(`two_stage5`。[ruler.md](ruler.md))。1 = 以前の音(ビット単位で同じ)、2 = 減衰 + ハンマー(フェルトを硬く。腰高になる)、3 = 2 + 時刻のずれ。1つずつ上書きもできる。測定は `python bass_strings.py`・`python balance.py`(`out/tone_lab/balance/`)、確認は `python tests_tone_version.py` |
+| `body.BOARD`("v1"〜"v4"、既定 "v4")/ `to_audio(..., board=)` / `bridge_coupling(..., speed=)` | 響板の版 | v4(既定。2026-12-01 から)= v3 の高域の持ち上げを弱め、打鍵の衝撃と低音のローパス(速さで開く)を足したもの([ruler.md](ruler.md))。v3 = モードの山谷と減衰を実物に寄せ、高域の持ち上げと中低音の「ドン」はなし。v1 = 以前の響板、v2 = v3 + 高域の持ち上げ(腰高) |
+| `strings.NONLINEAR`(既定 "physical")/ `render_performance(..., nonlinear=)` / `Note.nonlinear` | 弦の非線形 | "physical"(既定。2026-12-02 から)= 張力の揺れ(ピッチグライド)+ 縦振動(ファントム倍音)を物理どおりの重み 1 で(低音のクリアさ。[ruler.md](ruler.md))。"soft"(〜12-02 の既定)は縦の重み 0.1。どちらも縦は A3 まで全量、A3〜A4 で弱めて A4 から上はなし(`strings.LONG_FADE_SOFT`。中高音で縦のモードがピッチのブレたノイズに聞こえたため。聴き比べは `python long_c5_lab.py` → `out/long_c5/`)。False = 以前どおりオフ、"tension" / "long" / "both" / `strings.Nonlinear(...)`。弦の計算は 2〜3 倍遅くなる |
 | `velocity_to_speed(vel, lo=0.6, hi=5.5)` | タッチの幅 | pp と ff のハンマーの速さ [m/s] |
 | `render_performance(..., resonance=1.0)` | 共鳴弦 | ペダルを踏んだときの共鳴の強さ(物理どおり = 1、0 で共鳴なし) |
 | `render_performance(..., soft=[(t, 0〜1)])` / `Note(una_corda=)` | ソフトペダル | 打つ弦が減り(3本→2本、2本弦は1本を浅く)、フェルトの柔らかい面で打つ。MIDI の CC67。`render_midi.py --soft 1` で固定 |
@@ -58,6 +58,10 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | strings.py | 複弦の FDTD、ハンマー・プリペアドとの接触、駒の連成。出力 = 駒の力 [N] |
 | body.py | 響板(モード合成)・筐体・蓋・部屋。to_audio はステレオを返す(`warmth_db=` で低音のふくらみ) |
 | analyze.py | 音色の数値チェック(`--tag v2 --ref v1` で比較図) |
+| v5_lab.py | 以前(音色の版 4・響板 v3)と今(版 5・響板 v4)の聴き比べ(`out/tone_lab/v5/`) |
+| ref_lab.py | 参考の録音(Salamander)と今の physpiano を同じ音・同じ強さで並べる(`out/tone_lab/ref/`。録音は [ruler.md](ruler.md) の手順で落とす。`--source ravel` で手元の音源の書き出しと) |
+| ref_midi.py | 手元の音源で鳴らしてもらう MIDI を書き(`write`)、書き出した WAV を単音・曲に切り分ける(ruler.py・ref_lab.py の `--source`) |
+| ruler.py | 音の物差し。physpiano の単音と参考のピアノの録音(Salamander)を同じ測り方で測って比べる。使い方は [ruler.md](ruler.md)、確認は `python tests_ruler.py` |
 | listen.py | 聴き比べ(`out/ab/index.html`)。legacy/piano_v1.py は凍結した v1 |
 | tone_lab.py | 音色のつまみの候補の聴き比べ。`python tone_lab.py` で試し弾き 4 種 × 候補ごとの値を `out/tone_lab/` に書き、`out/tone_lab/index.html` を開いて聴く(数値の目安つき。`--only sustain,detune` で一部だけ) |
 | sympathetic.py | 共鳴弦(弾いていない弦を倍音ごとの共振器で表し、駒と双方向に結合)。出力はペダルで増えた分だけ |
@@ -69,7 +73,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | tests_speed.py | 高速化の前後で音が変わっていないことの確認と、前後の時間 |
 | bass_measure.py / bass_strings.py | 低音の倍音ごとの T60・倍音レベル・アタックの帯域の測り方 / 音色の版の聴き比べ(`out/bass_strings/`)と report.md |
 | tests_tone_version.py | 音色の版: 既定が版を足す前(3fe7ce3)とビット単位で同じこと、切り替え、版 2・3 の音程・単調な減衰・アタック |
-| tests_defaults.py / legacy_defaults.py | 今の既定(版 4・響板 v3・非線形 soft・ストレッチ 1)の確認 / 以前の既定に戻す `pin()`(以前のコミットとビット単位で比べるテストが頭で呼ぶ) |
+| tests_defaults.py / legacy_defaults.py | 今の既定(版 5・響板 v4・非線形 physical・ストレッチ 1)の確認 / 以前の既定に戻す `pin()`(以前のコミットとビット単位で比べるテストが頭で呼ぶ) |
 
 ## 音律(Scala)
 
