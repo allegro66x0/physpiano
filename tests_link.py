@@ -314,6 +314,21 @@ async def _test_new_editor():
         await eng.stop()
 
 
+def test_write_install_on_ascii_stdout():
+    """英語の Windows で出力がパイプのとき(Python は cp1252 で書く)も、python -m engine が日本語の print で落ちない。
+    tools/install_windows.ps1 の --write-install(GitHub の windows-latest で落ちていた)と、--help の説明"""
+    import subprocess
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, PYTHONIOENCODING="cp1252", PHYSPIANO_HOME=str(Path(tmp) / "physpiano"))
+        for args in (["--write-install"], ["--help"]):
+            r = subprocess.run([sys.executable, "-m", "engine", *args], cwd=HERE, env=env,
+                               capture_output=True, timeout=60)
+            assert r.returncode == 0, (args, r.stderr.decode("cp1252", "replace")[-800:])
+            assert b"\\u" in r.stdout, args          # 日本語は \uXXXX になって出る
+        d = json.loads((Path(tmp) / "physpiano" / "install.json").read_text(encoding="utf-8"))
+        assert d["command"][1:] == ["-m", "engine", "--headless"] and Path(d["cwd"]) == HERE
+
+
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     for name, fn in list(globals().items()):
