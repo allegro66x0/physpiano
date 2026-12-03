@@ -48,6 +48,7 @@ export interface Tone extends Extra {
   strike?: number;
   inharm?: number;
   long?: number;
+  mid_felt?: number;
   /** まだエンジンが読まない(エンジン全体の設定) */
   nonlinear?: string;
   version?: number;

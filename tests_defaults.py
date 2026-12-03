@@ -1,6 +1,7 @@
-"""今の既定(2026-12-01 から)の確認。  python tests_defaults.py
+"""今の既定(2026-12-04 から)の確認。  python tests_defaults.py
 
-1. 既定の値: 音色の版 5・響板 v4・弦の非線形 "physical"(縦の重み 1。A3〜A4 で弱めて A4 から上はなし)・ストレッチ 1
+1. 既定の値: 音色の版 6・響板 v8・弦の非線形 "physical3"(縦の重み 1。音域の弱め方は LONG_FADE_PHYS3、A4 から上はなし)・
+   ストレッチ 1
 2. 既定の呼び出しが、版などを明示した呼び出しとビット単位で同じ(render_note・bridge_coupling・to_audio・
    build_bank・render_performance・エンジンの音律)
 3. legacy_defaults.pin() で以前の既定(版 1・v1・なし・なし)の明示と同じに戻る
@@ -34,31 +35,32 @@ def same(a, b):
 
 
 def test_values():
-    check(params.TONE_VERSION == 5, "params.TONE_VERSION = 5")
-    check(body.BOARD == "v4", 'body.BOARD = "v4"')
-    check(strings.NONLINEAR == "physical" and strings.LONG_GAIN_PHYSICAL == 1.0 and strings.LONG_GAIN_SOFT == 0.1,
-          'strings.NONLINEAR = "physical"(縦の重み 1。"soft" は 0.1 のまま)')
+    check(params.TONE_VERSION == 6, "params.TONE_VERSION = 6")
+    check(body.BOARD == "v8", 'body.BOARD = "v8"')
+    check(strings.NONLINEAR == "physical3" and strings.LONG_GAIN_PHYSICAL == 1.0 and strings.LONG_GAIN_SOFT == 0.1,
+          'strings.NONLINEAR = "physical3"(縦の重み 1。"soft" は 0.1 のまま)')
     cfg = strings.nonlinear_config("default")
     check(cfg is not None and cfg.tension and cfg.longitudinal and cfg.long_gain == 1.0,
           '"default" → 張力の揺れ + 縦振動 1(物理どおり)')
-    check(cfg is not None and cfg.long_fade == strings.LONG_FADE_SOFT == (220.0, 440.0),
-          '"default" の縦は A3 まで全量、A4 から上はなし')
+    check(cfg is not None and cfg.long_fade == strings.LONG_FADE_PHYS3 and strings.LONG_FADE_PHYS3[-1] == (440.0, 0.0),
+          '"default" の縦の弱め方は LONG_FADE_PHYS3(A4 から上はなし)')
     check(tuning.DEFAULT_STRETCH == 1.0, "tuning.DEFAULT_STRETCH = 1")
     p = NoteParams(98.0)
-    check(p.tone == 5 and p.loss2 and p.hammer_pos2 and p.strike_spread == 0.15e-3 and p.sym_tune2 and not p.hammer2
-          and p.hammer_treble5 and p.two_stage5, "NoteParams の既定は版 5 の中身")
+    check(p.tone == 6 and p.loss2 and p.hammer_pos2 and p.strike_spread == 0.15e-3 and p.sym_tune2 and not p.hammer2
+          and p.hammer_treble5 and p.two_stage5 and p.two_stage6 and p.b_spread == 0.015 and p.mid_felt == 0.6 and p.inharm_iowa == 1.0,
+          "NoteParams の既定は版 6 の中身")
 
 
 def test_explicit():
     for f0 in (49.0, 97.99886, 261.63, 1046.5):
         a = render_note(f0, 2.5, 0.6)
-        b = render_note(f0, 2.5, 0.6, params=NoteParams(f0, tone=5), nonlinear="physical")
-        check(same(a, b), f"render_note @ {f0:.1f} Hz: 既定 = 版 5 + physical")
-        check(same(body.bridge_coupling(a, f0), body.bridge_coupling(a, f0, board="v4")),
-              f"bridge_coupling @ {f0:.1f} Hz: 既定 = v4")
+        b = render_note(f0, 2.5, 0.6, params=NoteParams(f0, tone=6), nonlinear="physical3")
+        check(same(a, b), f"render_note @ {f0:.1f} Hz: 既定 = 版 6 + physical3")
+        check(same(body.bridge_coupling(a, f0), body.bridge_coupling(a, f0, board="v8")),
+              f"bridge_coupling @ {f0:.1f} Hz: 既定 = v8")
     x = render_note(97.99886, 2.5, 0.8)
-    check(same(body.to_audio(x, f0=97.99886, normalize=False), body.to_audio(x, f0=97.99886, board="v4", normalize=False)),
-          "to_audio: 既定 = v4")
+    check(same(body.to_audio(x, f0=97.99886, normalize=False), body.to_audio(x, f0=97.99886, board="v8", normalize=False)),
+          "to_audio: 既定 = v8")
     _, f0s = piano_keys()
     b0, b4 = build_bank(f0s), build_bank(f0s, loss2=True, tune2=True)
     check(same(b0.r_free, b4.r_free) and same(b0.cos_th, b4.cos_th) and same(b0.gain, b4.gain),
@@ -66,8 +68,8 @@ def test_explicit():
     notes = [Note(0.0, 65.406, 1.5, 0.8), Note(0.1, 196.0, 1.0, 0.6), Note(0.3, 261.63, 1.0, 0.4)]
     ped = [(0.0, 1.0), (1.0, 0.0)]
     y0 = render_performance(notes, ped, tail=0.4, normalize=False)
-    y1 = render_performance(notes, ped, tail=0.4, normalize=False, tone={"tone": 5}, nonlinear="physical", board="v4")
-    check(same(y0, y1), "render_performance: 既定 = 版 5 + physical + v4")
+    y1 = render_performance(notes, ped, tail=0.4, normalize=False, tone={"tone": 6}, nonlinear="physical3", board="v8")
+    check(same(y0, y1), "render_performance: 既定 = 版 6 + physical3 + v8")
 
 
 def test_version5():
@@ -90,6 +92,61 @@ def test_version5():
     check(NoteParams(2093.0).M_H < NoteParams(2093.0, tone=4).M_H and NoteParams(2093.0).K_H > NoteParams(2093.0, tone=4).K_H
           and NoteParams(2093.0).alpha_H == NoteParams(2093.0, tone=4).alpha_H, "C7 のハンマーは版 5 で軽く・硬い(指数は同じ)")
     check(NoteParams(523.25).M_H == NoteParams(523.25, tone=4).M_H, "C5 のハンマーは版 4 と同じ")
+
+
+def test_version6():
+    """版 6 = 版 5 + 弦ごとの B のばらつき 1.5 % + C6 より上の二段減衰をゆるやかに(A4 から下の二段減衰は版 5 と同じ)。"""
+    from strings import two_stage_ratios
+    for f0 in (98.0, 220.0, 440.0):
+        check(two_stage_ratios(NoteParams(f0, tone=6)) == two_stage_ratios(NoteParams(f0, tone=5)),
+              f"{f0:.0f} Hz: 版 6 の二段減衰は版 5 と同じ")
+    for f0 in (1046.5, 2093.0, 4186.0):
+        p5, p6 = two_stage_ratios(NoteParams(f0, tone=5)), two_stage_ratios(NoteParams(f0, tone=6))
+        check(p6[0] > 2 * p5[0] and p6[1] < p5[1], f"{f0:.0f} Hz: 版 6 は初期が長く({p5[0]:.2f} → {p6[0]:.2f})、"
+              f"余韻が短い({p5[1]:.2f} → {p6[1]:.2f})")
+    check(NoteParams(440.0, tone=5).b_spread == 0.06 and NoteParams(440.0, tone=6).b_spread == 0.015,
+          "弦ごとの B のばらつき: 版 5 は 6 %、版 6 は 1.5 %")
+    # 中音のフェルト 0.6: A3〜D#5 で K_H が 0.6 倍、G2 より下・C6 より上は版 5 と同じ、K_H を渡したときはかけない
+    k = lambda f, **kw: NoteParams(f, **kw).K_H  # noqa: E731
+    check(abs(k(440.0) / k(440.0, tone=5) - 0.6) < 1e-12 and k(98.0) == k(98.0, tone=5) and k(1046.5) == k(1046.5, tone=5)
+          and k(440.0, K_H=1e10) == 1e10 and abs(k(440.0, mid_felt=1.0) / k(440.0, tone=5) - 1.0) < 1e-12,
+          "中音のフェルト: A4 で 0.6 倍、G2・C6 は版 5 と同じ、K_H を渡せばそのまま、1 でかけない")
+    # 弦の硬さを Iowa に: A1 と A3 から上は版 5 と同じ、F2〜A#2 で 1.65 倍、E2 → F2 で段
+    b = lambda f, **kw: NoteParams(f, **kw).B  # noqa: E731
+    check(b(55.0) == b(55.0, tone=5) and b(261.63) == b(261.63, tone=5) and abs(b(110.0) / b(110.0, tone=5) - 1.65) < 1e-9
+          and b(87.31) / b(87.31, tone=5) > b(82.41) / b(82.41, tone=5) + 0.3 and b(110.0, inharm_iowa=0.0) == b(110.0, tone=5),
+          "弦の硬さ: A1・C4 は版 5 と同じ、A2 で 1.65 倍、E2 → F2 で段、inharm_iowa 0 でかけない")
+
+
+def test_board_v8():
+    """響板 v8: 全体の補正は v7、1 音ずつの補正は A4 まではなし(整音を外すと v7 とビット単位で同じ)、E5 から上は v6m − v7
+    (音の大きさは変えない)、鍵ごとの整音(−0.7 × EVEN_DB)。"""
+    x = render_note(261.63, 1.5, 0.5)
+    saved, body.EVEN_AMOUNT = body.EVEN_AMOUNT, 0.0
+    try:
+        check(same(body.bridge_coupling(x, 261.63, board="v8"), body.bridge_coupling(x, 261.63, board="v7")),
+              "v8: C4 の 1 音ずつの補正はなし(整音を外すと v7 と同じ)")
+    finally:
+        body.EVEN_AMOUNT = saved
+    check(body.note_fix_fir(440.0, board="v8") is None and body.note_fix_fir(659.26, board="v8") is not None
+          and body.note_fix_fir(659.26, board="v7") is None, "v8: 1 音ずつの補正は A4 より上だけ")
+    from scipy.signal import freqz
+    f = np.array([300.0, 900.0, 3800.0])
+    _, H = freqz(body.note_fix_fir(1046.5, board="v8"), worN=f, fs=body.FS)
+    got = 20 * np.log10(np.abs(H))
+    want = body._fix_db(body.V6M_FIX, f) - body._fix_db(body.V7_FIX, f)
+    check(body.NOTE_FIX_NEUTRAL and np.all(np.abs((got - got[0]) - (want - want[0])) < 0.5),
+          "v8: C6 の 1 音ずつの補正の形は v6m − v7(0.5 dB 以内。大きさは変えない分だけ全体をずらす)")
+    n = np.arange(1, 9)
+    _, H = freqz(body.note_fix_fir(698.46, board="v8"), worN=n * 698.46, fs=body.FS)
+    g = 10 * np.log10(np.sum(np.abs(H) ** 2 / n ** 2) / np.sum(1.0 / n ** 2))
+    check(abs(g) < 1.5, f"v8: F5 の 1 音ずつの補正で倍音(1/n² の重み)の大きさがほぼ変わらない({g:+.1f} dB)")
+    # 整音: v8 では鍵ごとに −0.7 × EVEN_DB、v4 にはかけない
+    x = render_note(622.25, 1.0, 0.5)
+    r8 = np.max(np.abs(body.bridge_coupling(x, 622.25, board="v8"))) / np.max(np.abs(body.bridge_coupling(x, 622.25, board="v7")))
+    want_db = -body.EVEN_AMOUNT * dict(body.EVEN_DB)[75]
+    check(body.EVEN_AMOUNT == 0.7 and abs(20 * np.log10(r8) - want_db) < 0.6 and not body._spec("v4").get("even"),
+          f"整音: D#5 は v8 で {20 * np.log10(r8):+.1f} dB(表から {want_db:+.1f} dB)、v4 にはかけない")
 
 
 def test_board_v4():
@@ -128,22 +185,23 @@ def test_board_v4():
 
 
 def test_long_fade():
-    """縦振動の音域の重み: A3 以下は縦の重み 1 と同じ、A4 から上は張力の揺れだけと同じ、間はその間。"""
+    """縦振動の音域の重み(LONG_FADE_PHYS3): A1 は縦の重み 1 と同じ、A4 から上は張力の揺れだけと同じ、間は点の列の値。"""
     w = strings.long_fade_weight
     check(w(110.0, (220.0, 440.0)) == 1.0 and w(440.0, (220.0, 440.0)) == 0.0
           and abs(w(220.0 * 2 ** 0.5, (220.0, 440.0)) - 0.5) < 1e-12 and w(1000.0, None) == 1.0,
           "long_fade_weight: 端は 1 と 0、対数で真ん中は 0.5")
+    p3 = strings.LONG_FADE_PHYS3
+    check(w(55.0, p3) == 1.0 and abs(w(110.0, p3) - 0.4) < 1e-12 and w(440.0, p3) == 0.0 and 0 < w(311.13, p3) < 0.025,
+          "LONG_FADE_PHYS3: A1 で 1、A2 で 0.4、A4 で 0")
     old_soft = strings.Nonlinear(long_gain=1.0)   # 音域で弱める前の physical
-    for f0 in (110.0, 196.0):
-        check(same(render_note(f0, 3.0, 0.5), render_note(f0, 3.0, 0.5, nonlinear=old_soft)),
-              f"{f0:.0f} Hz: 既定 = 縦の重み 1 のまま")
+    check(same(render_note(55.0, 2.0, 0.5), render_note(55.0, 2.0, 0.5, nonlinear=old_soft)), "55 Hz: 既定 = 縦の重み 1 のまま")
     for f0 in (440.0, 523.25, 659.26):
         check(same(render_note(f0, 3.0, 0.5), render_note(f0, 3.0, 0.5, nonlinear="tension")),
               f"{f0:.0f} Hz: 既定 = 張力の揺れだけ(縦なし)")
     f0 = 311.13   # 間: 縦は弱まるが残る
     a, b, c = (render_note(f0, 3.0, 0.5, nonlinear=x) for x in ("default", "tension", old_soft))
     da, dc = np.sqrt(np.mean((a - b) ** 2)), np.sqrt(np.mean((c - b) ** 2))
-    check(0.05 * dc < da < 0.95 * dc, f"{f0:.0f} Hz: 縦の分は以前の soft より小さく、0 ではない({da / dc:.2f} 倍)")
+    check(0.0 < da < 0.5 * dc, f"{f0:.0f} Hz: 縦の分は重み 1 よりずっと小さく、0 ではない({da / dc:.3f} 倍)")
 
 
 def test_engine_tuning():
@@ -171,7 +229,7 @@ def test_legacy():
         from engine.project import make_tuning
         check(make_tuning(None).hz(21) == make_tuning(None, 0).hz(21), "pin(): ストレッチなし")
     finally:
-        params.TONE_VERSION, body.BOARD, strings.NONLINEAR, tuning.DEFAULT_STRETCH = 5, "v4", "physical", 1.0
+        params.TONE_VERSION, body.BOARD, strings.NONLINEAR, tuning.DEFAULT_STRETCH = 6, "v8", "physical3", 1.0
 
 
 if __name__ == "__main__":
@@ -180,6 +238,8 @@ if __name__ == "__main__":
     test_values()
     test_explicit()
     test_version5()
+    test_version6()
+    test_board_v8()
     test_board_v4()
     test_long_fade()
     test_engine_tuning()
