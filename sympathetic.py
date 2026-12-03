@@ -59,8 +59,8 @@ class StringBank:
 def _grid_partials(ip, fc, fs, os_, nmax):
     """弾いた弦(strings.render_note)と同じ格子の、倍音 1..nmax の周波数 [Hz](損失なしの分散関係)。
     格子の基音は fc ちょうど(γ を補正してある)で、上の倍音には離散化の分散(連続の式より少し低い)が入る。"""
-    from strings import _tune_at
-    sc = _tune_at(ip, fs, os_, fc)
+    import strings
+    sc = strings._tune_at(ip, fs, os_, fc, disp_ref=strings.DISP_REF_HZ)   # 弾いた弦と同じ数値分散の補正
     out = []
     for n in range(1, min(nmax, sc.N - 1) + 1):
         lam = (4 / sc.h**2) * math.sin(math.pi * n * sc.h / 2) ** 2

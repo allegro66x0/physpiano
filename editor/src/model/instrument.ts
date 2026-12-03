@@ -54,13 +54,14 @@ export const ITEMS: Record<string, NumberItem> = {
   strike: { id: "strike", where: "tone", key: "strike", def: 1 },
   inharm: { id: "inharm", where: "tone", key: "inharm", def: 1 },
   long: { id: "long", where: "tone", key: "long", def: 1 },
+  felt: { id: "felt", where: "tone", key: "mid_felt", def: 0.6 },
 };
 
 /** 選ぶ項目(tone の中。まだエンジンが読まないもの。§8.7「データ」) */
 export const CHOICES: Record<string, { key: string; def: string; options: string[]; toData: (s: string) => unknown }> = {
-  nonlinear: { key: "nonlinear", def: "physical", options: ["physical", "soft", "off", "tension", "long", "both"], toData: (s) => s },
-  tone_version: { key: "version", def: "5", options: ["5", "4", "3", "2", "1"], toData: (s) => Number(s) },
-  board: { key: "board", def: "v4", options: ["v4", "v3", "v2", "v1"], toData: (s) => s },
+  nonlinear: { key: "nonlinear", def: "physical3", options: ["physical3", "physical", "soft", "off", "tension", "long", "both"], toData: (s) => s },
+  tone_version: { key: "version", def: "6", options: ["6", "5", "4", "3", "2", "1"], toData: (s) => Number(s) },
+  board: { key: "board", def: "v8", options: ["v8", "v4", "v3", "v2", "v1"], toData: (s) => s },
 };
 
 /** 詳細(右から出る仕様書)の並び。試作 docs/mockups/instrument.html と同じ */
@@ -77,6 +78,10 @@ export const DETAIL: DetailRow[] = [
   { g: "弦", id: "prompt", name: "二段減衰の初め", min: 0.2, max: 1.4, step: 0.05, fmt: (v) => v.toFixed(2) },
   { g: "弦", id: "strike", name: "打弦位置", min: 0.7, max: 1.4, step: 0.02, fmt: (v) => "×" + v.toFixed(2) },
   { g: "弦", id: "inharm", name: "弦の硬さ", min: 0, max: 3, step: 0.05, fmt: (v) => "×" + v.toFixed(2) },
+  {
+    g: "弦", id: "felt", name: "中音のフェルト", min: 0.2, max: 1.5, step: 0.05, fmt: (v) => "×" + v.toFixed(2),
+    title: "中音域(A3〜D#5)のハンマーのフェルトの硬さ。小さいほどやわらかく、上の倍音が減る(1 でやわらかくしない)",
+  },
   {
     g: "弦", id: "long", name: "縦振動", min: 0, max: 3, step: 0.05, fmt: (v) => (v === 0 ? "なし" : "×" + v.toFixed(2)),
     title: "縦振動(ファントム倍音)の強さ。A4 より下だけに効く(上は C5 あたりのノイズを避けるため、いつもなし)",

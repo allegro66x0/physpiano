@@ -118,13 +118,17 @@ _T60H = _curve([1.6, 1.7, 1.8, 2.0, 1.6, 1.1, 0.6, 0.3])
 #       質量・フェルト・指数は版 1 のまま、8 番目の倍音が消えないようにする打弦位置 1/8.6 だけを残す
 #       (2026-11-27 の聴き比べで決めた)
 #   5 : 4 + 高音のフェルト(hammer_treble5)+ 音域ごとの二段減衰(two_stage5)。ruler.py で Salamander Grand
-#       (Yamaha C5 の録音)と比べて決めた(既定。2026-12-01。docs/ruler.md)
+#       (Yamaha C5 の録音)と比べて決めた(2026-12-01。docs/ruler.md)
+#   6 : 5 + 弦ごとの B のばらつきを 6 % → 1.5 %(中音のシャラシャラを減らす)+ 高音の二段減衰をゆるやかに(two_stage6)
+#       + 中音域のフェルトを 0.6 倍にやわらかく(mid_felt。曲にすると中音域が薄かった)
+#       + 低音〜中低音の弦の硬さ B を Steinway B(Iowa)に合わせる(inharm_iowa。F2〜A#2 で 1.65 倍)。
+#       Iowa(Steinway B)・Ravel・Salamander と聴き比べて決めた(既定。2026-12-04。docs/ruler.md「版 6」)
 # hammer_pos2 : 打弦位置だけを版 2 の値(_XH2)にする(hammer2 が True なら hammer2 のほうが効く)
 # sym_tune2   : 共鳴弦(sympathetic.build_bank)の倍音の周波数を弾いた弦の格子にそろえる(版 4。
 #               版 1〜3 の共鳴弦は基音が f0·√(1+B) と高く、格子の分散も入っていない)
 #   版 4 の共鳴弦は loss2 も弾いた弦と同じ形(perform.render_performance が tone の版から選ぶ)
 # ----------------------------------------------------------------------------
-TONE_VERSION = 5
+TONE_VERSION = 6
 TONE_PRESETS = {
     1: dict(loss2=False, hammer2=False, beta_H=0.0, strike_spread=0.0),
     2: dict(loss2=True, hammer2=True, beta_H=0.0, strike_spread=0.0),
@@ -132,6 +136,9 @@ TONE_PRESETS = {
     4: dict(loss2=True, hammer2=False, hammer_pos2=True, beta_H=0.0, strike_spread=0.15e-3, sym_tune2=True),
     5: dict(loss2=True, hammer2=False, hammer_pos2=True, beta_H=0.0, strike_spread=0.15e-3, sym_tune2=True,
             hammer_treble5=True, two_stage5=True, inharm5=True, b_spread=0.06, t60_high5=2.0),
+    6: dict(loss2=True, hammer2=False, hammer_pos2=True, beta_H=0.0, strike_spread=0.15e-3, sym_tune2=True,
+            hammer_treble5=True, two_stage5=True, inharm5=True, b_spread=0.015, t60_high5=2.0, two_stage6=True,
+            mid_felt=0.6, inharm_iowa=1.0),
 }
 
 # 版 2 のハンマー(hammer2。A0〜C4 を見直し、C5 から上は版 1 と同じ値。C4 はフェルトだけ 50 → 55 N で、
@@ -166,10 +173,34 @@ _PROMPT5 = _curve([0.6, 0.6, 0.6, 0.45, 0.21, 0.24, 0.10, 0.11, 0.2],
                   [27.5, 110.0, 220.0, 233.08, 261.63, 523.25, 1046.5, 2093.0, 4186.0])
 _AFTER5 = _curve([1.5, 1.5, 1.5, 2.2, 3.8, 3.1, 2.5, 2.5, 2.5],
                  [27.5, 110.0, 220.0, 233.08, 261.63, 523.25, 1046.5, 2093.0, 4186.0])
+# two_stage6(版 6): C6 より上の二段減衰をゆるやかに(2026-12-04)。版 5 の C6・C7 の基音は、初期の段(0.4・0.24 s)で
+#   打鍵から 0.25 s に −27〜−29 dB まで落ち、そのあと余韻(10・5.5 s)が −35〜−40 dB で 1 秒以上ほとんど減らない。聴くと
+#   「高音の残響が長い」(部屋の残響が、早く消えた弦の音より大きくなる)。録音(Iowa ff・Salamander)の基音は 0.25 s で −11〜−21 dB、
+#   そのあとも 1 秒で 10〜20 dB ずつ減り続ける(余韻の台がない)。そこで C6〜C8 の初期を 3 倍前後に延ばし、余韻を 1/3 に縮める
+_PROMPT6_HI = _curve([0.6, 0.6, 0.6, 0.45, 0.21, 0.24, 0.30, 0.55, 0.5],
+                     [27.5, 110.0, 220.0, 233.08, 261.63, 523.25, 1046.5, 2093.0, 4186.0])
+_AFTER6_HI = _curve([1.5, 1.5, 1.5, 2.2, 3.8, 3.1, 0.9, 1.4, 2.0],
+                    [27.5, 110.0, 220.0, 233.08, 261.63, 523.25, 1046.5, 2093.0, 4186.0])
+
+
+def _PROMPT6(f0):
+    """C5 までは版 5(_PROMPT5)とまったく同じ、C5 より上は _PROMPT6_HI(C5 で同じ値につながる)"""
+    return _PROMPT5(f0) if f0 <= 523.25 else _PROMPT6_HI(f0)
+
+
+def _AFTER6(f0):
+    return _AFTER5(f0) if f0 <= 523.25 else _AFTER6_HI(f0)
+
+
 # inharm5: 中高音の弦の硬さ B を大きく(_B にかける倍率)。物差しで測った B が、録音 2 つ(Salamander・Ravel)の A4〜C6 の
 #   0.6〜0.75 倍、C4 で 0.8 倍だった(倍音の並びが整いすぎて、弦の張りが弱い)。低音は録音と合っているので 1 のまま
 #                      A0   A1   A2   C4    C5    C6    C7    C8
 _INHARM5 = _curve([1.0, 1.0, 1.0, 1.2, 1.45, 1.35, 1.25, 1.2])
+# inharm_iowa(版 6 は 1。2026-12-04): 低音〜中低音の B を Steinway B(Iowa)に寄せる倍率。倍音の周波数から当てはめた B を半音ずつ
+#   比べると、Iowa / physpiano が A1 1.0、C2〜E2 1.2〜1.3、F2〜A#2 1.6〜1.8、C3〜D3 1.4、E3〜F3 1.3、G#3 から上 1.0
+#   (Ravel の A2 も 1.6。Salamander = Yamaha C5 は 0.8〜1.0)。巻線から鋼線に変わるあたりの Steinway の弦の硬さ
+_INHARM_IOWA = _curve([1.0, 1.0, 1.25, 1.22, 1.65, 1.65, 1.4, 1.25, 1.12, 1.0, 1.0],
+                      [27.5, 55.0, 65.41, 82.41, 87.31, 116.54, 130.81, 164.81, 196.0, 220.0, 4186.0])   # E2 → F2 で段
 # b_spread・t60_high5(2026-12-02):「エレキギターのクリーントーンのような、弦の音そのまま」と聴いたので、倍音ごとの包絡を
 #   Ravel・Salamander と比べた。physpiano は (1) 高い倍音(第 8〜12)の T60 が半分(A3 で 3.6 s、録音 6.2 s)で、打鍵のあと
 #   すぐ丸い弦の音だけが残る、(2) 同じ鍵の弦がみな同じ B なので、どの倍音も同じようにうなる(録音はほとんど揺れない倍音と
@@ -250,9 +281,21 @@ class NoteParams:
     sym_tune2: bool = None  # type: ignore[assignment]    # 共鳴弦の倍音を弾いた弦の格子にそろえる
     hammer_treble5: bool = None  # type: ignore[assignment]  # 高音のハンマー(_MH5・_F1MM5)
     two_stage5: bool = None  # type: ignore[assignment]   # 音域ごとの二段減衰(_PROMPT5・_AFTER5)
+    two_stage6: bool = None  # type: ignore[assignment]   # 版 6 の二段減衰(_PROMPT6・_AFTER6。two_stage5 と一緒に)
     inharm5: bool = None  # type: ignore[assignment]      # 中高音の弦の硬さ B を大きく(_INHARM5)
     b_spread: float = None  # type: ignore[assignment]    # 複弦の弦ごとの B のばらつき(標準偏差、比。strings.render_note)
     t60_high5: float = None  # type: ignore[assignment]   # 高い倍音(f_high)の T60 にかける倍率(版 5 は 2)
+    # board_modal : 駒から見た響板のモードの割合 α(strings.bridge_modes。2026-12-03 の候補)。None・0 = 版 5 の駒(なめらか)。
+    #               周波数でならした駒のコンダクタンスは同じまま、モードの山と谷で倍音ごとの減り方・うなりがばらつく
+    board_modal: float = None  # type: ignore[assignment]
+    # after_mul   : 余韻の比(弦の内部損失の T60 / T60_low。strings.two_stage_ratios)にかける倍率(2026-12-03 の候補)。
+    #               None・1 = 版 5。大きいほど弦そのものの損失が小さく、駒(響板)の受け持つ損失が大きい(初期の段の T60 は同じ)
+    after_mul: float = None  # type: ignore[assignment]
+    # mid_felt    : 中音域(A3〜D#5 で全量、G2・C6 で 0)のフェルトの硬さ K_H にかける倍率(版 6 は 0.6。0.3 は「やわらかすぎ」)。1 = そのまま。
+    #               中音域の倍音の釣り合いが録音 3 つより上の倍音(第 4〜8)で 5〜8 dB 強く、基音が細かった(「中音域が薄い」)
+    mid_felt: float = None  # type: ignore[assignment]
+    # inharm_iowa : 低音〜中低音の B を Iowa(Steinway B)に寄せる強さ(_INHARM_IOWA ** inharm_iowa。版 6 は 1)。0 = そのまま
+    inharm_iowa: float = None  # type: ignore[assignment]
 
     def __post_init__(self):
         f0 = self.f0
@@ -266,6 +309,8 @@ class NoteParams:
             self.n_strings = n_strings_for(f0)
         if self.B is None:
             self.B = _B(f0) * self.inharm * (_INHARM5(f0) if self.inharm5 else 1.0)
+            if self.inharm_iowa:
+                self.B *= _INHARM_IOWA(f0) ** float(self.inharm_iowa)
         if self.T60_low is None:
             self.T60_low = _T60L(f0) * self.sustain
         if self.f_high is None:
@@ -290,6 +335,10 @@ class NoteParams:
         if self.K_H is None:
             # 整音: voicing=+1 で中高音のフェルト ×10、-1 で ×1/10(低音は控えめ)
             self.K_H = (_F1MM2 if v2 else _F1MM5 if t5 else _F1MM)(f0) * 10 ** v / (1e-3) ** self.alpha_H
+            if self.mid_felt is not None and self.mid_felt != 1.0:
+                # 中音域のフェルト(K_H を渡したときはかけない)
+                w = float(np.interp(math.log(f0), np.log([98.0, 220.0, 622.25, 1046.5]), [0.0, 1.0, 1.0, 0.0]))
+                self.K_H = self.K_H * float(self.mid_felt) ** w
         if self.x_hammer is None:
             self.x_hammer = (_XH2 if (v2 or self.hammer_pos2) else _XH)(f0) * self.strike
 

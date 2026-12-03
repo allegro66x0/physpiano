@@ -20,7 +20,7 @@
 ■ 音量の較正(§3.4): normalize しない。出力 = body_part(...) × CAL_GAIN × 10^(gain_db / 20)。
   CAL_GAIN は「gain_db = 0・既定の楽器(warmth 3 dB、wet 0.3、room 1、lid 1、width 1、brightness 0、resonance 1)・
   44.1 kHz で、C4(12 平均律)・vel 100・1 秒押さえた単音(ペダルなし)のステレオのピークが −12 dBFS」になる定数。
-  エンジンの版 0.3.0(音色の版 5・響板 v4)で測り直した値(0.1.0 では 0.02255。v4 は響板の高域を下げて
+  エンジンの版 0.4.0(音色の版 6・響板 v8)で測り直した値(0.3.0 は 0.008093、0.1.0 では 0.02255。v4 は響板の高域を下げて
   単位エネルギーに正規化するので、中低音が約 9 dB 大きくなる分を戻している。アクションのノイズ・鍵の底の音のピークも含む。
   tests_engine.py の test_calibration が確かめる)。
 
@@ -48,7 +48,7 @@ from .project import Compiled, prep_numbers, sample_of, tone_kwargs, tone_nonlin
 
 # gain_db = 0 のとき C4・vel 100 の単音のピークが −12 dBFS になる定数(上の docstring)
 # 0.01849 は音色の版 1・響板 v1・非線形なし(エンジン 0.1)の値。0.2 の既定の音は 1.7 dB 小さいので合わせ直した
-CAL_GAIN = 0.008093
+CAL_GAIN = 0.006343   # エンジン 0.4.0(音色の版 6・中音のフェルト 0.6・響板 v8 と整音・physical3)で測り直した。0.3.0 は 0.008093
 CAL_PEAK_DBFS = -12.0
 
 MAX_FREE_S = 30.0    # ダンパーが降りないときの弦の長さの上限 [s]
