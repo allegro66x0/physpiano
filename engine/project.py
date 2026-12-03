@@ -572,7 +572,7 @@ class CNote:
 # 引数が None の項目は NoteParams ではなく render_note(nonlinear=)に渡す(tone_nonlinear)
 TONE_KEYS = (("hammer_mass", "hammer_mass", 1.0), ("damper_t60", "T60_release", 0.25), ("sustain", "sustain", 1.0),
              ("prompt", "prompt", None), ("strike", "strike", 1.0), ("inharm", "inharm", 1.0),
-             ("long", None, 1.0))
+             ("long", None, 1.0), ("mid_felt", "mid_felt", 0.6))
 
 
 def read_tone(inst) -> tuple:
