@@ -106,12 +106,14 @@ export interface Connection {
   forceMock: boolean;
   port: string | null;
   token: string | null;
+  /** ?host=link: DAW のプラグイン(physpiano Link)の窓の中。保存は DAW のソングがする */
+  inLink?: boolean;
 }
 
 export function readConnectionFromUrl(search: string): Connection {
   const q = new URLSearchParams(search);
   const port = q.get("port");
-  return { forceMock: q.get("mock") === "1" || !port, port, token: q.get("token") };
+  return { forceMock: q.get("mock") === "1" || !port, port, token: q.get("token"), inLink: q.get("host") === "link" };
 }
 
 export class EditorStore {
@@ -162,6 +164,7 @@ export class EditorStore {
   constructor(readonly connection: Connection, initial: Project = newProject()) {
     const conn = connection;
     this.history = new History(initial);
+    this.savedRef = this.project;
     const mock = () => this.getMock().createSocket();
     const real = (): EngineSocket => new WsSocket(engineUrl(conn.port ?? "47110", conn.token));
     this.client = new EngineClient({
@@ -191,6 +194,7 @@ export class EditorStore {
             break;
           case "load":
             this.history.reset(e.project);
+            this.markSaved(); // DAW のソングの版(DAW から見れば保存してある)
             this.pruneSelection();
             this.addLog("info", `エンジンからプロジェクトを読み込みました(rev ${e.rev})`);
             break;
@@ -274,6 +278,20 @@ export class EditorStore {
     return this.history.present;
   }
 
+  /** 最後に保存した・開いた・新しく作った・エンジン(DAW のソング)から読み込んだ時点のプロジェクト */
+  private savedRef: Project;
+
+  /** 保存していない変更があるか(履歴は版を丸ごと持つので、元に戻して保存した時点に戻れば false) */
+  get dirty(): boolean {
+    return this.project !== this.savedRef;
+  }
+
+  /** その版を「保存した」とする(保存・開く・新規・読み込みのあと)。
+   * 保存はファイルに書き終わるのを待つので、書き始めたときの版を渡す(待つ間の編集まで保存したことにしない) */
+  markSaved(p: Project = this.project): void {
+    this.savedRef = p;
+  }
+
   get tempo(): TempoMap {
     const src = this.project.tempo;
     if (this.tempoCache?.src !== src) {
@@ -349,6 +367,7 @@ export class EditorStore {
   /** ファイルを開いた: 置き換えて履歴を消す */
   replaceProject(p: Project, fileName?: string): void {
     this.history.reset(p);
+    this.markSaved();
     this.selection = new Set();
     if (fileName) this.fileName = fileName;
     this.cursorBeat = 0;
