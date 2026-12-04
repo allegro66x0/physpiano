@@ -16,3 +16,7 @@ __pycache__/
 # 物差しの参考音源(ruler.py・ref_midi.py。配らない)。手元の市販の音源を測った値も入れない
 refs/
 analysis/ruler/ravel.json
+# 市販の音源(UAD Ravel)を測った値は、どの形でも入れない(hybrid_lab・partial_lab の出力も)。
+# 2026-12-04 に誤ってコミットしたものを履歴から消した
+analysis/ruler/*ravel*
+analysis/ruler/hybrid_resid.json
