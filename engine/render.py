@@ -12,9 +12,10 @@
   弦を計算し直さない。持つのは F_raw だけ(float32)。メモリの LRU(既定 1 GiB)。ディスクは後回し。
   - hold は「打鍵のサンプル i0 = floor(t·fs)」から「ダンパーが降りるサンプル」までの整数。鍵を離すサンプルは
     i0 + round(dur·fs)(音を動かしても丸めで 1 サンプルずれないように。§2.1 の floor は打鍵の位置に使う)
-  - 長さ: ダンパーが降りてから 1 秒。降りなければ −90 dB まで(1.5 × 余韻の T60、上限 MAX_FREE_S 秒)で、
-    最後の 0.5 秒をフェードする。ダンパーが降りる前に −90 dB まで消えるなら「降りない」として扱う
-    (ペダルを長く踏んでいる区間で音を動かしても当たりやすい)
+  - 長さ: ダンパーが降りてから 1 秒か、ダンパーの T60(instrument.tone.damper_t60)の 1.5 倍(−90 dB)の長いほう
+    (release_len_s。既定の 0.25 s なら 1 秒)。降りなければ −90 dB まで(1.5 × 余韻の T60。tone の sustain・prompt 込み、
+    上限 MAX_FREE_S 秒。free_len_s)で、最後の 0.5 秒をフェードする。ダンパーが降りるのが、その長さの 1 秒前より後なら
+    「降りない」として扱う(もうほとんど消えている。ペダルを長く踏んでいる区間で音を動かしても当たりやすい)
   - render_note には hold・長さを (サンプル数 + 0.5) / fs で渡す(中で int(…·fs) してちょうどその数になる)
 
 ■ 音量の較正(§3.4): normalize しない。出力 = body_part(...) × CAL_GAIN × 10^(gain_db / 20)。
@@ -44,7 +45,7 @@ import numpy as np
 
 from . import ENGINE_VERSION, threads
 from .draft import LEVELS, DraftBank, bracket, round_f0
-from .project import Compiled, prep_numbers, sample_of, tone_kwargs, tone_nonlinear
+from .project import Compiled, prep_numbers, sample_of, tone_kwargs, tone_nonlinear, tone_release
 
 # gain_db = 0 のとき C4・vel 100 の単音のピークが −12 dBFS になる定数(上の docstring)
 # 0.01849 は音色の版 1・響板 v1・非線形なし(エンジン 0.1)の値。0.2 の既定の音は 1.7 dB 小さいので合わせ直した
@@ -52,7 +53,8 @@ CAL_GAIN = 0.006343   # エンジン 0.4.0(音色の版 6・中音のフェル�
 CAL_PEAK_DBFS = -12.0
 
 MAX_FREE_S = 30.0    # ダンパーが降りないときの弦の長さの上限 [s]
-RELEASE_S = 1.0      # ダンパーが降りてから計算する長さ [s]
+RELEASE_S = 1.0      # ダンパーが降りてから計算する長さ [s](の最小。release_len_s)
+RELEASE_T60 = 1.5    # ダンパーが降りてから、ダンパーの T60 のこの倍(−90 dB)までは計算する
 FADE_S = 0.5
 SEG_S = 2.0          # 区間(coverage・再生のバッファの切り替え)の長さの目安 [s]
 XFADE_S = 0.010
@@ -64,12 +66,20 @@ def seg_frames(fs):
     return 1024 * max(1, round(SEG_S * fs / 1024))
 
 
-def free_len_s(f0: float) -> float:
-    """ダンパーが降りないときに弦を計算する長さ: 余韻の T60 の 1.5 倍(−90 dB)、上限 MAX_FREE_S。"""
+def free_len_s(f0: float, tone: tuple = ()) -> float:
+    """ダンパーが降りないときに弦を計算する長さ: 余韻の T60 の 1.5 倍(−90 dB)、上限 MAX_FREE_S。
+    tone: instrument.tone(project.read_tone)。余韻の長さ(sustain)・二段減衰(prompt)も入れる(以前は既定の弦で決めていて、
+    sustain を大きくすると −90 dB より前で切れた。既定の tone なら以前と同じ長さ)"""
     from params import NoteParams
     from strings import two_stage_ratios
-    p = NoteParams(float(f0))
+    p = NoteParams(float(f0), **tone_kwargs(tone))
     return float(min(MAX_FREE_S, max(2.0, 1.5 * two_stage_ratios(p)[1] * p.T60_low)))
+
+
+def release_len_s(tone: tuple = ()) -> float:
+    """ダンパーが降りてから弦を計算する長さ [s]: 1 秒(RELEASE_S)か、ダンパーの T60 の 1.5 倍(−90 dB)の長いほう。
+    以前は 1 秒に固定で、damper_t60 を 5 秒にすると −12 dB のところで切れてプツッと鳴った。既定(0.25 s)なら 1 秒のまま"""
+    return max(RELEASE_S, RELEASE_T60 * tone_release(tone))
 
 
 # ----------------------------------------------------------------------------
@@ -264,9 +274,11 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
         holds = sos.get(perform._key_of(cn.f0, sf) if hk is None else hk[ni], ()) if sos else ()
         j = _damper_sample(r, nup, holds)
         f0r = round_f0(cn.f0)
-        free = int(free_len_s(f0r) * fs)
-        rel = int(RELEASE_S * fs)
-        if j is None or (j - i0) + rel >= free:
+        free = int(free_len_s(f0r, cn.tone) * fs)
+        rel = int(release_len_s(cn.tone) * fs)
+        # 「降りない」として扱うかは、以前どおり 1 秒(RELEASE_S)で決める(ダンパーの T60 を長くしたときに、ダンパーを
+        # 無視する範囲が広がらないように)
+        if j is None or (j - i0) + int(RELEASE_S * fs) >= free:
             hold_n, dur_n = None, free
         else:
             hold_n, dur_n = j - i0, j - i0 + rel
@@ -790,9 +802,9 @@ class Renderer:
                    velocity_to_speed(int(vel)), preps, voicing, 0.0, mis, tone)
         f0r = round_f0(f0)
         hold_n = int(max(0.02, len_s) * fs)
-        free = int(free_len_s(f0r) * fs)
-        rel = int(RELEASE_S * fs)
-        if hold_n + rel >= free:
+        free = int(free_len_s(f0r, tone) * fs)
+        rel = int(release_len_s(tone) * fs)
+        if hold_n + int(RELEASE_S * fs) >= free:   # make_plan と同じ決め方
             hold_n, dur_n = None, free
         else:
             dur_n = hold_n + rel

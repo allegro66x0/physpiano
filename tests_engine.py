@@ -534,6 +534,41 @@ def _change_time_before_is_same():
     assert render.change_time(g, compile_project(copy.deepcopy(dg), fs))[0] is None
 
 
+def test_release_length():
+    """ダンパーが降りたあとに計算する長さ: 1 秒か、ダンパーの T60(instrument.tone.damper_t60)の 1.5 倍(−90 dB)の長いほう。
+    以前は 1 秒に固定で、damper_t60 を 5 秒にすると −12 dB のところで切れてプツッと鳴った。下書きも同じ。
+    ダンパーが降りないときの長さは tone の sustain も入れる。既定の tone の長さは以前と同じ。"""
+    fs = 44100
+    d = load("project_min.json")
+    d["notes"] = [{"id": "a", "beat": 0, "len": 1.0, "key": 72, "cents": 0.0, "vel": 90}]   # 0.5 s 押さえる
+    jb = render.make_plan(compile_project(d, fs), fs).jobs[0]
+    assert jb.dur_n - jb.hold_n == int(1.0 * fs)   # 既定は 1 秒のまま
+    d5 = copy.deepcopy(d)
+    d5["instrument"]["tone"] = {"damper_t60": 5.0}
+    cache = render.StringCache()
+    _, p5 = render.render_offline(compile_project(d5, fs), fs, cache)
+    jb = p5.jobs[0]
+    assert jb.hold_n is not None and jb.dur_n - jb.hold_n == int(7.5 * fs), (jb.hold_n, jb.dur_n)
+    x = cache.get(jb.key).astype(np.float64)
+    at_damp = np.max(np.abs(x[jb.hold_n:jb.hold_n + int(0.05 * fs)]))
+    tail = np.max(np.abs(x[-int(0.01 * fs):]))
+    assert tail < 1e-3 * at_damp, 20 * np.log10(tail / at_damp)   # 切れるところで −60 dB より小さい
+    # 下書きも同じ長さまで減衰をかける
+    db = DraftBank(fs)
+    db.tone = compile_project(d5, fs).tone
+    f = 523.2511
+    db.render(f, 70, 0.0)
+    y = db.note_force(f, 70, 0.0, hold_n=11025)
+    assert len(y) == 4 * fs or len(y) == 11025 + int(7.5 * fs)   # 下書きの長さ(4 秒)か、減りきるまで
+    # 余韻の長さ(sustain)を伸ばすと、ダンパーが降りないときの長さも伸びる(既定の tone なら以前と同じ)
+    ds = copy.deepcopy(d)
+    ds["instrument"]["tone"] = {"sustain": 1.6}
+    cps = compile_project(ds, fs)
+    f0 = cps.notes[0].f0
+    assert render.free_len_s(f0, compile_project(d, fs).tone) == render.free_len_s(f0)
+    assert abs(render.free_len_s(f0, cps.tone) / render.free_len_s(f0) - 1.6) < 1e-9
+
+
 def test_draft():
     assert bracket(20) == (20, 20, 0.0) and bracket(57.5) == (45, 70, 0.5) and bracket(127)[0] == 120
     db = DraftBank(44100)

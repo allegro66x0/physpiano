@@ -6,8 +6,8 @@
     - 強さは近い 2 段を混ぜる(段の外は端の段を音量だけ変えて使う)
     - 周波数が合わないもの(`cents`、音律を変えた直後、まだ下書きのない鍵)は、近い周波数の下書きを
       再生速度で変えて使う(1 オクターブ以内)
-    - ダンパー: 降りるサンプルから先に T60 = 0.25 s(instrument.tone.damper_t60)の減衰をかけ、1 秒で切る。
-      降りなければ最後の 0.5 秒をフェード
+    - ダンパー: 降りるサンプルから先に T60 = 0.25 s(instrument.tone.damper_t60)の減衰をかけ、1 秒か T60 の 1.5 倍
+      (−90 dB)の長いほうで切る(本番と同じ render.release_len_s)。降りなければ最後の 0.5 秒をフェード
 - 共鳴弦・ソフトペダル・仕込みは入らない(下書きの限界)。
 - メモリだけに持つ(LRU)。ディスクに残すのは後回し。
 
@@ -26,7 +26,6 @@ from . import ENGINE_VERSION
 LEVELS = (20, 45, 70, 95, 120)
 DRAFT_S = 4.0
 RELEASE_T60 = 0.25   # params.NoteParams.T60_release と同じ
-RELEASE_S = 1.0
 FADE_S = 0.5
 MAX_RATE_OCT = 1.0   # 再生速度で変えてよい幅 [オクターブ]
 
@@ -169,7 +168,9 @@ class DraftBank:
             y = y * (velocity_to_speed(vel) / velocity_to_speed(ref))
         fs = self.fs
         if hold_n is not None and hold_n < len(y):
-            end = min(len(y), hold_n + int(RELEASE_S * fs))
+            from .render import release_len_s
+            # 以前は 1 秒で切っていて、damper_t60 を長くすると減りきる前に切れた
+            end = min(len(y), hold_n + int(release_len_s(self.tone) * fs))
             t = np.arange(end - hold_n) / fs
             y = y[:end].copy()
             from .project import tone_release
