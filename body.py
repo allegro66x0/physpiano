@@ -853,6 +853,12 @@ def knock_gain(f0, knock=None, board=None):
 _ACTION_CACHE: dict = {}
 
 
+def _spec_key(d):
+    """版の中身(V4_ACTION などの dict)をキャッシュの鍵にする形: 中身の文字。以前は id(dict) で、dict を作り直して
+    同じ id が使い回されたときや、その場で書き換えたときに、前の中身で作った音を返した"""
+    return repr(d)
+
+
 def _pts(pts, f0):
     return float(np.interp(np.log(f0), np.log([f for f, _ in pts]), [a for _, a in pts]))
 
@@ -867,7 +873,7 @@ def action_noise(f0, speed, fs=FS, board=None):
     lv = _pts(ac["level"], f0)
     if lv <= 0:
         return None
-    key = (b_, round(float(f0), 2), round(float(speed), 4), fs, id(ac))
+    key = (b_, round(float(f0), 2), round(float(speed), 4), fs, _spec_key(ac))
     if key in _ACTION_CACHE:
         return _ACTION_CACHE[key]
     rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000))])
@@ -910,7 +916,7 @@ def action_force(f0, speed, fs=FS, board=None):
     lv = _pts(ac["level"], f0)
     if lv <= 0:
         return None
-    key = ("board", b_, round(float(f0), 2), round(float(speed), 4), fs, id(ac))
+    key = ("board", b_, round(float(f0), 2), round(float(speed), 4), fs, _spec_key(ac))
     if key in _ACTION_CACHE:
         return _ACTION_CACHE[key]
     rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000)), 1])
@@ -961,7 +967,7 @@ def key_force(f0, speed, fs=FS, board=None):
     k = None if (b_ == "v1" or speed is None or f0 is None) else _spec(b_).get("key")
     if not k or speed <= 0:
         return None
-    key = ("key", b_, round(float(f0), 2), round(float(speed), 4), fs, id(k))
+    key = ("key", b_, round(float(f0), 2), round(float(speed), 4), fs, _spec_key(k))
     if key in _ACTION_CACHE:
         return _ACTION_CACHE[key]
     rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000)), 2])
@@ -989,7 +995,7 @@ def release_force(f0, fs=FS, board=None):
     r = None if (b_ == "v1" or f0 is None) else _spec(b_).get("release")
     if not r:
         return None
-    key = ("release", b_, round(float(f0), 2), fs, id(r))
+    key = ("release", b_, round(float(f0), 2), fs, _spec_key(r))
     if key in _ACTION_CACHE:
         return _ACTION_CACHE[key]
     rng = np.random.default_rng([int(round(f0 * 100)), 3])

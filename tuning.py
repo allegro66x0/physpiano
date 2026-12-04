@@ -255,7 +255,11 @@ class Stretch:
     def octave_cents(self, f: float) -> float:
         """下の音 f のオクターブに要る広がり Δ(f) [セント](強さ 1 のとき)。"""
         import numpy as np
-        xs, ds = _delta_grid(self.rule, float(self.inharm), int(self.fs), self.partials)
+        from params import defaults_sig
+        # 倍音の位置は弦の既定(音色の版の B・格子)で決まるので、その指紋もキャッシュの鍵に入れる(以前は入っておらず、
+        # params.TONE_VERSION を書き換えても前の版の Δ を返した)
+        xs, ds = _delta_grid(self.rule, float(self.inharm), int(self.fs), self.partials,
+                             defaults_sig(("params", "strings")))
         return float(np.interp(math.log2(f), xs, ds))
 
     def _c(self, f: float) -> float:
@@ -313,8 +317,8 @@ def _rule_weights(rule, f):
 
 
 @lru_cache(maxsize=32)
-def _delta_grid(rule, inharm, fs, partials):
-    """log2 f の格子と、そこでの Δ(f) [セント]。"""
+def _delta_grid(rule, inharm, fs, partials, sig=None):
+    """log2 f の格子と、そこでの Δ(f) [セント]。sig は弦の既定の指紋(キャッシュの鍵にするだけ。中では使わない)。"""
     import numpy as np
     lo, hi, per = _GRID
     xs = np.linspace(lo, hi, int((hi - lo) * per) + 1)

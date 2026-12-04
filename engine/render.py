@@ -128,17 +128,20 @@ class Job:
 
 
 def tone_sig():
-    """弦の音を決める全体の既定(音色の版・弦の非線形・響板の版)。キャッシュの鍵に入れる。"""
+    """弦の音を決める全体の既定。キャッシュ(弦・共鳴弦の並び・共鳴弦と響板の段・下書き)の鍵に入れる。
+    読める形の 3 つ(音色の版・弦の非線形・響板の版)と、params・strings・body・sympathetic に置いた既定の値
+    すべての指紋(params.defaults_sig。LONG_FADE_PHYS3 の中身・DETUNE_FLOOR_HZ・EVEN_DB なども入る)。"""
     import body
     import params
     import strings
-    return (params.TONE_VERSION, repr(strings.NONLINEAR), strings.LONG_GAIN_SOFT, getattr(strings, "LONG_GAIN_PHYSICAL", None),
-            strings.LONG_FADE_SOFT, body.BOARD)
+    return (params.TONE_VERSION, repr(strings.NONLINEAR), body.BOARD, params.defaults_sig())
 
 
-def string_key(f0r, vel, hold_n, dur_n, preps, voicing, una_corda, fs, mistune=(1.0, 0), tone=()):
+def string_key(f0r, vel, hold_n, dur_n, preps, voicing, una_corda, fs, mistune=(1.0, 0), tone=(), sig=None):
+    """sig: tone_sig() の値(たくさんの音の鍵を作るときは、先に 1 回だけ求めて渡す)"""
     return (f0r, int(vel), hold_n, int(dur_n), prep_numbers(preps), round(float(voicing), 9),
-            float(una_corda), int(fs), ENGINE_VERSION, tone_sig(), (float(mistune[0]), int(mistune[1])), tuple(tone))
+            float(una_corda), int(fs), ENGINE_VERSION, tone_sig() if sig is None else sig,
+            (float(mistune[0]), int(mistune[1])), tuple(tone))
 
 
 def render_string(job: Job, fs: int) -> np.ndarray:
@@ -253,6 +256,7 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
     hk = hold_keys(cp, sf) if cp.grid else None   # 微分音の弦(§8.13)は弦ごとにつかむ
     sos = (perform._sostenuto_holds(pn, perform._pedal_array(cp.sostenuto, n_plan, fs), fs, n_plan, sf, hk)
            if cp.sostenuto and len(sf) else {})
+    sig = tone_sig()
     jobs = []
     for ni, cn in enumerate(notes):
         i0 = sample_of(cn.t, fs)
@@ -267,7 +271,7 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
         else:
             hold_n, dur_n = j - i0, j - i0 + rel
         td = None if j is None else j / fs
-        key = string_key(f0r, cn.vel, hold_n, dur_n, cn.preps, cn.voicing, cn.una_corda, fs, cn.mistune, cn.tone)
+        key = string_key(f0r, cn.vel, hold_n, dur_n, cn.preps, cn.voicing, cn.una_corda, fs, cn.mistune, cn.tone, sig)
         jobs.append(Job(cn, i0, hold_n, dur_n, td, f0r, key))
     # ベンドで下げると音が伸びる(bend_warp)。その分だけ長く取る
     stretch = 1.0 / bend_min_ratio(cp.bend)

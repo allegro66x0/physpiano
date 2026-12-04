@@ -215,7 +215,10 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
     loss2, tune2 = bool(p_t.loss2), bool(p_t.sym_tune2)
     # 調律の狂い(tone の mistune)も弾いた弦と同じずれにする
     mis = (float(p_t.mistune), int(p_t.mistune_seed))
-    key = (tuple(np.round(string_f0s, 4)), fs, voicing) + ((("loss2", loss2, tune2),) if (loss2 or tune2) else ())         + ((("mistune",) + mis,) if mis != (1.0, 0) else ())
+    # 鍵には音色の版と、既定の値の指紋(params.defaults_sig)も入れる。以前は入っておらず、params.TONE_VERSION などを
+    # 書き換えても(版 4〜6 は loss2・sym_tune2 が同じなので)前の版の共鳴弦を使い回した
+    from params import defaults_sig
+    key = (tuple(np.round(string_f0s, 4)), fs, voicing, int(p_t.tone), loss2, tune2, mis, defaults_sig())
     if key not in _BANK_CACHE:
         _BANK_CACHE[key] = build_bank(string_f0s, fs, voicing, loss2=loss2, tune2=tune2,
                                       mistune=mis[0], mistune_seed=mis[1])

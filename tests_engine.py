@@ -300,6 +300,86 @@ def test_cache_hits():
     assert len(y2) == len(y2b) and not np.array_equal(y1, y2)
 
 
+def test_cache_keys_follow_settings():
+    """計算のキャッシュの鍵に、音を決める既定の値(モジュールに置いた大文字の名前)が入っている。聴き比べのスクリプトが
+    既定を書き換えて鳴らしたとき、前の設定の結果ではなく、変えた設定の結果が返る。"""
+    import body
+    import params
+    import perform
+    import strings
+    import tuning
+    # 1) エンジンの鍵(tone_sig。弦・共鳴弦の並び・共鳴弦と響板の段・下書きの鍵に入る)
+    base = render.tone_sig()
+    for mod, name, val in ((strings, "DETUNE_FLOOR_HZ", 0.03), (strings, "LONG_FADE_PHYS3", ((55.0, 1.0), (440.0, 0.0))),
+                           (body, "EVEN_AMOUNT", 0.0), (body, "EVEN_DB", ((21, 0.0), (108, 0.0))),
+                           (params, "TONE_VERSION", 5), (body, "BOARD_SPECS", dict(body.BOARD_SPECS, v8=body.BOARD_SPECS["v4"]))):
+        saved = getattr(mod, name)
+        setattr(mod, name, val)
+        try:
+            assert render.tone_sig() != base, name
+        finally:
+            setattr(mod, name, saved)
+        assert render.tone_sig() == base, name
+    saved = body.BOARD_SPECS["v8"]
+    body.BOARD_SPECS["v8"] = dict(saved, even=False)   # dict の 1 段目を入れ替えても
+    try:
+        assert render.tone_sig() != base
+    finally:
+        body.BOARD_SPECS["v8"] = saved
+    # 弦のキャッシュを使い回しても、変えた設定の音になる(A1 は DETUNE_FLOOR_HZ で複弦のずれが決まる)
+    fs = 44100
+    d = load("project_min.json")
+    d["notes"] = [{"id": "a", "beat": 0, "len": 0.5, "key": 33, "cents": 0.0, "vel": 80}]
+    cache = render.StringCache()
+    y0, _ = render.render_offline(compile_project(d, fs), fs, cache)
+    saved = strings.DETUNE_FLOOR_HZ
+    strings.DETUNE_FLOOR_HZ = 0.03
+    try:
+        y1, _ = render.render_offline(compile_project(d, fs), fs, cache)
+        y1b, _ = render.render_offline(compile_project(d, fs), fs, render.StringCache())
+    finally:
+        strings.DETUNE_FLOOR_HZ = saved
+    assert np.array_equal(y1, y1b) and not np.array_equal(y0, y1)
+    # 2) perform の共鳴弦のキャッシュ: 版を書き換えたら作り直す(版 5・6 は loss2・sym_tune2 が同じ)
+    notes = [perform.Note(0.0, 110.0, 2.0, 0.3)]
+    kw = dict(length=0.5, normalize=False, return_parts=True, string_f0s=[110.0, 165.0, 220.0])
+    saved = params.TONE_VERSION
+    try:
+        params.TONE_VERSION = 5
+        F5 = perform.render_performance(notes, [(0.0, 1.0)], **kw)[2]
+        params.TONE_VERSION = 6
+        F6 = perform.render_performance(notes, [(0.0, 1.0)], **kw)[2]
+        perform._BANK_CACHE.clear()
+        F6b = perform.render_performance(notes, [(0.0, 1.0)], **kw)[2]
+    finally:
+        params.TONE_VERSION = saved
+    assert np.array_equal(F6, F6b) and not np.array_equal(F5, F6)
+    # 3) ストレッチの格子(tuning._delta_grid): 版を書き換えたら計算し直す
+    st = tuning.Stretch(1.0)
+    saved = params.TONE_VERSION
+    try:
+        params.TONE_VERSION = 6
+        a = st.octave_cents(98.0)
+        params.TONE_VERSION = 5
+        b = st.octave_cents(98.0)
+        tuning._delta_grid.cache_clear()
+        b2 = st.octave_cents(98.0)
+    finally:
+        params.TONE_VERSION = saved
+    assert b == b2 and a != b, (a, b, b2)
+    # 4) アクションの音のキャッシュ(body._ACTION_CACHE): 版の中身の dict をその場で書き換えても前の音を返さない
+    _, y = body.action_noise(2093.0, 2.26, board="v8")
+    ac = body.BOARD_SPECS["v8"]["action"]
+    saved = ac["gain"]
+    ac["gain"] = 2 * saved
+    try:
+        _, y2 = body.action_noise(2093.0, 2.26, board="v8")
+    finally:
+        ac["gain"] = saved
+    assert np.allclose(y2, 2 * y)
+    assert np.array_equal(body.action_noise(2093.0, 2.26, board="v8")[1], y)
+
+
 def test_tone():
     """instrument.tone: 省くのと既定を書くのは同じ音。変えた項目は弦を計算し直し、音が変わる。
     下書きはダンパー(damper_t60)だけなら作り直さない。"""
