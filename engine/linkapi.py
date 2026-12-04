@@ -69,7 +69,8 @@ class LinkMixin:
         if cp is None or r.fs != self.fs:
             return
         try:
-            bm.publish(cp.project_id, r.fs, cp.tempo, buf, list(r.buffer_segs), self._digests.get(rev))
+            bm.publish(cp.project_id, r.fs, cp.tempo, buf, list(r.buffer_segs), self._digests.get(rev),
+                       complete=r.buffer_complete)
         except Exception:  # noqa: BLE001
             traceback.print_exc()
 

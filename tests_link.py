@@ -81,6 +81,11 @@ def test_layout():
     # 本番 + 空 のブロックは古い本番(バウンスは本番を待つ)
     sb.write(buf[:1500], [(0, 1500, "final"), (1500, 2048, "empty")])
     assert list(st["state"][:2]) == [B.FINAL, B.STALE]
+    # その版の本番がそろった(complete): データより後ろのブロックも本番(無音)。バウンスが曲の終わりの先で待たない
+    sb.write(buf[:1500], [(0, 1500, "final")], complete=True)
+    assert list(st["state"]) == [B.FINAL] * nb and not np.any(au[1500:])
+    sb.write(buf[:1500], [(0, 1500, "final")])
+    assert list(st["state"]) == [B.FINAL, B.FINAL, B.EMPTY, B.EMPTY, B.EMPTY]
     # Link の状態の場所: 何も書かれていなければ全部 0
     ls = sb.read_link()
     assert ls["heartbeat"] == 0 and ls["playing"] == 0
@@ -346,6 +351,49 @@ async def _test_editor_after_link():
                                       timeout=120)
             assert done["type"] == "export.done", done
             await ws.close()
+    finally:
+        fl.close()
+        await eng.stop()
+
+
+def test_bounce_past_end_is_final():
+    """本番ができたら、共有バッファの容量の終わりまで全部のブロックが本番になる(曲の終わりより先も無音の本番)。
+    音符のないプロジェクトも同じ。以前はデータより後ろ・音符のない版が空のままで、Link のバウンスがブロックごとに 30 秒待った"""
+    asyncio.run(_test_past_end())
+
+
+async def _test_past_end():
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    fl = FakeLink(tmp / "physpiano" / "engine.json")
+
+    async def all_final():
+        t0 = time.time()
+        while time.time() - t0 < 120:
+            if eng.renderer.final_for(eng.rev) is not None and eng.renderer.buffer_complete:
+                await asyncio.sleep(0.3)
+                cur = eng.buffers.cur
+                fl.open(cur.path)                                      # Link と同じくファイルを開いて状態を読む
+                if set(fl.block_states(0, cur.frames)) == {B.FINAL}:
+                    return cur.frames
+            await asyncio.sleep(0.2)
+        fl.open(eng.buffers.cur.path)
+        raise TimeoutError(sorted(set(fl.block_states(0, eng.buffers.cur.frames))))
+
+    try:
+        p = small_project("77777777-7777-4777-8777-777777777777")     # 4 拍(約 2 秒)の音、容量は 60 秒
+        await loop.run_in_executor(None, fl.attach, p)
+        cap = await all_final()
+        assert cap >= int(30 * eng.fs)
+        empty = small_project("77777777-7777-4777-8777-777777777777")
+        empty["notes"] = []                                            # 音符のない版
+        await loop.run_in_executor(None, fl.attach, empty)
+        await all_final()
     finally:
         fl.close()
         await eng.stop()
