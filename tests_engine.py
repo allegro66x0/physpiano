@@ -614,6 +614,95 @@ async def _test_server():
     assert not (tmp / "physpiano" / "engine.json").exists()
 
 
+class _FakePlayer:
+    """音声の出力装置の代わり(試聴で鳴らしたものを覚える)。"""
+
+    def __init__(self):
+        self.voices = []
+        self.audition_stops = 0
+        self.playing = False
+        self.latency_s = 0.0
+
+    def audition(self, key, y):
+        self.voices.append(key)
+
+    def audition_stop(self):
+        self.audition_stops += 1
+
+    def play(self, pos):
+        self.playing = True
+
+    def stop(self):
+        self.playing = False
+
+    def position(self):
+        return 0, time.monotonic()
+
+    def set_buffer(self, buf):
+        pass
+
+    def close(self):
+        pass
+
+
+def test_audition_does_not_block():
+    """試聴の計算(final は低音で数秒)の間も WebSocket の受信を止めない。stop はすぐ効き、stop・新しい試聴のあとに
+    できた古い試聴の音は鳴らさない。以前は計算を await していたので、その間 audition.stop も transport.stop も届かず、
+    止めたあとに前の音が鳴った"""
+    asyncio.run(_test_audition_nonblocking())
+
+
+async def _test_audition_nonblocking():
+    import aiohttp
+    from engine.server import Engine
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_srv_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    fp = eng.player = _FakePlayer()
+
+    def slow_final(cp, key, cents, vel, len_s):
+        time.sleep(2.0)            # 低音の仕込んだ音を、その場で計算しているつもり
+        return np.zeros((100, 2), np.float32)
+
+    eng.renderer.audition_final = slow_final
+    eng.renderer.audition_audio = lambda cp, key, cents, vel, len_s: np.zeros((100, 2), np.float32)
+    try:
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            await c.recv_until(lambda m: m["type"] == "hello.ok")
+            # final の計算中に stop → 返事はすぐ来る。できた音は鳴らさない
+            t0 = time.perf_counter()
+            await c.send(type="audition", key=30, vel=80, len_s=1.0, final=True)
+            await c.send(type="audition.stop")
+            await c.send(type="transport.stop")
+            await c.recv_until(lambda m: m["type"] == "transport")
+            dt = time.perf_counter() - t0
+            assert dt < 1.0, dt
+            assert fp.audition_stops == 1
+            await asyncio.sleep(2.5)
+            assert fp.voices == [], fp.voices
+            # final の計算中に別の鍵の試聴(下書き)→ 新しいほうはすぐ鳴り、あとでできた final は鳴らさない
+            await c.send(type="audition", key=30, vel=80, len_s=1.0, final=True)
+            await asyncio.sleep(0.2)
+            await c.send(type="audition", key=40, vel=80, len_s=1.0)
+            await asyncio.sleep(0.5)
+            assert fp.voices == [40], fp.voices
+            await asyncio.sleep(2.0)
+            assert fp.voices == [40], fp.voices
+            # 下書きの試聴は続けて送っても全部鳴る(別の鍵は混ぜて鳴らす)
+            for k in (60, 64, 67):
+                await c.send(type="audition", key=k, vel=80, len_s=1.0)
+            await asyncio.sleep(0.5)
+            assert sorted(fp.voices[1:]) == [60, 64, 67], fp.voices
+            await ws.close()
+    finally:
+        await eng.stop()
+
+
 # ----------------------------------------------------------------------------
 # 速さ
 # ----------------------------------------------------------------------------

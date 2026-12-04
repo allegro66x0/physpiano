@@ -96,6 +96,9 @@ class Engine(LinkMixin):
         self._sent_tuning = None   # 最後に送った tuning.keys の中身
         self._sent_preps = 0       # 最後に送った preps.keys の仕込み表(0 = まだ送っていない)
         self._last_status = {}     # ws → (rev, notes, coverage, pending)
+        self._aud_seq = 0          # 試聴の通し番号(届いた順)
+        self._aud_cut = 0          # この番号までの試聴は鳴らさない(audition.stop を受けた)
+        self._aud_key = {}         # 鍵 → その鍵の最後の試聴の番号
         self.runner = None
         self.state_path = state_dir() / "engine.json"
         self._link_init()
@@ -275,6 +278,7 @@ class Engine(LinkMixin):
         if t == "audition":
             return await self.on_audition(ws, msg, req)
         if t == "audition.stop":
+            self._aud_cut = self._aud_seq   # 計算中の試聴は、できても鳴らさない
             if self.player is not None:
                 self.player.audition_stop()
             return
@@ -363,14 +367,39 @@ class Engine(LinkMixin):
         cp = self.cp
         if cp is not None and key not in cp.key_f0:
             return await self._send(ws, {"type": "error", "code": "tuning_error", "message": f"鍵 {key} は音律で鳴らない", **req})
+        # 計算はスレッドに出して、ここでは待たない。final(仕込んだ音)は低音で数秒かかり、以前はその間 WebSocket の受信が
+        # 止まって audition.stop・transport.stop も次の試聴も効かなかった
+        self._aud_seq += 1
+        seq = self._aud_seq
+        self._aud_key[key] = seq
+        asyncio.ensure_future(self._audition(ws, req, seq, msg.get("final") is True, cp, key, float(cents), int(vel),
+                                             float(min(len_s, 30.0))))
+
+    def _audition_live(self, seq, key, final) -> bool:
+        """試聴 seq の音ができたとき、まだ鳴らしてよいか。audition.stop のあと・同じ鍵の新しい試聴のあとは鳴らさない。
+        final は計算が長いので、ほかの鍵でも新しい試聴が来ていれば鳴らさない(数秒後に前の音が鳴りださないように)"""
+        if seq <= self._aud_cut or self._aud_key.get(key) != seq:
+            return False
+        return not final or seq == self._aud_seq
+
+    async def _audition(self, ws, req, seq, final, cp, key, cents, vel, len_s):
+        r = self.renderer
         # final: true = 仕込んだ音(本物の弦をその場で計算。2 回目からはキャッシュ)。なければ下書き
-        fn = self.renderer.audition_final if msg.get("final") is True else self.renderer.audition_audio
-        y = await asyncio.get_running_loop().run_in_executor(
-            None, fn, cp, key, float(cents), int(vel), float(min(len_s, 30.0)))
-        if y is None:
+        fn = r.audition_final if final else r.audition_audio
+        try:
+            y = await asyncio.get_running_loop().run_in_executor(None, fn, cp, key, cents, vel, len_s)
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            return await self._send(ws, {"type": "error", "code": "internal",
+                                         "message": f"試聴の音を作れない: {type(e).__name__}: {e}", **req})
+        if y is None or r is not self.renderer or not self._audition_live(seq, key, final):
+            return   # 鳴らない鍵・サンプルレートが変わった・新しい試聴か stop が来た
+        player = self.player
+        if player is None:
             return
         try:
-            self.player.audition(key, y)
+            player.audition(key, y)
         except Exception as e:  # noqa: BLE001
             await self._send(ws, {"type": "error", "code": "internal", "message": f"音声の出力装置が開けない: {e}", **req})
 

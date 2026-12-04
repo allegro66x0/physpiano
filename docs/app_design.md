@@ -185,8 +185,8 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 | `view` | `start_beat`, `end_beat` | 画面に見えている範囲 |
 | `transport.play` | `beat` | スタンドアロン再生をその拍から(Link の DAW が再生中なら無視して `error: host_playing`) |
 | `transport.stop` | — | |
-| `audition` | `key`, `cents`, `vel`, `len_s`, `final?` | 1 音の試聴(下書きの音ですぐ鳴らす)。同じ鍵の前の試聴は切る。再生中でも混ぜて鳴らす。`final: true` なら下書きではなく、その鍵の本物の弦(仕込み・整音・調律の狂い・tone・音律込み。共鳴弦・ソフトペダルなし)をその場で計算して鳴らす(§8.12) |
-| `audition.stop` | — | 試聴を全部止める |
+| `audition` | `key`, `cents`, `vel`, `len_s`, `final?` | 1 音の試聴(下書きの音ですぐ鳴らす)。同じ鍵の前の試聴は切る。再生中でも混ぜて鳴らす。`final: true` なら下書きではなく、その鍵の本物の弦(仕込み・整音・調律の狂い・tone・音律込み。共鳴弦・ソフトペダルなし)をその場で計算して鳴らす(§8.12)。計算はエンジンのスレッドでして、その間も受信は止めない。できたときに、同じ鍵の新しい試聴か `audition.stop` が来ていれば鳴らさない(`final` は別の鍵の新しい試聴でも鳴らさない) |
+| `audition.stop` | — | 試聴を全部止める(計算中の試聴も、できても鳴らさない) |
 | `export` | `req`, `start_beat`, `end_beat` | 本番の音が全部できるのを待って wav(32 bit float、正規化なし)を書く。場所はエンジンが決める |
 | `link.host` | `playing`, `ppq`, `bpm`, `sample_rate`, `offline` | Link → エンジン(再生中は 50 ms ごと) |
 | `link.need` | `start_s`, `end_s` | Link → エンジン(バウンス中に、この区間の本番の音が要る) |
@@ -647,7 +647,7 @@ Link の状態(7168〜):
 - **弦ごとの仕込み**: 表の `strings`(1 から数えた弦の番号。低くずらした弦から順)が効く。本数より大きい番号は鳴らすときに無視し、読むときに注意。
 - **表の頭**: `category`(basic / piece / sample)と `summary` を書ける。`/preps/index.json` に category が入り、`/preps/objects.json` も配る(token が要る)。
 - **仕込んだ音の試聴**(`audition` の `final: true`): その鍵の本物の弦をその場で計算し、弦のキャッシュに入れる(2 回目は約 0.04 秒)。
-  1 回目は中音で 0.1〜1 秒(物体と鍵による)、エンジンを起動して最初の 1 回だけ numba のコンパイルで約 5 秒。計算中に次の試聴が来たら古いほうは鳴らさない。
+  1 回目は中音で 0.1〜1 秒(物体と鍵による)、エンジンを起動して最初の 1 回だけ numba のコンパイルで約 5 秒。計算中に次の試聴・`audition.stop` が来たら古いほうは鳴らさない(計算の間も WebSocket の受信は止めない)。
   モックは下書きの音(仕込みなし)。
 - **物体のプリセット**: rubber・rubber_soft・rubber_hard・felt・weight(= screw)・screw_light・screw_heavy・bolt・bolt_loose・washer に、
   nut・paper_clip・eraser・weather_strip・coin・harmonic を足した(値は物理として妥当な目安。聴いて詰める)。
