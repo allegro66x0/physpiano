@@ -10,6 +10,7 @@ import { InstrumentPanel } from "./ui/instrument/InstrumentPanel";
 import type { RollController } from "./ui/rollController";
 import { applyTheme, COVERAGE_LABELS, currentTheme, NOTE_LABELS, type Theme } from "./ui/colors";
 import { forgetSaveHandle, openProjectFile, saveProjectFile } from "./ui/files";
+import { FieldKeys, type FieldResult } from "./ui/numberField";
 
 function useStore(store: EditorStore): number {
   return useSyncExternalStore(store.subscribe, store.getVersion);
@@ -61,16 +62,18 @@ function Position({ store }: { store: EditorStore }) {
   );
 }
 
-/** 数の入力(Enter か、外に出たら確定) */
-/** 数の入力(Enter か、外に出たら確定)。value が null なら空欄(選んだ音符の値がそろっていないとき) */
+/**
+ * 数の入力(Enter か、外に出たら確定。Escape で打った値を捨てる)。value が null なら空欄(選んだ音符の値がそろっていないとき)。
+ * 確定の決まりは ui/numberField.ts(Enter・Escape のあとの blur では確定しない)
+ */
 function NumberField(props: { value: number | null; min: number; max: number; step?: number; width?: number; onCommit: (v: number) => void; title?: string }) {
   const show = (v: number | null) => (v === null ? "" : String(v));
   const [text, setText] = useState(show(props.value));
+  const keys = useRef(new FieldKeys());
   useEffect(() => setText(show(props.value)), [props.value]);
-  const commit = () => {
-    const v = Number(text);
-    if (text.trim() !== "" && Number.isFinite(v) && v >= props.min && v <= props.max) props.onCommit(v);
-    else setText(show(props.value));
+  const run = (r: FieldResult) => {
+    if (r === "revert") setText(show(props.value));
+    else if (r) props.onCommit(r.commit);
   };
   return (
     <input
@@ -82,16 +85,13 @@ function NumberField(props: { value: number | null; min: number; max: number; st
       step={props.step ?? 1}
       style={{ width: props.width ?? 56 }}
       onChange={(e) => setText(e.target.value)}
-      onBlur={commit}
+      onFocus={() => keys.current.focus()}
+      onBlur={() => run(keys.current.blur(text, props.min, props.max))}
       onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          commit();
-          (e.target as HTMLInputElement).blur();
-        }
-        if (e.key === "Escape") {
-          setText(show(props.value));
-          (e.target as HTMLInputElement).blur();
-        }
+        const r = keys.current.key(e.key, text, props.min, props.max);
+        if (e.key !== "Enter" && e.key !== "Escape") return;
+        run(r);
+        (e.target as HTMLInputElement).blur();
       }}
     />
   );
