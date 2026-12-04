@@ -223,6 +223,39 @@ def test_read_cc66():
         assert sos5 == [(0.0, 1.0), (2.0, 0.0)]
 
 
+def test_read_truncated_midi():
+    """途中で切れた MIDI ファイル: 止まらなくならず、読めたところまで返す(トラックが 1 つも読めなければ ValueError)。
+    以前はトラックの見出し(MTrk)をファイルの終わりより先まで探し続けて、無限ループになった。"""
+    with tempfile.TemporaryDirectory() as d:
+        mid = Path(d) / "s.mid"
+        _write_midi(mid, MIDI_EVENTS)
+        full = mid.read_bytes()
+        ref = read_midi(mid, end=10.0, with_soft=True, with_sostenuto=True)
+        cut = Path(d) / "cut.mid"
+        # ヘッダーは 2 トラックと言っているのに 1 つしかない(後ろが切れた)→ 1 つ目のトラックは全部読める
+        cut.write_bytes(full[:10] + struct.pack(">H", 2) + full[12:])
+        assert read_midi(cut, end=10.0, with_soft=True, with_sostenuto=True) == ref
+        # どこで切れても止まらない。音符は切れる前に鍵を離したものだけ(切れた後ろは捨てる)、ペダルも前から順に
+        for n in range(len(full) - 1, 0, -1):
+            cut.write_bytes(full[:n])
+            try:
+                notes, pedal, soft, sos = read_midi(cut, end=10.0, with_soft=True, with_sostenuto=True)
+            except ValueError:
+                assert n < 14 + 8, n   # ヘッダーと 1 つ目のトラックの見出しまで読めないときだけ
+                continue
+            assert set(notes) <= set(ref[0]), n
+            for got, want in zip((pedal, soft, sos), ref[1:]):
+                assert got == want[:len(got)], (n, got, want)
+        # 見出しのあとにトラックがない
+        cut.write_bytes(full[:14])
+        try:
+            read_midi(cut)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("トラックのないファイルが ValueError にならない")
+
+
 def test_render_midi_cli():
     def run(mid, wav, *extra):
         r = subprocess.run([sys.executable, str(HERE / "render_midi.py"), str(mid), str(wav), "--tail", "1.5", *extra],
