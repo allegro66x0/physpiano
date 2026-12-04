@@ -84,6 +84,19 @@ def test_explicit():
     check(same(y0, y1), "render_performance: 既定 = 版 6 + physical3 + v8")
 
 
+def test_n_strings():
+    """弦の本数の境目は 1 通り: strings.unison_layout の既定(本数を省いたとき)は params.n_strings_for と同じ
+    (40 Hz 未満 = D#1 まで 1 本、90 Hz 未満 = F2 まで 2 本、F#2 から上 3 本。以前の unison_layout は 41 / 100 Hz で、
+    F#2・G2 を 2 本にしていた)。エンジン・render_note は NoteParams.n_strings を渡すので、こちらに合わせる。"""
+    from strings import string_cents, unison_layout
+    fs_ = [27.5, 38.9, 39.99, 40.0, 40.5, 41.2, 87.31, 89.9, 90.0, 92.5, 97.999, 99.9, 100.0, 261.63, 4186.0]
+    check(all(len(unison_layout(f)) == params.n_strings_for(f) == NoteParams(f).n_strings
+              and len(string_cents(NoteParams(f))) == params.n_strings_for(f) for f in fs_),
+          "弦の本数: unison_layout の既定 = params.n_strings_for = NoteParams.n_strings(40 / 90 Hz)")
+    check([params.n_strings_for(440.0 * 2 ** ((m - 69) / 12)) for m in (27, 28, 41, 42)] == [1, 2, 2, 3],
+          "12 平均律で D#1 は 1 本、E1〜F2 は 2 本、F#2 から 3 本")
+
+
 def test_version5():
     """版 5 の直しは版 5 だけに効く(版 4 は二段減衰 0.6 / 1.5・フェルト・ユニゾンが以前のまま)。"""
     from strings import string_cents, two_stage_ratios, unison_layout
@@ -249,6 +262,7 @@ if __name__ == "__main__":
         sys.stdout.reconfigure(encoding="utf-8")
     test_values()
     test_explicit()
+    test_n_strings()
     test_version5()
     test_version6()
     test_board_v8()
