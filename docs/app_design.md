@@ -258,6 +258,7 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 - **サンプルレート**: DAW の値を `link.host` で送る。バッファの `sample_rate` と違う間は無音にして警告。
 - **保存**: エンジンから受けた最新の `project.saved` を、プラグインの状態として DAW のソングに保存する。
 - **起動**: ソングを開いたら、エンジンを画面なしで起動(なければ)して `link.state` を送る。エディタの窓は Link の「エディタを開く」ボタンで開く。
+  起動するのは Link が使われ始めてから(ソングから中身を読んだ・Link の窓を開いた・prepareToPlay から 2 秒たってもまだある)。DAW がプラグインを調べるために作って消すだけのときは起動しない。
 - DAW でトラックを複製して同じ `project_id` が2つになったら、エンジンが新しい id を振る。
 - 切り替え: 新しいバッファのマップはリアルタイムでないスレッドで作り、ポインタを atomic に差し替え、古いマップは使い終わってから外す。
 
@@ -357,7 +358,8 @@ Link の状態(7168〜):
   Link の HTTP のスレッドが attach している途中に来ることがあるので、受けた中身に版の番号を付け、attach が済んでも
   途中で新しい中身が来ていればもう一度 attach する。Link の記録は `%LOCALAPPDATA%\physpiano\link.log`(200 KB で作り直す)。
 - 確かめ方: `tools/fake_link.py`(Python の偽の Link)、`link/Tools/LinkHost`(本物の Link を読み込む小さいホスト。
-  `--save-state` / `--load-state` で DAW の保存・開き直しをまねる、`--offline` でバウンス)。`python tests_link.py`。
+  `--save-state` / `--load-state` で DAW の保存・開き直しをまねる、`--offline` でバウンス、`--block` でブロックの大きさ、
+  `--scan` で DAW がプラグインを調べるときのように作って消すだけ)。`python tests_link.py`。
 - まだ: 試聴は Link からではなくエンジンの出力装置から鳴る(§6 の試聴用のリングはまだ)。バッファには毎回音を全部書く。
 - Link の窓: エンジンにつながったら、エンジンが配るエディタを WebView2 で窓の中に出す(URL に `host=link`)。上に状態の帯と
   「BROWSER」(ふつうのブラウザで開く)。窓の大きさはソングに `"window": {w, h}`、初めては画面の作業領域の約 9 割。

@@ -140,8 +140,19 @@ void EngineClient::setError (const juce::String& e)
     stickyAt = juce::Time::getMillisecondCounterHiRes();
 }
 
+void EngineClient::wantEngine (double delayMs) noexcept
+{
+    const auto t = juce::Time::getMillisecondCounterHiRes() + delayMs;
+    auto cur = wantAtMs.load();
+    while (t < cur && ! wantAtMs.compare_exchange_weak (cur, t))
+    {
+    }
+    notify();
+}
+
 void EngineClient::setSavedProject (const juce::String& json)
 {
+    wantEngine(); // ソングを開いた(§6: ソングを開いたらエンジンを画面なしで起動)
     const juce::ScopedLock sl (lock);
     savedProject = json;
     // DAW から来た中身(ソングを開いた・DAW の undo・プリセット)がいちばん新しい。前にエンジンから取った版を捨てる
@@ -361,10 +372,12 @@ void EngineClient::run()
             switchBuffer ({});
 
         // エンジンがいない(engine.json がない・つながらない)なら、自動で起動する(§6: ソングを開いたらエンジンを画面なしで起動)。
-        // 起動したエンジンが生きている間は待つ(起動に 10 秒ほどかかる。numba を読み込み直すときはもっと)
+        // 起動したエンジンが生きている間は待つ(起動に 10 秒ほどかかる。numba を読み込み直すときはもっと)。
+        // ただし、この Link が使われ始めてから(wantEngine)。以前は作っただけで起動したので、DAW がプラグインを調べるたびにエンジンが立ち上がった
         const bool alive = checkEngineProcess (now.connected);
-        const auto sinceStart = juce::Time::getMillisecondCounterHiRes() - lastStartMs.load();
-        if (! now.connected && ! alive && sinceStart > 20000.0)
+        const auto nowMs = juce::Time::getMillisecondCounterHiRes();
+        const auto sinceStart = nowMs - lastStartMs.load();
+        if (! now.connected && ! alive && sinceStart > 20000.0 && nowMs >= wantAtMs.load())
         {
             log (now.engineFound ? "engine.json found but the engine does not answer -> starting the engine" : "no engine.json -> starting the engine");
             startEngine();

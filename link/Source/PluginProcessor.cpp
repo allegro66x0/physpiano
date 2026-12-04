@@ -29,6 +29,9 @@ void LinkProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     scratchSize = juce::jmax (samplesPerBlock, 4096);
     scratchL.allocate ((size_t) scratchSize, true);
     scratchR.allocate ((size_t) scratchSize, true);
+    // 鳴らす準備ができた: エンジンがいなければ起動してよい。DAW がプラグインを調べるときにも呼ばれることがあるので、
+    // 少し待ってもまだこの Link があれば起動する(調べるだけのインスタンスはすぐ消える)
+    client->wantEngine (2000.0);
 }
 
 void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffer&)
