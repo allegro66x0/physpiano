@@ -371,7 +371,7 @@ class LinkMixin:
             elif now - self._fs_want[1] >= FS_SETTLE_S:
                 self._fs_want = (None, 0.0)
                 self._switching = True
-                asyncio.ensure_future(self._switch_fs(sr))
+                self._spawn(self._switch_fs(sr), "サンプルレートの切り替え")
         elif not present or sr == self.fs:
             self._fs_want = (None, 0.0)
 

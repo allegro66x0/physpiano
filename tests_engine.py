@@ -765,6 +765,62 @@ async def _test_song_limits():
         await eng.stop()
 
 
+def test_export_error_and_pumps_recover():
+    """書き出しの途中で例外が出たら export.error(internal)が返る。定期の仕事(status を送る)が例外で止まっても、
+    記録して作り直し、そのあとも status が届く。以前はどちらも task が黙って終わり、画面は待ったまま止まった"""
+    asyncio.run(_test_export_error_and_pumps())
+
+
+async def _test_export_error_and_pumps():
+    import aiohttp
+    from engine.server import Engine
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_srv_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    real_ir_len = render.ir_len
+    try:
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            await c.recv_until(lambda m: m["type"] == "hello.ok")
+            d = load("project_min.json")
+            d["notes"] = [{"id": "a", "beat": 0.0, "len": 1.0, "key": 60, "cents": 0.0, "vel": 80}]
+            await c.send(type="project.set", rev=1, project=d)
+            await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == 1 and m["pending"] == 0
+                               and all(cv[2] == "final" for cv in m["coverage"]))
+
+            def boom(*a, **k):
+                raise RuntimeError("書き出しの途中で失敗したつもり")
+
+            render.ir_len = boom
+            await c.send(type="export", req="x1", start_beat=0.0, end_beat=4.0)
+            m = await c.recv_until(lambda m: m["type"] in ("export.done", "export.error"), timeout=20)
+            assert m["type"] == "export.error" and m["req"] == "x1" and m["code"] == "internal", m
+            render.ir_len = real_ir_len
+            # status を送る定期の仕事: 1 回だけ例外 → 作り直して、次の版の status が届く
+            real_snap = eng.renderer.snapshot
+            fail = {"n": 1}
+
+            def snap_once():
+                if fail["n"]:
+                    fail["n"] -= 1
+                    raise RuntimeError("status の途中で失敗したつもり")
+                return real_snap()
+
+            eng.renderer.snapshot = snap_once
+            d["notes"][0]["vel"] = 70
+            await c.send(type="project.set", rev=2, project=d)
+            m = await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == 2, timeout=20)
+            assert fail["n"] == 0
+            await ws.close()
+    finally:
+        render.ir_len = real_ir_len
+        await eng.stop()
+
+
 # ----------------------------------------------------------------------------
 # 速さ
 # ----------------------------------------------------------------------------

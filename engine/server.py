@@ -23,6 +23,7 @@ import secrets
 import socket
 import sys
 import time
+import traceback
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
@@ -99,6 +100,7 @@ class Engine(LinkMixin):
         self._aud_seq = 0          # 試聴の通し番号(届いた順)
         self._aud_cut = 0          # この番号までの試聴は鳴らさない(audition.stop を受けた)
         self._aud_key = {}         # 鍵 → その鍵の最後の試聴の番号
+        self._bg: set = set()      # 待たない仕事の task(_spawn)
         self.runner = None
         self.state_path = state_dir() / "engine.json"
         self._link_init()
@@ -121,7 +123,37 @@ class Engine(LinkMixin):
 
     def _on_render_error(self, msg):
         if self.loop is not None:
-            self.loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._send_all(msg)))
+            self.loop.call_soon_threadsafe(lambda: self._spawn(self._send_all(msg), "render_error を送る"))
+
+    # --- 待たない仕事・定期の仕事 -----------------------------------------------------
+    def _spawn(self, coro, name):
+        """待たない仕事(書き出し・試聴・サンプルレートの切り替え・送るだけのもの)を task にする。task の参照を持っておき
+        (asyncio は弱い参照しか持たないので、終わる前に消えることがある)、例外で終わったら記録する(以前は黙って消えた)。"""
+        t = asyncio.ensure_future(coro)
+        self._bg.add(t)
+
+        def done(t):
+            self._bg.discard(t)
+            if not t.cancelled() and t.exception() is not None:
+                print(f"physpiano engine: {name} が例外で終わった", file=sys.stderr)
+                traceback.print_exception(t.exception())
+
+        t.add_done_callback(done)
+        return t
+
+    async def _keep_running(self, name, fn):
+        """定期の仕事(status・transport・Link の状態)を回し続ける。例外で抜けたら記録して 1 秒後に作り直す。
+        以前は 1 回の例外でその task が黙って止まり、status も transport も二度と送られなかった。"""
+        while True:
+            try:
+                await fn()
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                print(f"physpiano engine: 定期の仕事 {name} が例外で止まった。1 秒後に作り直す", file=sys.stderr)
+                traceback.print_exc()
+                await asyncio.sleep(1.0)
 
     # --- 送る ---------------------------------------------------------------------
     async def _send(self, ws, msg):
@@ -239,7 +271,6 @@ class Engine(LinkMixin):
                 try:
                     await self.dispatch(ws, state, msg)
                 except Exception as e:  # noqa: BLE001
-                    import traceback
                     traceback.print_exc()
                     err = {"type": "error", "code": "internal", "message": f"{type(e).__name__}: {e}"}
                     if "req" in msg:
@@ -283,7 +314,7 @@ class Engine(LinkMixin):
                 self.player.audition_stop()
             return
         if t == "export":
-            asyncio.ensure_future(self.on_export(ws, msg))
+            self._spawn(self.on_export(ws, msg), "export")
             return
         if t.startswith("link."):
             return await self._bad(ws, f"{t} は使わない(physpiano Link は共有バッファ + HTTP。§6.1)", req)
@@ -373,8 +404,8 @@ class Engine(LinkMixin):
         self._aud_seq += 1
         seq = self._aud_seq
         self._aud_key[key] = seq
-        asyncio.ensure_future(self._audition(ws, req, seq, msg.get("final") is True, cp, key, float(cents), int(vel),
-                                             float(min(len_s, 30.0))))
+        self._spawn(self._audition(ws, req, seq, msg.get("final") is True, cp, key, float(cents), int(vel),
+                                   float(min(len_s, 30.0))), "audition")
 
     def _audition_live(self, seq, key, final) -> bool:
         """試聴 seq の音ができたとき、まだ鳴らしてよいか。audition.stop のあと・同じ鍵の新しい試聴のあとは鳴らさない。
@@ -390,7 +421,6 @@ class Engine(LinkMixin):
         try:
             y = await asyncio.get_running_loop().run_in_executor(None, fn, cp, key, cents, vel, len_s)
         except Exception as e:  # noqa: BLE001
-            import traceback
             traceback.print_exc()
             return await self._send(ws, {"type": "error", "code": "internal",
                                          "message": f"試聴の音を作れない: {type(e).__name__}: {e}", **req})
@@ -405,6 +435,18 @@ class Engine(LinkMixin):
             await self._send(ws, {"type": "error", "code": "internal", "message": f"音声の出力装置が開けない: {e}", **req})
 
     async def on_export(self, ws, msg):
+        """書き出し(待たない task)。どこで失敗しても export.error(internal)で返す。以前は例外が出ると何も返さずに
+        task が黙って終わり、画面は書き出し中のまま止まった。"""
+        try:
+            await self._export(ws, msg)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            await self._send(ws, {"type": "export.error", "req": msg.get("req"), "code": "internal",
+                                  "message": f"書き出しに失敗した: {type(e).__name__}: {e}"})
+
+    async def _export(self, ws, msg):
         req = msg.get("req")
         sb, eb = msg.get("start_beat", 0.0), msg.get("end_beat")
         num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
@@ -414,9 +456,11 @@ class Engine(LinkMixin):
         if self.cp is None:
             return await self._send(ws, {"type": "export.error", "req": req, "code": "bad_request",
                                          "message": "プロジェクトがまだない(先に project.set)"})
-        r = self.renderer
         total = None
         while True:
+            if ws.closed:
+                return   # 画面が切れた(待ち続けない)
+            r = self.renderer   # サンプルレートを切り替えると Renderer が替わる(古いものは本番を出さない)
             rev = self.rev
             y = r.final_for(rev)
             if y is not None and rev == self.rev:
@@ -537,11 +581,12 @@ class Engine(LinkMixin):
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             self.state_path.write_text(json.dumps({"port": self.port, "pid": os.getpid(), "token": self.token}),
                                        encoding="utf-8")
-        self._tasks = [asyncio.ensure_future(self._status_pump()), asyncio.ensure_future(self._transport_pump()),
-                       asyncio.ensure_future(self._link_pump())]
+        self._tasks = [asyncio.ensure_future(self._keep_running("status", self._status_pump)),
+                       asyncio.ensure_future(self._keep_running("transport", self._transport_pump)),
+                       asyncio.ensure_future(self._keep_running("link", self._link_pump))]
 
     async def stop(self):
-        for t in getattr(self, "_tasks", []):
+        for t in getattr(self, "_tasks", []) + list(self._bg):
             t.cancel()
         for ws in list(self.conns):
             await ws.close()
