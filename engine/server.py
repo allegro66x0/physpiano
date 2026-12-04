@@ -5,7 +5,8 @@
 - `ws://127.0.0.1:<port>/ws?token=<token>`: token と Origin(同じオリジン。Origin のない接続 = Link などの
   ブラウザでないもの)を確かめる。開発用に --allow-origin で足せる(例 http://localhost:5173)。
   HTTP の Host も 127.0.0.1 / localhost に限る(DNS リバインディング対策)。
-- `editor/dist` があれば静的ファイルとして配る。`/` を開くと `/?port=…&token=…` にリダイレクトする。
+- `editor/dist` があれば静的ファイルとして配る。画面は `/?port=…&token=…`(起動したときに表示する URL・Link の窓・
+  /app/show が開く)。token なしの `/` は使い方のページを返し、token は渡さない(token が正しく port が違うときだけ直した URL へ)。
 - 1 本の接続 = 1 つのプロジェクト。画面が 2 つつながったら後から来たほうを優先し、前の接続には
   `error: replaced` を送って切る。切れてもキャッシュは残す。
 
@@ -25,6 +26,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from urllib.parse import urlencode
 
 from aiohttp import WSMsgType, web
 
@@ -186,10 +188,35 @@ class Engine(LinkMixin):
             return web.Response(status=403, text="Host が違う")
         return await handler(request)
 
-    async def handle_root(self, request):
+    def _usage_page(self, status=200):
+        """token なし・違う token で画面(/・/mockups/)を開いたときの使い方。token は渡さない。"""
+        return web.Response(status=status, content_type="text/plain", charset="utf-8", text=(
+            f"physpiano engine {ENGINE_VERSION}\n\n"
+            "エディタは token の付いた URL で開く:\n"
+            "- エンジンを起動したときに表示される「画面: http://127.0.0.1:<port>/?port=…&token=…」\n"
+            "- DAW では physpiano Link の窓(上の BROWSER のボタンで、ふつうのブラウザでも開ける)\n\n"
+            "token は、同じ PC のほかのプログラムがエンジンを勝手に使わないための鍵なので、ここでは渡さない。\n"))
+
+    def _page_query(self, request, path):
+        """画面のページの token と port を確かめる。→ None(そのまま配る)か、返す Response。
+        token がない・違う: 使い方のページ(以前は token 付きの URL にリダイレクトしていたので、同じ PC のほかのプロセスが
+        / を開くだけで token を取れた)。token が正しくて port がない・違う: port を直した URL へ(ほかの項目は残す)"""
         q = request.query
-        if q.get("token") != self.token or q.get("port") != str(self.port):
-            raise web.HTTPFound(f"/?port={self.port}&token={self.token}")
+        tok = q.get("token")
+        if tok is None:
+            return self._usage_page()
+        if not secrets.compare_digest(tok.encode("utf-8"), self.token.encode("utf-8")):
+            return self._usage_page(403)
+        if q.get("port") != str(self.port):
+            qq = dict(q)
+            qq["port"] = str(self.port)
+            raise web.HTTPFound(f"{path}?{urlencode(qq)}")
+        return None
+
+    async def handle_root(self, request):
+        bad = self._page_query(request, "/")
+        if bad is not None:
+            return bad
         index = self.static_dir / "index.html"
         if index.is_file():
             return web.FileResponse(index)
@@ -205,11 +232,11 @@ class Engine(LinkMixin):
         return web.FileResponse(p)
 
     async def handle_mockup(self, request):
-        """docs/mockups/ の画面の試作(例 /mockups/instrument.html)。/ と同じく port・token を URL に付けて開かせる。"""
-        q = request.query
+        """docs/mockups/ の画面の試作(例 /mockups/instrument.html)。/ と同じく port・token の付いた URL で開く。"""
         name = request.match_info["name"]
-        if q.get("token") != self.token or q.get("port") != str(self.port):
-            raise web.HTTPFound(f"/mockups/{name}?port={self.port}&token={self.token}")
+        bad = self._page_query(request, f"/mockups/{name}")
+        if bad is not None:
+            return bad
         base = (ROOT / "docs" / "mockups").resolve()
         p = (base / name).resolve()
         if p.parent != base or not p.is_file():

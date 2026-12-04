@@ -164,7 +164,8 @@ python tools/fake_link.py [--seconds 4] [--sr 48000] [--offline] [--project p.js
                                        # 偽の Link: DAW なしで共有バッファを読んで wav に
 ```
 
-- 起動すると画面の URL(`http://127.0.0.1:<port>/?port=…&token=…`)を表示し、
+- 起動すると画面の URL(`http://127.0.0.1:<port>/?port=…&token=…`)を表示し(token なしの `/` は使い方のページで、
+  token は渡さない。同じ PC のほかのプロセスに token を取られないように)、
   `%LOCALAPPDATA%\physpiano\engine.json` に `{port, pid, token}` を書く。`editor/dist` があれば画面も配る
   (`cd editor && npm run build`)。Vite の開発サーバーからつなぐときは `--allow-origin` でその Origin を許す。
 - プロジェクト(`project.set`)を受けるたびに全体を計算し直す(第1段階)。音ごとの弦はキャッシュするので、

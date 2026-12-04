@@ -550,7 +550,7 @@ Link の状態(7168〜):
   いちばん近い鍵と同じ仕込みの鍵だけを選ぶ(物体は鍵に付くので、別の仕込みの鍵に移ると音色まで変わるため)。
 
 ### エンジンにつなぐ
-エンジンは `/mockups/instrument.html` を配る(port・token を URL に付けてリダイレクト)。そこから開くと WebSocket でつながり、
+エンジンは `/mockups/instrument.html` を配る(起動したときに表示する port・token 付きの URL で開く。token なしでは使い方のページを返し、token は渡さない)。そこから開くと WebSocket でつながり、
 鍵盤・弦のクリックは `audition`(下書き)、試し弾きはフレーズをプロジェクトの音符として `project.set` し `transport.play`、
 つまみは 0.3 秒止まったら `project.set`。計算の進み具合は `status` から出す。ファイルを直接開いたときは WebAudio の仮の音。
 

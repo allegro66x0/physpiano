@@ -497,8 +497,21 @@ async def _test_server():
                 assert r.status == 403
             async with s.get(f"{base}/", headers={"Host": "evil.example"}) as r:
                 assert r.status == 403
-            async with s.get(f"{base}/", allow_redirects=False) as r:
-                assert r.status == 302 and r.headers["Location"] == f"/?port={eng.port}&token={eng.token}"
+            # token なしの画面は使い方のページで、token を渡さない(以前は token 付きの URL へリダイレクトしたので、
+            # 同じ PC のほかのプロセスが / を開くだけで token を取れた)
+            for path in ("/", "/mockups/instrument.html", f"/?port={eng.port}&token=wrong", "/?token=%E3%81%82"):
+                async with s.get(f"{base}{path}", allow_redirects=False) as r:
+                    body = await r.text()
+                    assert r.status == (403 if "token=" in path else 200), (path, r.status)
+                    assert "Location" not in r.headers and eng.token not in body, path
+            # token が正しければ、port がない・違うときは直した URL へ(ほかの項目は残す)。そろっていれば画面
+            async with s.get(f"{base}/?token={eng.token}&host=link", allow_redirects=False) as r:
+                assert r.status == 302 and r.headers["Location"] == f"/?token={eng.token}&host=link&port={eng.port}"
+            async with s.get(f"{base}/?port={eng.port}&token={eng.token}&host=link", allow_redirects=False) as r:
+                assert r.status == 200 and "physpiano engine" in await r.text()   # editor/dist がないときの文
+            async with s.get(f"{base}/mockups/instrument.html?port={eng.port}&token={eng.token}",
+                             allow_redirects=False) as r:
+                assert r.status == 200
             # 仕込み表の例(preps/)。token が要る
             async with s.get(f"{base}/preps/index.json") as r:
                 assert r.status == 403
