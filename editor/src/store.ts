@@ -217,7 +217,8 @@ export class EditorStore {
             if (e.detail && e.detail !== this.lastConnLog) this.addLog(e.detail === REJECTED_TEXT ? "error" : "info", e.detail);
             if (e.detail) this.lastConnLog = e.detail;
             if (e.state === "connected") this.lastConnLog = "";
-            else this.connectionLost();
+            // 切れた・つなぎ直す(モックから本物に切り替えるときも)。モックの知らせ(つなぎ直しの断りなど)では止めない
+            if (e.state === "disconnected" || e.state === "connecting") this.connectionLost();
             break;
           case "hello":
             this.engineVersion = e.msg.engine_version;
@@ -275,7 +276,7 @@ export class EditorStore {
   private lastConnLog = "";
 
   /**
-   * 接続が切れた・つなぎ直している・モックに替えた。再生の知らせ(transport・host)はもう来ないので、
+   * 接続が切れた・つなぎ直している。再生の知らせ(transport・host)はもう来ないので、
    * 再生中の表示をやめ、DAW の位置を消し、書き出しの途中なら失敗にする(以前は再生中のまま残った)
    */
   private connectionLost(): void {
