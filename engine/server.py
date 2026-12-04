@@ -309,8 +309,8 @@ class Engine(LinkMixin):
                 self.ws = ws
             else:
                 return await self._bad(ws, "project.set を送れるのは最後に hello した画面だけ")
-        if self._guard_set(ws, doc):
-            return   # project.load を渡した直後に届いた、読み込む前のプロジェクト(DAW のソングの版を守る)
+        if self._guard_set(ws, doc, rev):
+            return   # project.load より前に画面が送っていたプロジェクト(DAW のソングの版を守る)
         fs = self.fs
         try:
             cp = await asyncio.get_running_loop().run_in_executor(None, compile_project, doc, fs)

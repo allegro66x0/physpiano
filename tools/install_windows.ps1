@@ -19,7 +19,7 @@ function Write-Step($text) { Write-Host ""; Write-Host "== $text" -ForegroundCol
 function Stop-Install($text) { Write-Host $text -ForegroundColor Red; exit 1 }
 function Test-PythonVersion($exe) {
     try {
-        & $exe -c "import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] <= (3, 13) else 1)" 2>$null
+        & $exe -c "import sys; sys.exit(0 if (3, 11) <= sys.version_info[:2] <= (3, 13) else 1)" 2>$null
         return $LASTEXITCODE -eq 0
     } catch { return $false }
 }
@@ -48,21 +48,25 @@ Write-Host "Visual Studio: $vs"
 Write-Host "CMake: $cmake"
 
 if ($Python) {
-    if (-not (Test-PythonVersion $Python)) { Stop-Install "$Python は Python 3.10〜3.13 ではない" }
+    if (-not (Test-PythonVersion $Python)) { Stop-Install "$Python は Python 3.11〜3.13 ではない" }
     $basePy = $Python
 } else {
     $basePy = ""
-    foreach ($v in "3.13", "3.12", "3.11", "3.10") {
+    foreach ($v in "3.13", "3.12", "3.11") {
         if (Get-Command py -ErrorAction SilentlyContinue) {
-            $p = & py "-$v" -c "import sys; print(sys.executable)" 2>$null
-            if ($LASTEXITCODE -eq 0 -and $p) { $basePy = $p.Trim(); break }
+            # その版の Python がないと py は stderr に書く。Windows PowerShell 5.1 では、$ErrorActionPreference = "Stop" のもとで
+            # ネイティブのコマンドの stderr を 2>$null に送ると例外になるので、try で受けて次の版へ(以前はここで止まった)
+            try {
+                $p = & py "-$v" -c "import sys; print(sys.executable)" 2>$null
+                if ($LASTEXITCODE -eq 0 -and $p) { $basePy = "$p".Trim(); break }
+            } catch { }
         }
     }
     if (-not $basePy) {
         $p = (Get-Command python -ErrorAction SilentlyContinue).Source
         if ($p -and (Test-PythonVersion $p)) { $basePy = $p }
     }
-    if (-not $basePy) { Stop-Install "Python 3.10〜3.13 がない。入れ方: winget install Python.Python.3.12" }
+    if (-not $basePy) { Stop-Install "Python 3.11〜3.13 がない。入れ方: winget install Python.Python.3.12" }
 }
 Write-Host "Python: $basePy"
 

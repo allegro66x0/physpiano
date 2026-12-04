@@ -29,6 +29,7 @@ function download(text: string, name: string): void {
 
 /** 保存する。saveAs なら毎回保存先を聞く */
 export async function saveProjectFile(store: EditorStore, saveAs = false): Promise<void> {
+  const saving = store.project; // 書き始めたときの版(書き終わるまでに編集されても、ここまでを保存したとする)
   const text = serializeProject(store.projectForSave());
   const w = window as PickerWindow;
   if (w.showSaveFilePicker) {
@@ -43,6 +44,7 @@ export async function saveProjectFile(store: EditorStore, saveAs = false): Promi
       await ws.write(text);
       await ws.close();
       store.fileName = currentHandle.name;
+      store.markSaved(saving);
       store.addLog("info", `保存しました: ${currentHandle.name}`);
       store.emit();
       return;
@@ -53,6 +55,7 @@ export async function saveProjectFile(store: EditorStore, saveAs = false): Promi
     }
   }
   download(text, store.fileName);
+  store.markSaved(saving);
   store.addLog("info", `ダウンロードしました: ${store.fileName}`);
   store.emit();
 }

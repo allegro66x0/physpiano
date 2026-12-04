@@ -154,7 +154,7 @@ function FileMenu({ store, onOpen }: { store: EditorStore; onOpen: () => void })
     {
       label: "New",
       run: () => {
-        if (store.project.notes.length && !confirm("いまのプロジェクトを閉じて新しく作りますか?(保存していない変更は消えます)")) return;
+        if (store.dirty && !confirm("保存していない変更があります。閉じて新しく作りますか?(変更は消えます)")) return;
         forgetSaveHandle();
         store.replaceProject(newProject(), "project.json");
       },
@@ -340,7 +340,10 @@ function StatusBar({ store }: { store: EditorStore }) {
         <span title={`音律 ${identifyTuning(p).name}`}>{p.notes.length} notes</span>
         {hidden ? <span className="warn" title="音律の表にない鍵の音符(表示しない。保存では残す)">鳴らない鍵の音符 {hidden} 個</span> : null}
         <span className="dim">rev {store.client.rev}</span>
-        <span className="dim">{store.fileName}</span>
+        <span className="dim" title={store.dirty ? "保存していない変更があります" : undefined}>
+          {store.fileName}
+          {store.dirty ? " *" : ""}
+        </span>
         {last ? (
           <span className={`log ${last.level}`} title={store.log.map((l) => `${l.time} ${l.text}`).join("\n")}>
             {last.time} {last.text}
@@ -387,6 +390,11 @@ function Main({ store, onController }: { store: EditorStore; onController: (c: R
 export function App({ store }: { store: EditorStore }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [roll, setRoll] = useState<RollController | null>(null);
+  /** ファイルを開く(保存していない変更があれば、消えてよいか先に聞く) */
+  const openFile = useCallback(() => {
+    if (store.dirty && !confirm("保存していない変更があります。別のファイルを開くと消えます。開きますか?")) return;
+    fileRef.current?.click();
+  }, [store]);
   const onController = useCallback((c: RollController | null) => setRoll(c), []);
 
   useEffect(() => {
@@ -402,7 +410,7 @@ export function App({ store }: { store: EditorStore }) {
       }
       if (mod && k === "o") {
         e.preventDefault();
-        fileRef.current?.click();
+        openFile();
         return;
       }
       if (typing) return;
@@ -484,15 +492,23 @@ export function App({ store }: { store: EditorStore }) {
     window.addEventListener("keydown", onKey);
     const unlock = () => store.unlockAudio();
     window.addEventListener("pointerdown", unlock);
+    // 保存していない変更があれば、ページを閉じる・読み込み直す前に確かめる(DAW の窓の中では、保存は DAW のソングがするので聞かない)
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (!store.dirty || store.connection.inLink) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onUnload);
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("beforeunload", onUnload);
     };
-  }, [store, roll]);
+  }, [store, roll, openFile]);
 
   return (
     <div className="app">
-      <Toolbar store={store} onOpen={() => fileRef.current?.click()} roll={roll} />
+      <Toolbar store={store} onOpen={openFile} roll={roll} />
       <RollBar store={store} />
       <Main store={store} onController={onController} />
       <StatusBar store={store} />

@@ -118,9 +118,10 @@ class SharedBuffer:
             self.mm[TEMPO_OFF + 8:TEMPO_OFF + 8 + arr.nbytes] = arr.tobytes()
         struct.pack_into("<Q", self.mm, 56, seq + 1)   # 偶数(書き終えた)
 
-    def write(self, buf: np.ndarray, segs):
+    def write(self, buf: np.ndarray, segs, complete: bool = False):
         """buf(ステレオ float32)を頭から書き、segs [(a, b, 状態の名前), ...](サンプル)でブロックの状態を決める。
-        buf より後ろのブロックは空(0)にする。"""
+        buf より後ろのブロックは、complete(その版の本番がそろった)なら本番(無音)、そうでなければ空(0)にする。
+        以前はいつも空にしていたので、曲の終わりより先までバウンスすると、Link がブロックごとに 30 秒待って止まった。"""
         n = min(len(buf), self.frames)
         # ブロックにかかる区間の状態を集める。本番(2)はブロック全体が本番のときだけ(バウンスはそれを待つので)。
         # 混ざっていれば 下書き > 古い本番 > (本番 + 空 = 古い本番) > 空
@@ -136,7 +137,7 @@ class SharedBuffer:
         state[has[STALE] & ~has[DRAFT]] = STALE
         state[has[DRAFT]] = DRAFT
         nb_data = -(-n // BLOCK)
-        state[nb_data:] = EMPTY
+        state[nb_data:] = FINAL if complete else EMPTY
         seqs = self.states["seq"]
         for i0 in range(0, self.n_blocks, WRITE_CHUNK):
             i1 = min(self.n_blocks, i0 + WRITE_CHUNK)
@@ -214,14 +215,15 @@ class BufferManager:
             self.cur = nb
             return nb
 
-    def publish(self, project_id: str, fs: int, tempo, buf: np.ndarray, segs, digest: bytes | None = None):
-        """計算した音を書く(tempo は project.TempoMap)。"""
+    def publish(self, project_id: str, fs: int, tempo, buf: np.ndarray, segs, digest: bytes | None = None,
+                complete: bool = False):
+        """計算した音を書く(tempo は project.TempoMap)。complete はその版の本番がそろったか(SharedBuffer.write)。"""
         with self.lock:
             sb = self.ensure(project_id, fs, len(buf))
             sb.write_tempo(tempo.beats, tempo.secs, tempo.bpms)
             if digest is not None:
                 sb.set_hash(digest)
-            sb.write(buf, segs)
+            sb.write(buf, segs, complete)
             return sb
 
     def mark_stale_from(self, sample: int):

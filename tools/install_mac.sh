@@ -23,7 +23,7 @@ done
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 fail() { printf '\033[31m%s\033[0m\n' "$1"; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "$1 がない。入れ方: $2"; }
-py_ok() { "$1" -c 'import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] <= (3, 13) else 1)' 2>/dev/null; }
+py_ok() { "$1" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info[:2] <= (3, 13) else 1)' 2>/dev/null; }
 
 step "1/5 道具を確かめる"
 xcode-select -p >/dev/null 2>&1 || fail "Xcode の Command Line Tools がない。入れ方: xcode-select --install"
@@ -31,14 +31,14 @@ need git "xcode-select --install"
 need cmake "brew install cmake"
 need npm "brew install node"
 if [ -n "$PY_GIVEN" ]; then
-    py_ok "$PY_GIVEN" || fail "$PY_GIVEN は Python 3.10〜3.13 ではない"
+    py_ok "$PY_GIVEN" || fail "$PY_GIVEN は Python 3.11〜3.13 ではない"
     PY="$PY_GIVEN"
 else
     PY=""
-    for c in python3.13 python3.12 python3.11 python3.10 python3; do
+    for c in python3.13 python3.12 python3.11 python3; do
         if command -v "$c" >/dev/null 2>&1 && py_ok "$c"; then PY="$(command -v "$c")"; break; fi
     done
-    [ -n "$PY" ] || fail "Python 3.10〜3.13 がない。入れ方: brew install python@3.12"
+    [ -n "$PY" ] || fail "Python 3.11〜3.13 がない。入れ方: brew install python@3.12"
 fi
 echo "Python: $PY ($("$PY" --version))"
 

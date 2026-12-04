@@ -55,7 +55,46 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
     flags.ppq.store (st.ppq);
     flags.hostBpm.store (st.bpm);
 
+    if (! st.offline)
+        bounceGaveUp = false; // バウンスが終わった。次のバウンスではまた待つ
+
+    const double hostFs = getSampleRate();
+    const auto usable = [hostFs] (SharedBuffer* b) { return b != nullptr && std::abs ((double) b->getSampleRate() - hostFs) < 0.5; };
     auto* buf = client->acquireBuffer();
+
+    if (st.offline && st.playing && n <= scratchSize && ! bounceGaveUp)
+    {
+        // バウンス: 読む区間が本番になるまで待つ(要る区間をエンジンに知らせる)。
+        // - 5 ms ごとにバッファを放して取り直す。待っている間に新しい generation に変われば、そちらを読む
+        //   (以前は最初に取ったバッファを最長 30 秒握り続け、その間にエンジンが落ちて起動し直すと DAW ごと落ちた)
+        // - バッファがない(エンジンの起動中)・サンプルレートが違う(計算し直し中)ときも待つ(以前はすぐ無音を書き出した)
+        // - 待つのは 1 回につき最長 30 秒。一度タイムアウトしたら、そのバウンスの残りは待たない(以前はブロックごとに 30 秒)
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        for (;;)
+        {
+            if (usable (buf))
+            {
+                const auto fs = (double) buf->getSampleRate();
+                st.needStart = buf->beatToSeconds (st.ppq);
+                st.needEnd = st.needStart + (double) n / fs;
+                buf->writeStatus (st); // heartbeat を進め、要る区間を知らせる
+                if (buf->isFinal ((std::int64_t) std::floor (st.needStart * fs), n))
+                    break;
+            }
+            else if (buf != nullptr)
+                buf->writeStatus (st); // DAW のサンプルレートを知らせる(エンジンがその fs で計算し直す)
+            if (juce::Time::getMillisecondCounterHiRes() - t0 > 30000.0)
+            {
+                bounceGaveUp = true;
+                break;
+            }
+            client->releaseBuffer();
+            juce::Thread::sleep (5);
+            buf = client->acquireBuffer();
+        }
+        flags.bounceTimeout.store (bounceGaveUp);
+    }
+
     flags.noBuffer.store (buf == nullptr);
     if (buf == nullptr)
     {
@@ -64,7 +103,7 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
     }
 
     const auto fs = (double) buf->getSampleRate();
-    const bool rateOk = std::abs (fs - getSampleRate()) < 0.5;
+    const bool rateOk = usable (buf);
     flags.sampleRateMismatch.store (! rateOk);
 
     if (st.playing && rateOk && n <= scratchSize)
@@ -78,26 +117,10 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
 
         if (st.offline)
         {
-            // バウンス: 本番になるまで待つ(要る区間をエンジンに知らせる。最長 30 秒)
             st.needStart = sec;
             st.needEnd = sec + (double) n / fs;
-            buf->writeStatus (st);
-            const auto t0 = juce::Time::getMillisecondCounterHiRes();
-            bool timeout = false;
-            while (! buf->isFinal (start, n))
-            {
-                if (juce::Time::getMillisecondCounterHiRes() - t0 > 30000.0)
-                {
-                    timeout = true;
-                    break;
-                }
-                juce::Thread::sleep (5);
-                buf->writeStatus (st); // heartbeat を進める(エンジンが Link を見失わないように)
-            }
-            flags.bounceTimeout.store (timeout);
         }
-        else
-            buf->writeStatus (st);
+        buf->writeStatus (st);
 
         buf->read (start, n, scratchL.get(), scratchR.get());
         out.copyFrom (0, 0, scratchL.get(), n);

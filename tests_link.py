@@ -81,6 +81,11 @@ def test_layout():
     # 本番 + 空 のブロックは古い本番(バウンスは本番を待つ)
     sb.write(buf[:1500], [(0, 1500, "final"), (1500, 2048, "empty")])
     assert list(st["state"][:2]) == [B.FINAL, B.STALE]
+    # その版の本番がそろった(complete): データより後ろのブロックも本番(無音)。バウンスが曲の終わりの先で待たない
+    sb.write(buf[:1500], [(0, 1500, "final")], complete=True)
+    assert list(st["state"]) == [B.FINAL] * nb and not np.any(au[1500:])
+    sb.write(buf[:1500], [(0, 1500, "final")])
+    assert list(st["state"]) == [B.FINAL, B.FINAL, B.EMPTY, B.EMPTY, B.EMPTY]
     # Link の状態の場所: 何も書かれていなければ全部 0
     ls = sb.read_link()
     assert ls["heartbeat"] == 0 and ls["playing"] == 0
@@ -308,6 +313,128 @@ async def _test_new_editor():
             assert m["project"]["id"] == p["id"]
             await asyncio.sleep(0.5)
             assert eng.project_id == p["id"]
+            await ws.close()
+    finally:
+        fl.close()
+        await eng.stop()
+
+
+def test_editor_after_link_gets_final_and_export():
+    """Link がつながっている間に画面がつなぐ(DAW の窓でエディタを開く道筋)→ project.load の rev の本番の status が届き、
+    書き出しが終わる(以前は load で rev だけ上げて計算を始めず、status も export.done も永遠に来なかった)"""
+    asyncio.run(_test_editor_after_link())
+
+
+async def _test_editor_after_link():
+    import aiohttp
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    fl = FakeLink(tmp / "physpiano" / "engine.json")
+    try:
+        p = small_project("55555555-5555-4555-8555-555555555555")
+        await loop.run_in_executor(None, fl.attach, p)
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            m = await c.recv_until(lambda m: m["type"] == "project.load", timeout=60)
+            rev = m["rev"]
+            await asyncio.wait_for(_wait_final(c, rev), timeout=120)
+            await c.send(type="export", req=7, start_beat=0.0, end_beat=4.0)
+            done = await c.recv_until(lambda m: m["type"] in ("export.done", "export.error") and m.get("req") == 7,
+                                      timeout=120)
+            assert done["type"] == "export.done", done
+            await ws.close()
+    finally:
+        fl.close()
+        await eng.stop()
+
+
+def test_bounce_past_end_is_final():
+    """本番ができたら、共有バッファの容量の終わりまで全部のブロックが本番になる(曲の終わりより先も無音の本番)。
+    音符のないプロジェクトも同じ。以前はデータより後ろ・音符のない版が空のままで、Link のバウンスがブロックごとに 30 秒待った"""
+    asyncio.run(_test_past_end())
+
+
+async def _test_past_end():
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    fl = FakeLink(tmp / "physpiano" / "engine.json")
+
+    async def all_final():
+        t0 = time.time()
+        while time.time() - t0 < 120:
+            if eng.renderer.final_for(eng.rev) is not None and eng.renderer.buffer_complete:
+                await asyncio.sleep(0.3)
+                cur = eng.buffers.cur
+                fl.open(cur.path)                                      # Link と同じくファイルを開いて状態を読む
+                if set(fl.block_states(0, cur.frames)) == {B.FINAL}:
+                    return cur.frames
+            await asyncio.sleep(0.2)
+        fl.open(eng.buffers.cur.path)
+        raise TimeoutError(sorted(set(fl.block_states(0, eng.buffers.cur.frames))))
+
+    try:
+        p = small_project("77777777-7777-4777-8777-777777777777")     # 4 拍(約 2 秒)の音、容量は 60 秒
+        await loop.run_in_executor(None, fl.attach, p)
+        cap = await all_final()
+        assert cap >= int(30 * eng.fs)
+        empty = small_project("77777777-7777-4777-8777-777777777777")
+        empty["notes"] = []                                            # 音符のない版
+        await loop.run_in_executor(None, fl.attach, empty)
+        await all_final()
+    finally:
+        fl.close()
+        await eng.stop()
+
+
+def test_stale_set_after_load_is_dropped():
+    """project.load のあとに、同じ id で rev が load 以下の project.set(画面が load を受ける前に送っていた古い版)が
+    届いても捨てる。rev は戻らず、DAW のソングの版が上書きされない。load より新しい rev の set は通る"""
+    asyncio.run(_test_stale_set())
+
+
+async def _test_stale_set():
+    import aiohttp
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    fl = FakeLink(tmp / "physpiano" / "engine.json")
+    try:
+        p = small_project("66666666-6666-4666-8666-666666666666")
+        await loop.run_in_executor(None, fl.attach, p)
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            m = await c.recv_until(lambda m: m["type"] == "project.load", timeout=60)
+            rev = m["rev"]
+            stale = json.loads(json.dumps(p))
+            stale["notes"] = stale["notes"][:1]                      # 同じ id の古い版(音符 1 つ)
+            await c.send(type="project.set", rev=rev, project=stale)
+            await asyncio.sleep(0.5)
+            assert eng.rev == rev and len(eng.project["notes"]) == len(p["notes"]), (eng.rev, len(eng.project["notes"]))
+            newer = json.loads(json.dumps(p))
+            newer["notes"] = newer["notes"][:2]                      # load を受けたあとの編集
+            await c.send(type="project.set", rev=rev + 1, project=newer)
+            await asyncio.sleep(0.5)
+            assert eng.rev == rev + 1 and len(eng.project["notes"]) == 2, (eng.rev, len(eng.project["notes"]))
             await ws.close()
     finally:
         fl.close()

@@ -92,6 +92,27 @@ describe("EngineClient(§4)", () => {
     expect(s.sent.filter((m) => m.type === "project.set")).toHaveLength(2); // 変わっていなければ送らない
   });
 
+  it("本番の音の試聴(final)は、まとめて待っている変更を先に送ってから頼む(前の仕込みの音が鳴らない)", () => {
+    const t = setup();
+    t.client.start();
+    const s = t.sockets[0];
+    s.onopen!();
+    s.recv(helloOk);
+    t.project = addNote(t.project, "n1", 0); // 仕込みを置いた直後のように、100 ms まとめて送るのを待っている変更
+    t.client.audition(60, 0, 80, 1.0, true);
+    const kinds = s.sent.map((m) => m.type);
+    const iSet = kinds.lastIndexOf("project.set");
+    const iAud = kinds.indexOf("audition");
+    expect(iSet).toBeGreaterThan(-1);
+    expect(iAud).toBeGreaterThan(iSet);
+    expect((s.sent[iSet] as { project: Project }).project.notes.map((n) => n.id)).toEqual(["n1"]);
+    // 下書きの試聴は今までどおり待たない(押すたびに送らない)
+    t.project = addNote(t.project, "n2", 1);
+    const before = s.sent.filter((m) => m.type === "project.set").length;
+    t.client.audition(62, 0, 80, 0.5);
+    expect(s.sent.filter((m) => m.type === "project.set")).toHaveLength(before);
+  });
+
   it("status は自分の rev と違えば捨て、full: false は差分として当てる", () => {
     const t = setup();
     t.client.start();
