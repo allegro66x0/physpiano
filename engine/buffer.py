@@ -19,6 +19,12 @@
 
 書き方: ブロックの seq を奇数にする → 音 → 状態 → seq を偶数に(64 ブロックずつ)。Link は seq を読んでから音を読み、
 もう一度 seq を読んで同じ偶数なら使う(違えばそのブロックは無音)。テンポ表も header_seq で同じように。
+書くのは、ファイルにあるものと音か状態が違うブロックだけ(テンポ表・ハッシュも違うときだけ)。変わらないブロックの seq は
+動かないので、再生中の Link が読んでいるブロックは途切れない。
+
+ロックは 2 つ: 書く人(計算のスレッドの publish・attach の最初の書き込み・mark_stale_from)を 1 人にする wlock と、
+今のファイル・古いファイルの並びを守る lock。lock はすぐ放すので、asyncio のループから 50 Hz で呼ぶ read_link や
+info・sweep は、大きいファイルを書いている途中でも待たない。
 
 大きさが足りなくなった・サンプルレート・プロジェクトが変わったら、generation を増やした新しいファイルを作る(Windows では
 マップ中のファイルの大きさを変えられないため)。古いファイルは 3 秒後にマップを外して消す。Link がまだマップしていて消せなければ、
@@ -76,6 +82,16 @@ def layout(frames: int) -> tuple[int, int, int, int]:
     return cap, n_blocks, audio_off, audio_off + cap * CHANNELS * 4
 
 
+def _runs(idx: np.ndarray) -> list[tuple[int, int]]:
+    """昇順の番号の並び → 続いている区間 [(最初, 最後 + 1), ...]"""
+    if not len(idx):
+        return []
+    cut = np.flatnonzero(np.diff(idx) != 1) + 1
+    starts = np.concatenate([[0], cut])
+    ends = np.concatenate([cut, [len(idx)]])
+    return [(int(idx[s]), int(idx[e - 1]) + 1) for s, e in zip(starts, ends)]
+
+
 def _name(project_id: str, generation: int) -> str:
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", str(project_id))[:80] or "project"
     return f"{safe}.{generation}.ppbuf"
@@ -104,24 +120,36 @@ class SharedBuffer:
 
     # --- エンジンが書く ----------------------------------------------------------
     def set_hash(self, digest: bytes):
-        self.mm[40:56] = (bytes(digest) + b"\0" * 16)[:16]
+        h = (bytes(digest) + b"\0" * 16)[:16]
+        if self.mm[40:56] != h:
+            self.mm[40:56] = h
 
-    def write_tempo(self, beats, secs, bpms):
+    def write_tempo(self, beats, secs, bpms) -> bool:
+        """テンポ表を書く(→ 書いたか)。今の表と同じなら書かない(header_seq を動かさず、Link に読み直させない)。"""
         n = min(len(beats), TEMPO_MAX)
+        arr = np.empty((n, 3), "<f8")
+        if n:
+            arr[:, 0], arr[:, 1], arr[:, 2] = beats[:n], secs[:n], bpms[:n]
+        data = struct.pack("<II", n, 0) + arr.tobytes()
+        if self.mm[TEMPO_OFF:TEMPO_OFF + len(data)] == data:
+            return False
         seq = struct.unpack_from("<Q", self.mm, 56)[0]
         seq = seq + 1 if seq % 2 == 0 else seq + 2     # 奇数(書いている)
         struct.pack_into("<Q", self.mm, 56, seq)
-        struct.pack_into("<II", self.mm, TEMPO_OFF, n, 0)
-        if n:
-            arr = np.empty((n, 3), "<f8")
-            arr[:, 0], arr[:, 1], arr[:, 2] = beats[:n], secs[:n], bpms[:n]
-            self.mm[TEMPO_OFF + 8:TEMPO_OFF + 8 + arr.nbytes] = arr.tobytes()
+        self.mm[TEMPO_OFF:TEMPO_OFF + len(data)] = data
         struct.pack_into("<Q", self.mm, 56, seq + 1)   # 偶数(書き終えた)
+        return True
 
-    def write(self, buf: np.ndarray, segs, complete: bool = False):
+    def write(self, buf: np.ndarray, segs, complete: bool = False) -> int:
         """buf(ステレオ float32)を頭から書き、segs [(a, b, 状態の名前), ...](サンプル)でブロックの状態を決める。
         buf より後ろのブロックは、complete(その版の本番がそろった)なら本番(無音)、そうでなければ空(0)にする。
-        以前はいつも空にしていたので、曲の終わりより先までバウンスすると、Link がブロックごとに 30 秒待って止まった。"""
+        以前はいつも空にしていたので、曲の終わりより先までバウンスすると、Link がブロックごとに 30 秒待って止まった。
+
+        書くのは、ファイルにあるものと音か状態が違うブロックだけ(→ 書いたブロックの数)。以前は毎回ファイル全体
+        (5 分の曲で 100 MB を超える)を書き直し、そのたびに全部のブロックが「書いている途中(seq が奇数)」を通ったので、
+        再生中の Link が読むブロックも無音になって途切れた。比べるのはファイルの中身そのもの(前に何を書いたかを
+        別に覚えないので、食い違わない)。"""
+        buf = np.asarray(buf, np.float32)
         n = min(len(buf), self.frames)
         # ブロックにかかる区間の状態を集める。本番(2)はブロック全体が本番のときだけ(バウンスはそれを待つので)。
         # 混ざっていれば 下書き > 古い本番 > (本番 + 空 = 古い本番) > 空
@@ -138,18 +166,34 @@ class SharedBuffer:
         state[has[DRAFT]] = DRAFT
         nb_data = -(-n // BLOCK)
         state[nb_data:] = FINAL if complete else EMPTY
-        seqs = self.states["seq"]
+        seqs, sts = self.states["seq"], self.states["state"]
+        written = 0
         for i0 in range(0, self.n_blocks, WRITE_CHUNK):
             i1 = min(self.n_blocks, i0 + WRITE_CHUNK)
-            seqs[i0:i1] = (seqs[i0:i1] | 1)                     # 奇数 = 書いている
-            a, b = i0 * BLOCK, min(i1 * BLOCK, self.frames)
+            a, b = i0 * BLOCK, i1 * BLOCK                       # frames はブロックの倍数
             m = max(0, min(b, n) - a)
-            if m > 0:
-                self.audio[a:a + m] = buf[a:a + m]
-            if a + m < b:
-                self.audio[a + m:b] = 0.0
-            self.states["state"][i0:i1] = state[i0:i1]
-            seqs[i0:i1] = seqs[i0:i1] + 1                       # 偶数 = 書き終えた
+            # 変わったブロックを探す(音: buf と、buf より後ろは 0 と比べる。状態: 今の状態と比べる)
+            cur = self.audio[a:b]
+            ne = np.empty(b - a, bool)
+            if m:
+                ne[:m] = (cur[:m] != buf[a:a + m]).any(axis=1)
+            if m < b - a:
+                ne[m:] = (cur[m:] != 0.0).any(axis=1)
+            idx = np.flatnonzero(ne.reshape(i1 - i0, BLOCK).any(axis=1) | (sts[i0:i1] != state[i0:i1])) + i0
+            if not len(idx):
+                continue
+            seqs[idx] = seqs[idx] | 1                           # 奇数 = 書いている(変わるブロックだけ)
+            for ba, bb in _runs(idx):
+                sa, se = ba * BLOCK, bb * BLOCK
+                k = max(0, min(se, n) - sa)
+                if k:
+                    self.audio[sa:sa + k] = buf[sa:sa + k]
+                if sa + k < se:
+                    self.audio[sa + k:se] = 0.0
+            sts[idx] = state[idx]
+            seqs[idx] = seqs[idx] + 1                           # 偶数 = 書き終えた
+            written += len(idx)
+        return written
 
     def mark_stale_from(self, sample: int):
         """sample から後ろの本番(2)を古い本番(3)に下げる(project.set を受けた直後。§5)。"""
@@ -185,12 +229,18 @@ class SharedBuffer:
 
 
 class BufferManager:
-    """今の .ppbuf(と、外す前の古いもの)を持つ。計算のスレッドと HTTP・状態を読むループの両方から使う。"""
+    """今の .ppbuf(と、外す前の古いもの)を持つ。計算のスレッドと HTTP・状態を読むループの両方から使う。
+
+    wlock: 中身を書く人を 1 人にする(publish・ensure・mark_stale_from・close)。書いている間ずっと持つ。
+    lock: cur・retired・leftovers を守る。すぐ放す。read_link・info・sweep はこちらだけ取るので、書いている途中でも待たない。
+    書くのは cur だけで、cur を替える(古いものを retired に回す)のは wlock を持つ ensure だけなので、sweep が閉じる
+    retired のファイルを誰かが書いていることはない。"""
 
     def __init__(self, directory: Path | None = None):
         self.dir = Path(directory) if directory else buffers_dir()
         self.dir.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.wlock = threading.RLock()
         self.cur: SharedBuffer | None = None
         self.retired: list[tuple[SharedBuffer, float]] = []
         self.leftovers: list[Path] = []     # 消せなかったファイル(あとで消し直す)
@@ -203,22 +253,31 @@ class BufferManager:
 
     def ensure(self, project_id: str, fs: int, frames: int) -> SharedBuffer:
         """そのプロジェクト・fs で frames 以上入るファイル(なければ次の generation を作る)。"""
-        with self.lock:
+        with self.wlock:
             c = self.cur
             if c is not None and c.project_id == project_id and c.fs == int(fs) and c.frames >= frames:
                 return c
             want = max(int(frames * GROW), int(MIN_SECONDS * fs))
             self.generation += 1
             nb = SharedBuffer(self.dir / _name(project_id, self.generation), project_id, fs, want, self.generation)
-            if c is not None:
-                self.retired.append((c, time.monotonic()))
-            self.cur = nb
+            with self.lock:
+                if c is not None:
+                    self.retired.append((c, time.monotonic()))
+                self.cur = nb
             return nb
+
+    def init_tempo(self, project_id: str, fs: int, tempo, frames: int = 0) -> SharedBuffer:
+        """音がまだないとき(attach の直後): ファイルを用意してテンポ表だけ書く。"""
+        with self.wlock:
+            sb = self.ensure(project_id, fs, max(int(frames), int(MIN_SECONDS * fs)))
+            sb.write_tempo(tempo.beats, tempo.secs, tempo.bpms)
+            return sb
 
     def publish(self, project_id: str, fs: int, tempo, buf: np.ndarray, segs, digest: bytes | None = None,
                 complete: bool = False):
-        """計算した音を書く(tempo は project.TempoMap)。complete はその版の本番がそろったか(SharedBuffer.write)。"""
-        with self.lock:
+        """計算した音を書く(tempo は project.TempoMap)。complete はその版の本番がそろったか(SharedBuffer.write)。
+        変わったブロックだけを書く。lock は持たない(read_link・info を待たせない)。"""
+        with self.wlock:
             sb = self.ensure(project_id, fs, len(buf))
             sb.write_tempo(tempo.beats, tempo.secs, tempo.bpms)
             if digest is not None:
@@ -227,7 +286,8 @@ class BufferManager:
             return sb
 
     def mark_stale_from(self, sample: int):
-        with self.lock:
+        """書いている途中の publish を待つことがあるので、asyncio のループからは executor で呼ぶ。"""
+        with self.wlock:
             if self.cur is not None:
                 self.cur.mark_stale_from(sample)
 
@@ -276,7 +336,7 @@ class BufferManager:
                     "sample_rate": c.fs if c else None}
 
     def close(self):
-        with self.lock:
+        with self.wlock, self.lock:
             for sb in [self.cur] + [r[0] for r in self.retired]:
                 if sb is not None:
                     sb.close()

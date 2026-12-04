@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import threading
 import time
 import traceback
 import uuid
@@ -59,32 +60,46 @@ class LinkMixin:
         self._switching = False
         self._digests = {}             # rev → プロジェクトのハッシュ
         self._ws_state = {}            # ws → hello の状態(load_pid など)
+        self._pub_lock = threading.Lock()   # 共有バッファに書く人を 1 人に(計算のスレッドと attach の executor)
+        self._pub_last = None          # 最後に出たバッファ (buf, rev, segs, complete, Compiled, fs)
 
     # --- 計算のスレッドから ---------------------------------------------------------
-    def _link_publish(self, buf, rev):
-        bm, r = self.buffers, self.renderer
-        if bm is None or self.link is None or buf is None:
+    def _link_publish(self, buf, rev, r=None):
+        """計算のスレッド(on_buffer)から: 出たバッファを覚えて、Link がつながっていれば共有バッファに書く。
+        バッファとその区間の状態は、Renderer が on_buffer を呼ぶ前にそろえて置いたものをここで写す(あとで読むと、
+        次の版の途中のものと混ざる)。"""
+        r = r or self.renderer
+        snap = (buf, rev, list(r.buffer_segs), r.buffer_complete, r.buffer_cp, r.fs)
+        with self._pub_lock:
+            self._pub_last = snap
+            self._link_write_locked()
+
+    def _link_write_locked(self):
+        """_pub_lock を持って呼ぶ。最後に出たバッファを共有バッファに書く。書く人(計算のスレッドと attach)を 1 人にして、
+        いつも最後に出たものを書くので、順番が入れ替わっても古いものが後から上書きしない。"""
+        bm, snap = self.buffers, self._pub_last
+        if bm is None or self.link is None or snap is None:
             return
-        cp = r.buffer_cp
-        if cp is None or r.fs != self.fs:
+        buf, rev, segs, complete, cp, fs = snap
+        if buf is None or cp is None or fs != self.fs:
             return
         try:
-            bm.publish(cp.project_id, r.fs, cp.tempo, buf, list(r.buffer_segs), self._digests.get(rev),
-                       complete=r.buffer_complete)
+            bm.publish(cp.project_id, fs, cp.tempo, buf, segs, self._digests.get(rev), complete=complete)
         except Exception:  # noqa: BLE001
             traceback.print_exc()
 
     def _link_initial_publish(self):
         """attach した直後: 今の音があれば書く。なければ(違うプロジェクトの音しかなければ)空のファイルとテンポ表。"""
-        from .buffer import BufferManager, MIN_SECONDS
+        from .buffer import BufferManager
         if self.buffers is None:
             self.buffers = BufferManager()
-        r = self.renderer
-        if r.buffer is not None and r.buffer_cp is not None and r.buffer_cp.project_id == self.project_id and r.fs == self.fs:
-            self._link_publish(r.buffer, self.rev)
-        elif self.cp is not None:
-            sb = self.buffers.ensure(self.cp.project_id, self.fs, int(MIN_SECONDS * self.fs))
-            sb.write_tempo(self.cp.tempo.beats, self.cp.tempo.secs, self.cp.tempo.bpms)
+        with self._pub_lock:
+            snap = self._pub_last
+            if snap is not None and snap[0] is not None and snap[4] is not None and \
+                    snap[4].project_id == self.project_id and snap[5] == self.fs:
+                self._link_write_locked()
+            elif self.cp is not None:
+                self.buffers.init_tempo(self.cp.project_id, self.fs, self.cp.tempo)
 
     # --- プロジェクトを入れる(project.set と attach の共通) -----------------------------
     async def _set_project(self, doc, cp, rev, ws, load=False):
@@ -111,11 +126,13 @@ class LinkMixin:
                 await self._send(ws, {"type": "preps.keys", "rev": rev, **prep_keys(cp.prep_table, cp.grid)})
             for nid, err in cp.silent.items():
                 await self._send(ws, err.to_msg(rev=rev))
-        # 共有バッファ: 変わったところから後ろの本番を古い本番に下げる(§5)
+        # 共有バッファ: 変わったところから後ろの本番を古い本番に下げる(§5)。書いている途中の publish を待つことが
+        # あるので executor で(asyncio のループを止めない)
         if self.buffers is not None and old is not None and old.project_id == cp.project_id:
             t, knobs = change_time(old, cp)
             if t is not None or knobs:
-                self.buffers.mark_stale_from(0 if (knobs or t is None) else sample_of(t, self.fs))
+                await asyncio.get_running_loop().run_in_executor(
+                    None, self.buffers.mark_stale_from, 0 if (knobs or t is None) else sample_of(t, self.fs))
         self.renderer.submit(rev, cp)
 
     def _mark_loaded(self, ws, project_id, rev):

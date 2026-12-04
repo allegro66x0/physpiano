@@ -73,7 +73,8 @@ def test_layout():
     sb.write(buf, [(0, 1500, "final"), (1500, 3000, "draft")])
     st = np.ndarray((nb,), B.STATE_DTYPE, buffer=mm, offset=8192)
     assert list(st["state"]) == [B.FINAL, B.DRAFT, B.DRAFT, B.EMPTY, B.EMPTY]   # 2 番目のブロックは本番と下書きが混ざる → 下書き
-    assert all(int(x) % 2 == 0 and int(x) > 0 for x in st["seq"])
+    assert all(int(x) % 2 == 0 for x in st["seq"]) and all(int(x) > 0 for x in st["seq"][:3])
+    assert list(st["seq"][3:]) == [0, 0]       # 空・無音のままのブロックは書かない(seq も動かない)
     au = np.ndarray((cap, 2), "<f4", buffer=mm, offset=aoff)
     assert np.array_equal(au[:3000], buf) and not np.any(au[3000:])
     sb.mark_stale_from(0)
@@ -126,6 +127,78 @@ def test_generation():
         bm2.close()
     finally:
         B.RETIRE_S = old_retire
+
+
+def test_publish_writes_only_changed_blocks():
+    """同じものを書き直しても、ブロックの seq もテンポ表の header_seq も動かない(再生中の Link が読んでいるブロックが
+    「書いている途中」を通らない)。音か状態が変わったブロックだけを書く。以前は毎回ファイル全体を書き直した"""
+    tmp = Path(tempfile.mkdtemp(prefix="ppbuf_"))
+    bm = B.BufferManager(tmp)
+    try:
+        tm = TempoMap([{"beat": 0, "bpm": 120}, {"beat": 8, "bpm": 90}])
+        buf = np.random.default_rng(1).standard_normal((10 * B.BLOCK + 100, 2)).astype(np.float32)
+        sb = bm.publish("p", 44100, tm, buf, [(0, len(buf), "draft")])
+        seq0 = sb.states["seq"].copy()
+        h0 = struct.unpack_from("<Q", sb.mm, 56)[0]
+        assert np.array_equal(sb.audio[:len(buf)], buf) and not np.any(sb.audio[len(buf):])
+        assert sb.write(buf, [(0, len(buf), "draft")]) == 0                   # 同じ → 1 ブロックも書かない
+        bm.publish("p", 44100, tm, buf, [(0, len(buf), "draft")])
+        assert np.array_equal(sb.states["seq"], seq0) and struct.unpack_from("<Q", sb.mm, 56)[0] == h0
+        # 1 サンプル変える → そのブロックだけ
+        buf2 = buf.copy()
+        buf2[3 * B.BLOCK + 5, 1] += 0.5
+        bm.publish("p", 44100, tm, buf2, [(0, len(buf2), "draft")])
+        assert list(np.flatnonzero(sb.states["seq"] != seq0)) == [3] and int(sb.states["seq"][3]) == int(seq0[3]) + 2
+        assert np.array_equal(sb.audio[:len(buf2)], buf2)
+        # 状態だけ変わる(下書き → 本番。complete で後ろも本番の無音)→ 音はそのまま
+        seq1 = sb.states["seq"].copy()
+        bm.publish("p", 44100, tm, buf2, [(0, len(buf2), "final")], complete=True)
+        assert set(sb.states["state"]) == {B.FINAL} and np.array_equal(sb.audio[:len(buf2)], buf2)
+        assert np.all(sb.states["seq"] == seq1 + 2) and np.all(sb.states["seq"] % 2 == 0)
+        # 短くなった → 後ろのブロックは 0 に。前の 2 ブロックは変わらないので書かない
+        seq2 = sb.states["seq"].copy()
+        bm.publish("p", 44100, tm, buf2[:2 * B.BLOCK], [(0, 2 * B.BLOCK, "final")], complete=True)
+        assert not np.any(sb.audio[2 * B.BLOCK:]) and np.array_equal(sb.audio[:2 * B.BLOCK], buf2[:2 * B.BLOCK])
+        assert np.array_equal(sb.states["seq"][:2], seq2[:2])
+        assert list(np.flatnonzero(sb.states["seq"] != seq2)) == list(range(2, 11))   # 音のあったブロックだけ
+        # テンポが変わったら header_seq が進む
+        bm.publish("p", 44100, TempoMap([{"beat": 0, "bpm": 100}]), buf2[:2 * B.BLOCK], [(0, 2 * B.BLOCK, "final")])
+        assert struct.unpack_from("<Q", sb.mm, 56)[0] == h0 + 2 and struct.unpack_from("<I", sb.mm, 64)[0] == 1
+    finally:
+        bm.close()
+
+
+def test_publish_does_not_block_readers():
+    """共有バッファを書いている間も、Link の状態を読む read_link(asyncio のループから 50 Hz)・info・sweep は待たない。
+    以前は publish がロックを持ったままファイル全体を書き、read_link が同じロックで待ってループが止まった"""
+    import threading
+    tmp = Path(tempfile.mkdtemp(prefix="ppbuf_"))
+    bm = B.BufferManager(tmp)
+    real = B.SharedBuffer.write
+    started = threading.Event()
+
+    def slow(self, *a, **k):
+        started.set()
+        time.sleep(1.0)            # 大きいファイルを書いているつもり
+        return real(self, *a, **k)
+
+    tm = TempoMap([{"beat": 0, "bpm": 120}])
+    bm.publish("p", 44100, tm, np.zeros((10, 2), np.float32), [(0, 10, "final")])
+    B.SharedBuffer.write = slow
+    try:
+        th = threading.Thread(target=bm.publish, args=("p", 44100, tm, np.ones((10, 2), np.float32), [(0, 10, "final")]))
+        th.start()
+        assert started.wait(5)
+        t0 = time.perf_counter()
+        bm.read_link()
+        bm.info()
+        bm.sweep(force=True)
+        dt = time.perf_counter() - t0
+        th.join()
+        assert dt < 0.2, dt
+    finally:
+        B.SharedBuffer.write = real
+        bm.close()
 
 
 def test_read_link_prefers_live_file():

@@ -117,7 +117,7 @@ class Engine(LinkMixin):
             return   # 作り直す前の Renderer(サンプルレートが違う)
         if self.player is not None:
             self.player.set_buffer(buf)
-        self._link_publish(buf, rev)   # Link がつながっていれば共有バッファにも
+        self._link_publish(buf, rev, r)   # Link がつながっていれば共有バッファにも
 
     def _on_render_error(self, msg):
         if self.loop is not None:
