@@ -81,7 +81,7 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
                 st.needStart = buf->beatToSeconds (st.ppq);
                 st.needEnd = st.needStart + (double) n / fs;
                 buf->writeStatus (st); // heartbeat を進め、要る区間を知らせる
-                if (buf->isFinal ((std::int64_t) std::floor (st.needStart * fs), n))
+                if (buf->isFinal ((std::int64_t) std::llround (st.needStart * fs), n))
                     break;
             }
             else if (buf != nullptr)
@@ -112,7 +112,9 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
     if (st.playing && rateOk && scratchSize > 0)
     {
         const auto sec = buf->beatToSeconds (st.ppq);
-        const auto start = (std::int64_t) std::floor (sec * fs);
+        // いちばん近いサンプル。拍 → 秒 → サンプルの丸めの誤差で、切り捨てだと 1 つ手前になることがあり、
+        // そのブロックだけ 1 サンプルずれて、境目で同じサンプルが 2 回出た(バウンスで小さなノイズ)
+        const auto start = (std::int64_t) std::llround (sec * fs);
         // テンポがプロジェクトと違えば警告(拍 → 秒の傾きで見る)
         const auto projBpm = 60.0 / juce::jmax (1.0e-9, buf->beatToSeconds (st.ppq + 1.0) - sec);
         flags.projectBpm.store (projBpm);
