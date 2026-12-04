@@ -441,6 +441,60 @@ async def _test_stale_set():
         await eng.stop()
 
 
+def test_fs_switch_during_set():
+    """サンプルレートを切り替える計算(_switch_fs)が compile を待っている間に画面の新しい版が届いても、
+    最後に計算するのは新しい版の中身。以前はプロジェクトを変える入口(set・attach・hello・fs)が 1 つずつでなく、
+    _switch_fs が await から戻ると、切り替えを始めたときの古い文書を新しい rev として計算した(画面の編集が消える)"""
+    asyncio.run(_test_fs_switch_during_set())
+
+
+async def _test_fs_switch_during_set():
+    import aiohttp
+    from engine import linkapi
+    from engine.server import Engine
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    real = linkapi.compile_project
+
+    def slow(doc, fs):
+        time.sleep(1.0)            # 切り替えの compile に時間がかかったつもり(大きいプロジェクト・混んだ CPU)
+        return real(doc, fs)
+
+    try:
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            await c.recv_until(lambda m: m["type"] == "hello.ok")
+            p1 = small_project()
+            await c.send(type="project.set", rev=1, project=p1)
+            await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == 1)
+            new_fs = 48000 if eng.fs != 48000 else 44100
+            linkapi.compile_project = slow
+            eng._switching = True                                      # _link_tick が切り替えを始めるときと同じ
+            sw = asyncio.ensure_future(eng._switch_fs(new_fs))
+            await asyncio.sleep(0.3)                                   # _switch_fs は compile を待っている
+            p2 = copy.deepcopy(p1)
+            p2["notes"] = p2["notes"][:1]                              # 画面の編集(音符 1 つ)
+            await c.send(type="project.set", rev=2, project=p2)
+            await sw
+            t0 = time.time()
+            while eng.rev != 2 and time.time() - t0 < 10:
+                await asyncio.sleep(0.05)
+            assert eng.rev == 2 and len(eng.project["notes"]) == 1, (eng.rev, len(eng.project["notes"]))
+            assert eng.fs == new_fs and eng.renderer.fs == new_fs
+            assert len(eng.cp.notes) == 1, len(eng.cp.notes)           # 今の版の Compiled
+            rev, cp, _ = eng.renderer._latest                          # 最後に計算を頼んだもの
+            assert rev == 2 and len(cp.notes) == 1, (rev, len(cp.notes))
+            await ws.close()
+    finally:
+        linkapi.compile_project = real
+        await eng.stop()
+
+
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     for name, fn in list(globals().items()):

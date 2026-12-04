@@ -70,7 +70,6 @@ class Engine(LinkMixin):
     def __init__(self, fs=None, audio=True, port=None, static_dir=None, allow_origins=(), export_dir=None,
                  write_state=True, string_cache_bytes=1 << 30):
         from .player import Player
-        from .render import Renderer
         self.audio = audio
         dev_fs = Player.default_samplerate() if audio else None
         self.fs = int(fs or dev_fs or 44100)
@@ -82,8 +81,7 @@ class Engine(LinkMixin):
         self.write_state = write_state
         self.string_cache_bytes = string_cache_bytes
         self.loop: asyncio.AbstractEventLoop | None = None
-        self.renderer = Renderer(self.fs, on_buffer=self._on_buffer, on_error=self._on_render_error,
-                                 string_cache_bytes=string_cache_bytes)
+        self.renderer = self._new_renderer()
         self.player = Player(self.fs) if audio else None
         self.ws: web.WebSocketResponse | None = None   # 今の画面の接続
         self.conns: set = set()
@@ -91,6 +89,10 @@ class Engine(LinkMixin):
         self.cp = None             # その Compiled
         self.rev = None
         self.project_id = None
+        # プロジェクトを変える入口(画面の project.set・Link の attach・画面の hello・サンプルレートの切り替え)を 1 つずつ通す。
+        # どれも compile を await する間にほかの入口が割り込めるので、以前は _switch_fs が await から戻ったあと、
+        # その間に届いた新しい版の rev で古い文書を計算した
+        self._proj_lock = asyncio.Lock()
         self._sent_tuning = None   # 最後に送った tuning.keys の中身
         self._sent_preps = 0       # 最後に送った preps.keys の仕込み表(0 = まだ送っていない)
         self._last_status = {}     # ws → (rev, notes, coverage, pending)
@@ -98,8 +100,18 @@ class Engine(LinkMixin):
         self.state_path = state_dir() / "engine.json"
         self._link_init()
 
+    def _new_renderer(self):
+        """今の fs の Renderer。on_buffer にはどの Renderer からかを付ける(サンプルレートを切り替えたあと、
+        閉じる途中の古い Renderer が出したバッファを新しい再生・共有バッファに入れないため)"""
+        from .render import Renderer
+        r = Renderer(self.fs, on_error=self._on_render_error, string_cache_bytes=self.string_cache_bytes)
+        r.on_buffer = lambda buf, rev: self._on_buffer(buf, rev, r)
+        return r
+
     # --- 計算のスレッドから -------------------------------------------------------
-    def _on_buffer(self, buf, rev):
+    def _on_buffer(self, buf, rev, r=None):
+        if r is not None and r is not self.renderer:
+            return   # 作り直す前の Renderer(サンプルレートが違う)
         if self.player is not None:
             self.player.set_buffer(buf)
         self._link_publish(buf, rev)   # Link がつながっていれば共有バッファにも
@@ -290,15 +302,16 @@ class Engine(LinkMixin):
             if old is not None and old is not ws and not old.closed:
                 await self._send(old, {"type": "error", "code": "replaced", "message": "別の画面が接続した"})
                 await old.close()
-        pid = self.project_id if self.project_id is not None else msg.get("project_id")
-        await self._send(ws, {"type": "hello.ok", "engine_version": ENGINE_VERSION, "protocol": PROTOCOL,
-                              "project_id": pid, "sample_rate": self.fs})
-        # 接続したときの鍵の表(プロジェクトがまだなければ 12 平均律)
-        keys = self.cp.keys if self.cp is not None else tuning_keys(make_tuning(None, fs=self.fs))
-        await self._send(ws, {"type": "tuning.keys", "rev": self.rev if self.rev is not None else 0, "keys": keys})
-        if ws is self.ws:
-            self._last_status.pop(ws, None)
-            await self._link_on_hello(ws)   # Link がつながっていれば、DAW のソングの版を画面に渡す
+        async with self._proj_lock:   # _link_on_hello が rev を上げる(ほかの入口と同じく 1 つずつ)
+            pid = self.project_id if self.project_id is not None else msg.get("project_id")
+            await self._send(ws, {"type": "hello.ok", "engine_version": ENGINE_VERSION, "protocol": PROTOCOL,
+                                  "project_id": pid, "sample_rate": self.fs})
+            # 接続したときの鍵の表(プロジェクトがまだなければ 12 平均律)
+            keys = self.cp.keys if self.cp is not None else tuning_keys(make_tuning(None, fs=self.fs))
+            await self._send(ws, {"type": "tuning.keys", "rev": self.rev if self.rev is not None else 0, "keys": keys})
+            if ws is self.ws:
+                self._last_status.pop(ws, None)
+                await self._link_on_hello(ws)   # Link がつながっていれば、DAW のソングの版を画面に渡す
 
     async def on_project_set(self, ws, msg):
         rev, doc = msg.get("rev"), msg.get("project")
@@ -309,16 +322,16 @@ class Engine(LinkMixin):
                 self.ws = ws
             else:
                 return await self._bad(ws, "project.set を送れるのは最後に hello した画面だけ")
-        if self._guard_set(ws, doc, rev):
-            return   # project.load より前に画面が送っていたプロジェクト(DAW のソングの版を守る)
-        fs = self.fs
-        try:
-            cp = await asyncio.get_running_loop().run_in_executor(None, compile_project, doc, fs)
-        except ProjectError as e:
-            return await self._send(ws, e.to_msg(rev=rev))
-        if fs != self.fs:   # 計算している間にサンプルレートが変わった
-            cp = await asyncio.get_running_loop().run_in_executor(None, compile_project, doc, self.fs)
-        await self._set_project(doc, cp, rev, ws)
+        # compile を待つ間に attach・サンプルレートの切り替えが割り込まないように、入口のロックを持ったまま入れ替える
+        # (fs もこの間は変わらない)
+        async with self._proj_lock:
+            if self._guard_set(ws, doc, rev):
+                return   # project.load より前に画面が送っていたプロジェクト(DAW のソングの版を守る)
+            try:
+                cp = await asyncio.get_running_loop().run_in_executor(None, compile_project, doc, self.fs)
+            except ProjectError as e:
+                return await self._send(ws, e.to_msg(rev=rev))
+            await self._set_project(doc, cp, rev, ws)
 
     async def on_play(self, ws, msg, req):
         beat = msg.get("beat", 0.0)

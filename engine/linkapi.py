@@ -175,25 +175,28 @@ class LinkMixin:
         inst = body.get("instance") if isinstance(body, dict) else None
         if not isinstance(inst, str) or not inst:
             return self._json_err(400, "bad_request", "instance(文字列)が要る")
-        now = time.monotonic()
-        if self.link is not None and self.link["instance"] != inst and (
-                self.link_present or now - self.link["seen"] < STALE_LINK_S):
-            return self._json_err(409, "in_use", "このエンジンは別の physpiano Link が使っている(第1段階ではエンジン 1 つに Link 1 つ)")
         loop = asyncio.get_running_loop()
-        doc = body.get("project")
-        if doc is None and self.project is None:
-            doc = new_project_doc()
-        if doc is not None:
-            try:
-                cp = await loop.run_in_executor(None, compile_project, doc, self.fs)
-            except ProjectError as e:
-                return web.json_response(e.to_msg(), status=400)
-            await self._set_project(doc, cp, (self.rev or 0) + 1, self.ws, load=True)
-        self.link = {"instance": inst, "seen": now}
-        await loop.run_in_executor(None, self._link_initial_publish)
-        info = self.buffers.info()
-        return web.json_response({"project_id": self.project_id, "rev": self.rev, "buffer": info["buffer"],
-                                  "generation": info["generation"], "engine_version": ENGINE_VERSION})
+        # プロジェクトを変える入口は 1 つずつ(server.py の _proj_lock)。compile を待つ間に画面の project.set や
+        # サンプルレートの切り替えが割り込むと、rev と中身が食い違う
+        async with self._proj_lock:
+            now = time.monotonic()
+            if self.link is not None and self.link["instance"] != inst and (
+                    self.link_present or now - self.link["seen"] < STALE_LINK_S):
+                return self._json_err(409, "in_use", "このエンジンは別の physpiano Link が使っている(第1段階ではエンジン 1 つに Link 1 つ)")
+            doc = body.get("project")
+            if doc is None and self.project is None:
+                doc = new_project_doc()
+            if doc is not None:
+                try:
+                    cp = await loop.run_in_executor(None, compile_project, doc, self.fs)
+                except ProjectError as e:
+                    return web.json_response(e.to_msg(), status=400)
+                await self._set_project(doc, cp, (self.rev or 0) + 1, self.ws, load=True)
+            self.link = {"instance": inst, "seen": now}
+            await loop.run_in_executor(None, self._link_initial_publish)
+            info = self.buffers.info()
+            return web.json_response({"project_id": self.project_id, "rev": self.rev, "buffer": info["buffer"],
+                                      "generation": info["generation"], "engine_version": ENGINE_VERSION})
 
     async def handle_link_status(self, request):
         if not self._token_ok(request):
@@ -307,30 +310,34 @@ class LinkMixin:
         await self._send(self.ws, msg)
 
     async def _switch_fs(self, fs):
-        """DAW のサンプルレートで計算し直す(Renderer・下書き・スタンドアロン再生を作り直す)。"""
-        from .render import Renderer
+        """DAW のサンプルレートで計算し直す(Renderer・下書き・スタンドアロン再生を作り直す)。
+        プロジェクトを変える入口の 1 つなので _proj_lock を持って通す。以前はロックがなく、compile を待つ間に届いた
+        project.set の新しい rev で、ここで読んだ古い文書を計算した(画面の編集が消える)"""
         loop = asyncio.get_running_loop()
+        old = None
         try:
-            old = self.renderer
-            self.fs = int(fs)
-            self.renderer = Renderer(self.fs, on_buffer=self._on_buffer, on_error=self._on_render_error,
-                                     string_cache_bytes=self.string_cache_bytes)
-            await loop.run_in_executor(None, old.close)
-            if self.audio:
-                from .player import Player
-                if self.player is not None:
+            async with self._proj_lock:
+                old = self.renderer
+                self.fs = int(fs)
+                self.renderer = self._new_renderer()   # 古い Renderer が出すバッファは、もう使わない(_on_buffer)
+                if self.audio:
+                    from .player import Player
+                    if self.player is not None:
+                        try:
+                            self.player.close()
+                        except Exception:  # noqa: BLE001
+                            pass
                     try:
-                        self.player.close()
+                        self.player = Player(self.fs)
                     except Exception:  # noqa: BLE001
-                        pass
-                try:
-                    self.player = Player(self.fs)
-                except Exception:  # noqa: BLE001
-                    self.player = None
-            if self.project is not None:
-                cp = await loop.run_in_executor(None, compile_project, self.project, self.fs)
-                self.cp = cp
-                self.renderer.submit(self.rev, cp)
+                        self.player = None
+                if self.project is not None:
+                    cp = await loop.run_in_executor(None, compile_project, self.project, self.fs)
+                    self.cp = cp
+                    self.renderer.submit(self.rev, cp)
             print(f"  DAW のサンプルレート {self.fs} Hz で計算し直す")
         finally:
             self._switching = False
+            if old is not None:
+                # 古い計算のスレッドが止まるのを待つ(最長 5 秒)。ロックの外で待つ(その間も画面の編集を受ける)
+                await loop.run_in_executor(None, old.close)
