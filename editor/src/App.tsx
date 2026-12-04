@@ -206,8 +206,8 @@ function RollBar({ store }: { store: EditorStore }) {
 
 function Toolbar({ store, onOpen, roll }: { store: EditorStore; onOpen: () => void; roll: RollController | null }) {
   useStore(store);
-  const p = store.project;
-  // テンポ・拍子の欄は、開始位置(止まっているときの再生位置)で効いている点を編集する
+  // テンポ・拍子の欄は、開始位置(止まっているときの再生位置)で効いている点を編集する。
+  // 確定は store.commit で、そのときの版に当てる(譜面を押した瞬間に確定が来ても、ドラッグに上書きされない)
   const at = store.cursorBeat;
   const bpmHere = store.tempo.bpmAt(at);
   const barHere = store.meter.barAt(at);
@@ -230,13 +230,13 @@ function Toolbar({ store, onOpen, roll }: { store: EditorStore; onOpen: () => vo
       <div className="group">
         <label title="開始位置で効いているテンポ(4 分音符 / 分)。途中で変えるときはテンポのトラックに点を置く">
           Tempo
-          <NumberField value={bpmHere} min={BPM_MIN} max={BPM_MAX} step={0.1} width={60} onCommit={(v) => store.apply(setTempoAt(p, at, v))} />
+          <NumberField value={bpmHere} min={BPM_MIN} max={BPM_MAX} step={0.1} width={60} onCommit={(v) => store.commit((q) => setTempoAt(q, at, v))} />
         </label>
         <label title={`開始位置の小節(${barHere.bar} 小節目)で効いている拍子。分子・分母とも 1〜64 の整数。途中で変えるときは拍子のトラックに置く`}>
           Meter
-          <NumberField value={barHere.num} min={1} max={METER_NUM_MAX} width={40} onCommit={(v) => store.apply(setMeterAt(p, barHere.bar, v, barHere.den))} />
+          <NumberField value={barHere.num} min={1} max={METER_NUM_MAX} width={40} onCommit={(v) => store.commit((q) => setMeterAt(q, barHere.bar, v, barHere.den))} />
           /
-          <NumberField value={barHere.den} min={1} max={METER_DEN_MAX} width={40} onCommit={(v) => store.apply(setMeterAt(p, barHere.bar, barHere.num, v))} />
+          <NumberField value={barHere.den} min={1} max={METER_DEN_MAX} width={40} onCommit={(v) => store.commit((q) => setMeterAt(q, barHere.bar, barHere.num, v))} />
         </label>
         <TuningSelect store={store} />
       </div>
@@ -305,6 +305,8 @@ const HELP: [string, string][] = [
 /** 下の帯の読み出し(マウスの下の高さ・時刻・音符)と、選んだ音符の強さ・セントの欄(試作と同じ) */
 function Readout({ store }: { store: EditorStore }) {
   const sel = store.selectedNotes();
+  // 欄に出している音符(確定は、押した瞬間に選び直した音符ではなく、これに当てる)
+  const ids = sel.map((n) => n.id);
   const same = (f: (n: (typeof sel)[number]) => number) => (sel.length && sel.every((n) => f(n) === f(sel[0])) ? f(sel[0]) : null);
   return (
     <div className="readout">
@@ -314,11 +316,11 @@ function Readout({ store }: { store: EditorStore }) {
           <span className="cap">{sel.length} sel</span>
           <label title="選んだ音符の強さ(1〜127)">
             Vel
-            <NumberField value={same((n) => n.vel)} min={1} max={127} width={52} onCommit={(v) => store.setSelectedVelocity(v)} />
+            <NumberField value={same((n) => n.vel)} min={1} max={127} width={52} onCommit={(v) => store.setSelectedVelocity(v, ids)} />
           </label>
           <label title="選んだ音符の、鍵の高さからのずれ(−100〜+100 ¢)。音律の格子から外れた高さにもできる">
             Cent
-            <NumberField value={same((n) => Math.round(n.cents * 10) / 10)} min={-100} max={100} step={0.1} width={60} onCommit={(v) => store.setSelectedCents(v)} />
+            <NumberField value={same((n) => Math.round(n.cents * 10) / 10)} min={-100} max={100} step={0.1} width={60} onCommit={(v) => store.setSelectedCents(v, ids)} />
           </label>
         </span>
       ) : null}
@@ -492,6 +494,10 @@ export function App({ store }: { store: EditorStore }) {
     window.addEventListener("keydown", onKey);
     const unlock = () => store.unlockAudio();
     window.addEventListener("pointerdown", unlock);
+    // ドラッグの途中で元に戻したときの「離すまで捨てる」を、離したら必ず解く(ドラッグを終え損ねた部品があっても止まらない)
+    const released = () => store.pointerReleased();
+    window.addEventListener("pointerup", released);
+    window.addEventListener("pointercancel", released);
     // 保存していない変更があれば、ページを閉じる・読み込み直す前に確かめる(DAW の窓の中では、保存は DAW のソングがするので聞かない)
     const onUnload = (e: BeforeUnloadEvent) => {
       if (!store.dirty || store.connection.inLink) return;
@@ -502,6 +508,8 @@ export function App({ store }: { store: EditorStore }) {
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("pointerup", released);
+      window.removeEventListener("pointercancel", released);
       window.removeEventListener("beforeunload", onUnload);
     };
   }, [store, roll, openFile]);

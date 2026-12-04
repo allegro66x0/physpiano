@@ -78,6 +78,15 @@ function KindGlyph({ kind }: { kind: PrepKind }) {
   );
 }
 
+/**
+ * スライダーのドラッグを 1 段にする。指を離したのがスライダーの外でも終える(スライダーの onPointerUp だけだと、
+ * 外で離したときに操作が開いたまま残り、そのあとの編集が同じ段にまとまってしまう。InstrumentPanel と同じ)
+ */
+function sliderGesture(start: () => void, end: () => void): void {
+  start();
+  window.addEventListener("pointerup", end, { once: true });
+}
+
 function updateItem(store: EditorStore, id: string, f: (it: PrepItem) => PrepItem): void {
   const doc = store.prepDoc;
   store.applyPrepDoc({ ...doc, items: doc.items.map((it) => (it.id === id ? f(it) : it)) });
@@ -142,8 +151,7 @@ function ParamRow({ p, value, base, onChange, onReset, onStart, onEnd }: {
         min={0}
         max={1000}
         value={Math.round(toN(p, value) * 1000)}
-        onPointerDown={onStart}
-        onPointerUp={onEnd}
+        onPointerDown={() => sliderGesture(onStart, onEnd)}
         onChange={(e) => onChange(+fromN(p, Number(e.target.value) / 1000).toPrecision(4))}
       />
       <span className="v">{u.fmt(value)}</span>
@@ -213,8 +221,7 @@ function Inspector({ store, ctl }: { store: EditorStore; ctl: PrepController | n
           min={10}
           max={990}
           value={Math.round((r?.pos ?? 0.3) * 1000)}
-          onPointerDown={() => store.beginGesture()}
-          onPointerUp={() => store.endGesture()}
+          onPointerDown={() => sliderGesture(() => store.beginGesture(), () => store.endGesture())}
           onChange={(e) => updateItem(store, it.id, (x) => ({ ...x, pos: Number(e.target.value) / 1000 }))}
         />
         <span className="v">{(r?.pos ?? 0).toFixed(3)}</span>

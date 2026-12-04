@@ -116,6 +116,14 @@ export function readConnectionFromUrl(search: string): Connection {
   return { forceMock: q.get("mock") === "1" || !port, port, token: q.get("token"), inLink: q.get("host") === "link" };
 }
 
+/** ids の音符の強さかセントを v にする関数(変わる音符がなければ同じ版を返す。同じ値の確定で 1 段積まない) */
+function setNotesField(ids: ReadonlySet<string>, field: "vel" | "cents", v: number): (p: Project) => Project {
+  return (p) => {
+    const changed = p.notes.filter((n) => ids.has(n.id) && n[field] !== v).map((n) => ({ ...n, [field]: v }));
+    return changed.length ? upsertNotes(p, changed) : p;
+  };
+}
+
 export class EditorStore {
   readonly history: History<Project>;
   selection: ReadonlySet<string> = new Set();
@@ -193,7 +201,7 @@ export class EditorStore {
             if (e.msg.notices.length) this.addLog("info", `仕込み: ${e.msg.notices.join(" / ")}`);
             break;
           case "load":
-            this.history.reset(e.project);
+            this.resetTo(e.project);
             this.markSaved(); // DAW のソングの版(DAW から見れば保存してある)
             this.pruneSelection();
             this.addLog("info", `エンジンからプロジェクトを読み込みました(rev ${e.rev})`);
@@ -332,8 +340,23 @@ export class EditorStore {
     return this.meterCache.map;
   }
 
+  /**
+   * ドラッグの途中で元に戻す・やり直す・プロジェクトの置き換えが入ったら、ドラッグはそこで終え、離すまでの残りの変更は捨てる。
+   * ドラッグはつかんだときの版から計算し直して apply し続けるので、捨てないと動かすたびに 1 段ずつ積まれ(古い履歴を押し出す)、
+   * 戻した・読み込んだものも上書きしてしまう
+   */
+  private gestureCut = false;
+  /** ドラッグの途中に入った 1 回きりの変更(数値欄の確定)。ドラッグの残りの変更にも当て続ける(上書きされないように) */
+  private gestureCommits: ((p: Project) => Project)[] = [];
+
   /** 変更を積む(操作の途中なら置き換えるだけ) */
   apply(next: Project): void {
+    if (this.gestureCut) return;
+    this.applyNow(next);
+  }
+
+  private applyNow(next: Project): void {
+    if (this.history.inGesture) for (const f of this.gestureCommits) next = f(next);
     if (next === this.project) return;
     this.history.set(next);
     this.pruneSelection();
@@ -341,21 +364,61 @@ export class EditorStore {
     this.emit();
   }
 
+  /**
+   * 1 回きりの変更(ツールバー・下の帯の数値欄の確定)。f は今の版から次の版を作る(同じ値なら同じ版を返す)。
+   * ドラッグの途中なら(押した瞬間に入力欄の確定が来る)、ドラッグの前に入れた 1 段として積み、ドラッグの残りの変更にも当てる
+   */
+  commit(f: (p: Project) => Project): void {
+    if (!this.history.inGesture) {
+      this.applyNow(f(this.project));
+      return;
+    }
+    const before = this.project;
+    this.gestureCommits.push(f);
+    this.history.setOutside(f);
+    if (this.project !== before) {
+      this.pruneSelection();
+      this.client.projectChanged();
+    }
+    this.emit();
+  }
+
   beginGesture(): void {
+    if (!this.history.inGesture) this.gestureCommits = [];
+    this.gestureCut = false;
     this.history.begin();
   }
 
   endGesture(): void {
     this.history.end();
+    this.gestureCommits = [];
+    this.gestureCut = false;
     this.emit();
   }
 
+  /** ドラッグの途中なら、そこまでを 1 段にして終え、離すまでの残りの変更は捨てる */
+  private cutGesture(): void {
+    if (!this.history.inGesture) return;
+    this.history.end();
+    this.gestureCommits = [];
+    this.gestureCut = true;
+  }
+
+  /** ボタンを離した(画面のどこでも)。ドラッグを終え損ねていても、捨てる状態を次の操作まで残さない */
+  pointerReleased(): void {
+    if (!this.history.inGesture) this.gestureCut = false;
+  }
+
   undo(): void {
+    this.cutGesture();
     if (this.history.undo()) this.afterJump();
+    else this.emit();
   }
 
   redo(): void {
+    this.cutGesture();
     if (this.history.redo()) this.afterJump();
+    else this.emit();
   }
 
   private afterJump(): void {
@@ -364,9 +427,15 @@ export class EditorStore {
     this.emit();
   }
 
+  /** 置き換えて履歴を消す(ドラッグの途中なら、ドラッグの残りは捨てる) */
+  private resetTo(p: Project): void {
+    this.cutGesture();
+    this.history.reset(p);
+  }
+
   /** ファイルを開いた: 置き換えて履歴を消す */
   replaceProject(p: Project, fileName?: string): void {
-    this.history.reset(p);
+    this.resetTo(p);
     this.markSaved();
     this.selection = new Set();
     if (fileName) this.fileName = fileName;
@@ -416,12 +485,13 @@ export class EditorStore {
     this.emit();
   }
 
-  /** 選んだ音符の強さを v にする */
-  setSelectedVelocity(v: number): void {
-    const sel = this.selectedNotes();
-    if (sel.length === 0) return;
+  /**
+   * 選んだ音符の強さを v にする(下の帯の数値欄)。ids = 欄を出したときに選んでいた音符
+   * (譜面を押した瞬間に入力欄の確定が来るので、そのとき選び直した音符ではなく、欄に出ていた音符に当てる)
+   */
+  setSelectedVelocity(v: number, ids: Iterable<string> = this.selection): void {
     const vel = clampVel(v);
-    this.apply(upsertNotes(this.project, sel.map((n) => (n.vel === vel ? n : { ...n, vel }))));
+    this.commit(setNotesField(new Set(ids), "vel", vel));
   }
 
   /** 選んだ音符の強さを d だけ変える */
@@ -506,13 +576,14 @@ export class EditorStore {
     this.emit();
   }
 
-  /** 選んだ音符の強さ・セントを数で決める(数値の欄)。セントは −100〜+100 */
-  setSelectedCents(c: number): void {
-    const sel = this.selectedNotes();
-    if (!sel.length) return;
+  /** 選んだ音符のセントを数で決める(数値の欄)。−100〜+100。ids は setSelectedVelocity と同じ */
+  setSelectedCents(c: number, ids: Iterable<string> = this.selection): void {
+    const set = new Set(ids);
+    const first = this.project.notes.find((n) => set.has(n.id));
+    if (!first) return;
     const cents = Math.max(-100, Math.min(100, Math.round(c * 1000) / 1000));
-    this.apply(upsertNotes(this.project, sel.map((n) => (n.cents === cents ? n : { ...n, cents }))));
-    this.audition({ ...sel[0], cents, len: Math.min(sel[0].len, 0.5) });
+    this.commit(setNotesField(set, "cents", cents));
+    this.audition({ ...first, cents, len: Math.min(first.len, 0.5) });
   }
 
   setSnap(s: Snap): void {
