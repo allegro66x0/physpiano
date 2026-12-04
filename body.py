@@ -890,6 +890,26 @@ def knock_gain(f0, knock=None, board=None):
 _ACTION_CACHE: dict = {}
 
 
+# アクションのノイズ(action_noise・action_force)の先触れが打鍵より前に出る時間の範囲 [s](遅く弾くほど長い)
+ACTION_PRE_RANGE = (0.008, 0.035)
+
+
+def max_pre_s(board=None) -> float:
+    """打鍵より前から鳴る音(アクションのノイズの先触れ・鍵の底の音の先触れの「カチッ」)の、いちばん長い先触れ [s]。
+    どの音・強さでも、打鍵のこれより前からは鳴らない。響板の版にどちらもなければ 0(v1〜v3)。
+    engine/render.py の change_time が、「変更より前は前の版の本番と同じ」の境目をこの分だけ前にずらすのに使う。"""
+    b_ = _board(board)
+    if b_ == "v1":
+        return 0.0
+    sp = _spec(b_)
+    out = ACTION_PRE_RANGE[1] if (sp.get("action") or sp.get("action_board")) else 0.0
+    k = sp.get("key")
+    if k:
+        # key_force: いちばん早い事象(先触れの「カチッ」か主な音)の時刻 + 主な音のずれ(強く弾くほど前。端の値で止まる)
+        out = max(out, -(min(k["click"][0], 0.0) + min(o for _, o in k["offset"])))
+    return float(out)
+
+
 def _spec_key(d):
     """版の中身(V4_ACTION などの dict)をキャッシュの鍵にする形: 中身の文字。以前は id(dict) で、dict を作り直して
     同じ id が使い回されたときや、その場で書き換えたときに、前の中身で作った音を返した"""
@@ -914,7 +934,7 @@ def action_noise(f0, speed, fs=FS, board=None):
     if key in _ACTION_CACHE:
         return _ACTION_CACHE[key]
     rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000))])
-    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], 0.008, 0.035) * fs)
+    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], *ACTION_PRE_RANGE) * fs)
     nb = int(ac["burst_s"] * 6 * fs)
     tb = np.arange(nb) / fs
     env = (1 - np.exp(-tb / 0.0005)) * np.exp(-tb / ac["burst_s"])
@@ -957,7 +977,7 @@ def action_force(f0, speed, fs=FS, board=None):
     if key in _ACTION_CACHE:
         return _ACTION_CACHE[key]
     rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000)), 1])
-    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], 0.008, 0.035) * fs)
+    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], *ACTION_PRE_RANGE) * fs)
     nb = int(ac["burst_s"] * 6 * fs)
     tb = np.arange(nb) / fs
     env = (1 - np.exp(-tb / 0.0005)) * np.exp(-tb / ac["burst_s"])

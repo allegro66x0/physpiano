@@ -496,6 +496,44 @@ def _ir_cache_keeps_board():
     assert len(body._CACHE) <= render.IR_CACHE_MAX and not any(k[0] == "note_fix" for k in body._CACHE)
 
 
+def test_change_time_before_is_same():
+    """change_time が返す時刻より前は、前の版の本番と同じ音(再生用のバッファはそこを前の本番のまま使う)。
+    (a) 鍵の底の音・アクションの音の先触れは打鍵より前(最大 53 ms)から鳴るので、変わった音符の時刻からその分だけ前にずらす。
+    (c) 置ける高さの格子(pitch_grid)が変わったら全部(音符の弦・ソステヌートのつかみ方が変わりうる)。"""
+    with legacy_defaults.current():   # 先触れは今の既定の響板(v4 から)にある
+        _change_time_before_is_same()
+
+
+def _change_time_before_is_same():
+    import body
+    fs = 44100
+    d = load("project_min.json")
+    # A3 より下の 2 音(アクションのノイズはなく、先触れは鍵の底の音の「カチッ」だけ)。120 bpm で 2 拍 = 1 s
+    d["notes"] = [{"id": "a", "beat": 0, "len": 1.0, "key": 48, "cents": 0.0, "vel": 80},
+                  {"id": "b", "beat": 2, "len": 1.0, "key": 43, "cents": 0.0, "vel": 60}]
+    d2 = copy.deepcopy(d)
+    d2["notes"][1]["vel"] = 127   # 強く弾くほど先触れが前から
+    a, b = compile_project(d, fs), compile_project(d2, fs)
+    t, knobs = render.change_time(a, b)
+    pre = body.max_pre_s()
+    assert 0.05 < pre < 0.06 and not knobs and abs(t - (1.0 - pre)) < 1e-9, (t, pre)
+    ya, _ = render.render_offline(a, fs)
+    yb, _ = render.render_offline(b, fs)
+    pk = float(np.max(np.abs(ya)))
+
+    def diff_before(tc):
+        n = max(0, (sample_of(tc, fs) // 64) * 64 - 64)   # Renderer._render_rev と同じ境目
+        return float(np.max(np.abs(ya[:n] - yb[:n])))
+    assert diff_before(t) < 1e-9 * pk, diff_before(t)     # 境目より前は同じ(FFT の畳み込みの丸めまで)
+    assert diff_before(1.0) > 1e-5 * pk, diff_before(1.0)  # 音符の時刻のままだと、先触れの分が違う(直す前)
+    # (c) 格子を足す・変える
+    dg = copy.deepcopy(d)
+    dg["pitch_grid"] = {"scl": "24edo\n24\n" + "\n".join(f"{50.0 * (i + 1):.1f}" for i in range(24)) + "\n"}
+    g = compile_project(dg, fs)
+    assert g.grid and render.change_time(a, g) == (0.0, False) and render.change_time(g, a) == (0.0, False)
+    assert render.change_time(g, compile_project(copy.deepcopy(dg), fs))[0] is None
+
+
 def test_draft():
     assert bracket(20) == (20, 20, 0.0) and bracket(57.5) == (45, 70, 0.5) and bracket(127)[0] == 120
     db = DraftBank(44100)

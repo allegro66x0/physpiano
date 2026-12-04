@@ -453,18 +453,28 @@ def _bend_diff(a, b):
 
 
 def change_time(old: Compiled | None, new: Compiled):
-    """old → new で音が変わる最初の時刻 [s](0 = 全部、None = 変わらない)と、響板・部屋のつまみだけの変更か。"""
+    """old → new で音が変わる最初の時刻 [s](0 = 全部、None = 変わらない)と、響板・部屋のつまみだけの変更か。
+    これより前は前の版の本番をそのまま使う(_render_rev の valid_n)ので、早めに言うぶんには音は変わらない。
+    - 音符: 変わった音符の打鍵の時刻から、先触れ(鍵の底の音・アクションのノイズ。打鍵より前から鳴る。body.max_pre_s、
+      今の既定で最大 53 ms)の分だけ前。以前は打鍵の時刻そのままで、先触れの分だけ前の版の音が残った
+    - 置ける高さの格子(pitch_grid)が変わったら全部: 音符の弦(同じ弦の重なりの切り方・仕込み)とソステヌートのつかみ方
+      (hold_keys)が変わりうる。以前は比べていなかった
+    残っている例外: アクションのノイズの部屋の響きの量は曲全体のエネルギーで決める(body.action_audio)ので、後ろの音符を
+    変えると前の響きの量もごくわずかに変わる(ここでは数えない)"""
+    import body
     if old is None:
         return 0.0, False
     if (old.tuning_sig != new.tuning_sig or old.resonance != new.resonance or old.mistune != new.mistune
-            or old.tone != new.tone or not np.array_equal(old.string_voicing, new.string_voicing)):
+            or old.tone != new.tone or not np.array_equal(old.string_voicing, new.string_voicing)
+            or old.grid != new.grid or old.offsets != new.offsets):
         return 0.0, False
     ts = []
     from collections import Counter
     ca = Counter(n.sig() for n in old.notes)
     cb = Counter(n.sig() for n in new.notes)
+    pre = body.max_pre_s()
     for s in (ca - cb) + (cb - ca):
-        ts.append(s[1])
+        ts.append(max(0.0, s[1] - pre))
     for a, b in ((old.sustain, new.sustain), (old.soft, new.soft), (old.sostenuto, new.sostenuto)):
         t = _pedal_diff(a, b)
         if t is not None:
