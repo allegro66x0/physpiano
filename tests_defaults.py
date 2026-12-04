@@ -65,6 +65,18 @@ def test_explicit():
     b0, b4 = build_bank(f0s), build_bank(f0s, loss2=True, tune2=True)
     check(same(b0.r_free, b4.r_free) and same(b0.cos_th, b4.cos_th) and same(b0.gain, b4.gain),
           "build_bank: 既定 = loss2・tune2")
+    # 共鳴弦は弾いた弦と同じ版で作る(版 5 は F2〜A#2 の弦の硬さ B が版 6 と違う)
+    sf = [87.31, 110.0, 220.0, 1046.5]
+    bd, b6, b5 = build_bank(sf), build_bank(sf, tone=6), build_bank(sf, tone=5)
+    check(same(bd.cos_th, b6.cos_th) and same(bd.r_free, b6.r_free) and same(bd.gain, b6.gain)
+          and not same(bd.cos_th, b5.cos_th), "build_bank: 既定 = 版 6、tone=5 なら版 5 の弦")
+    import perform
+    perform._BANK_CACHE.clear()
+    render_performance([Note(0.0, 110.0, 1.0, 0.2)], [(0.0, 1.0)], length=0.3, normalize=False, tone={"tone": 5},
+                       string_f0s=sf)
+    (bk,) = perform._BANK_CACHE.values()
+    check(same(bk.cos_th, b5.cos_th) and same(bk.r_free, b5.r_free) and same(bk.gain, b5.gain),
+          'render_performance(tone={"tone": 5}): 共鳴弦も版 5(以前は B などが既定の版のままだった)')
     notes = [Note(0.0, 65.406, 1.5, 0.8), Note(0.1, 196.0, 1.0, 0.6), Note(0.3, 261.63, 1.0, 0.4)]
     ped = [(0.0, 1.0), (1.0, 0.0)]
     y0 = render_performance(notes, ped, tail=0.4, normalize=False)
