@@ -26,6 +26,14 @@ def running_engine() -> dict | None:
 
 
 def main(argv=None):
+    # 出力がパイプのとき、Windows の Python は ANSI のコードページで書く。英語の Windows(GitHub の windows-latest も)は
+    # cp1252 なので、日本語を print すると UnicodeEncodeError で落ちる(--help の説明も)。エンコーディングは変えず、
+    # 表せない字だけ \uXXXX にして続ける(--headless は下で utf-8 にする)。確かめるのは tests_link.py
+    for f in (sys.stdout, sys.stderr):
+        try:
+            f.reconfigure(errors="backslashreplace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(prog="python -m engine", description="physpiano のエディタ用エンジン(HTTP + WebSocket)")
     ap.add_argument("--port", type=int, default=None, help="ポート(省くと 47110 から空いているもの)")
     ap.add_argument("--fs", type=int, default=None, help="サンプルレート(省くと出力装置の既定。装置がなければ 44100)")
