@@ -116,17 +116,58 @@ def test_generation():
         assert r48.generation == 3 and r48.fs == 48000                 # サンプルレートが変わったら新しいファイル
         other = bm.publish("p2", 48000, tm, np.ones((10, 2), np.float32), [(0, 10, "final")])
         assert other.generation == 4 and other.path.name.startswith("p2.")
+        assert other.path.parent == bm.dir and bm.dir.parent == tmp        # エンジンごとのフォルダ
         bm.sweep(force=True)
-        assert sorted(p.name for p in tmp.glob("*.ppbuf")) == ["p2.4.ppbuf"]   # 古いものはマップを外して消す
+        assert sorted(p.name for p in tmp.rglob("*.ppbuf")) == ["p2.4.ppbuf"]  # 古いものはマップを外して消す
         bm.close()
-        assert not list(tmp.glob("*.ppbuf"))                             # 終わるときに消す
-        # 前に動いたエンジンの残り: 起動したら generation はその続きから、残りは消す
+        assert not list(tmp.iterdir())                                   # 終わるときにファイル・フォルダ・印を消す
+        # 前に動いて終わった(落ちた)エンジンの残り: 起動したら消す。直下の .ppbuf(前の版のエンジン)も消す
         (tmp / "p9.7.ppbuf").write_bytes(b"x")
+        (tmp / "123-dead").mkdir()
+        (tmp / "123-dead" / "p9.3.ppbuf").write_bytes(b"x")
+        (tmp / "123-dead.lock").write_bytes(b"")                          # ロックしているプロセスはいない
         bm2 = B.BufferManager(tmp)
-        assert bm2.generation == 7 and not list(tmp.glob("*.ppbuf"))
+        assert [p.name for p in tmp.iterdir()] == sorted([bm2.dir.name, bm2.dir.name + ".lock"])
         bm2.close()
     finally:
         B.RETIRE_S = old_retire
+
+
+def test_two_engines_keep_their_files():
+    """エンジンが 2 つ動いても(同じ buffers のフォルダ)、互いの使用中のファイルを切り詰めない・消さない。
+    以前は 2 つ目が起動時に 1 つ目の使用中のファイルを消しにいき(Mac では消える)、generation の番号が重なると同じ名前の
+    ファイルを "wb" で開いて切り詰めた(Mac ではマップしている DAW・エンジンが SIGBUS で落ちうる。Windows では書けずに例外)"""
+    tmp = Path(tempfile.mkdtemp(prefix="ppbuf_"))
+    tm = TempoMap([{"beat": 0, "bpm": 120}])
+    a = B.BufferManager(tmp)
+    b = c = None
+    try:
+        sa = a.publish("p", 44100, tm, np.full((1000, 2), 0.25, np.float32), [(0, 1000, "final")])
+        size_a = sa.path.stat().st_size
+        b = B.BufferManager(tmp)                                       # 2 つ目のエンジン
+        b.sweep(force=True)
+        assert sa.path.is_file() and sa.path.stat().st_size == size_a
+        sb = b.publish("p", 44100, tm, np.full((1000, 2), -0.5, np.float32), [(0, 1000, "final")])
+        size_b = sb.path.stat().st_size
+        assert sb.path != sa.path
+        # 1 つ目が大きくなって次の generation を作る → 2 つ目のファイルには触らない
+        big = np.full((sa.frames + 10, 2), 0.125, np.float32)
+        sa2 = a.publish("p", 44100, tm, big, [(0, len(big), "final")])
+        assert sa2.path != sb.path and sb.path.stat().st_size == size_b
+        assert np.all(sb.audio[:1000] == -0.5) and np.all(sa2.audio[:len(big)] == 0.125)
+        a.sweep(force=True)
+        b.sweep(force=True)
+        assert sb.path.is_file() and sa2.path.is_file()
+        # 3 つ目が起動して終わる: 動いているエンジンのファイルは消さない
+        c = B.BufferManager(tmp)
+        c.close()
+        assert sb.path.is_file() and sa2.path.is_file()
+        b.close()                                                      # 終わるときは自分のファイルだけ消す
+        assert not sb.path.exists() and sa2.path.is_file()
+    finally:
+        for m in (a, b, c):
+            if m is not None:
+                m.close()
 
 
 def test_publish_writes_only_changed_blocks():

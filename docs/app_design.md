@@ -234,7 +234,7 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 
 ## 5. 共有オーディオバッファ(エンジン → Link、第2段階)
 
-`%LOCALAPPDATA%\physpiano\buffers\<project-id>.<generation>.ppbuf` をメモリマップする(JUCE は `MemoryMappedFile`、Python は `mmap`)。
+`%LOCALAPPDATA%\physpiano\buffers\<エンジン>\<project-id>.<generation>.ppbuf` をメモリマップする(JUCE は `MemoryMappedFile`、Python は `mmap`)。
 大きさを変えるときは generation を増やした別のファイルを作る(Windows ではマップ中のファイルの大きさを変えられない)。古いものはあとで消す。
 
 | 位置 | 型 | 中身 |
@@ -277,7 +277,7 @@ JUCE には WebSocket がないので、Link とエンジンは **共有バッ�
 - 第1段階では **エンジン 1 つ = プロジェクト 1 つ = Link 1 つ**。2 つ目の Link は「使用中」と出す。
 
 ### 共有バッファのファイル(§5 の表を確定)
-`%LOCALAPPDATA%\physpianouffers\<project-id>.<generation>.ppbuf`。数はリトルエンディアン。
+`%LOCALAPPDATA%\physpiano\buffers\<エンジン>\<project-id>.<generation>.ppbuf`。数はリトルエンディアン。`<エンジン>` はエンジンのプロセスごとのフォルダ(下の「作ってみて決めたこと」)。Link はファイルの場所を HTTP の `buffer` で受け取る。
 
 | 位置 | 型 | 中身 | 書く側 |
 |---|---|---|---|
@@ -346,6 +346,11 @@ Link の状態(7168〜):
   (2026-12-05。以前は毎回ファイル全体を書き、全部のブロックが奇数を通った)。
 - バッファは Link が attach してから作る。最初に 60 秒ぶん、足りなければ要る長さの 1.25 倍で次の generation。
   サンプルレートかプロジェクトの id が変わったときも新しいファイル。古いファイルは 3 秒後に外して消す(消せなければ 1 秒ごと、起動時にも)。
+- エンジンごとのフォルダ(2026-12-05): `buffers/<pid>-<乱数>/` に書き、`buffers/<pid>-<乱数>.lock` に排他ロック(Windows は
+  `msvcrt.locking`、Mac は `flock`)をエンジンが動いている間かけておく。起動したエンジンは、ロックの取れるフォルダ(終わった・
+  落ちたエンジンのもの)だけを片付ける。ファイルは新しい名前でだけ作る(切り詰めない)。以前はフォルダが 1 つで、エンジンが 2 つ
+  動くと 2 つ目が 1 つ目の使用中のファイルを消しにいき、同じ名前のファイルを開き直して切り詰めた(Mac ではマップしている DAW が
+  SIGBUS で落ちうる)。
 - heartbeat が 0.5 秒変わらなければ Link なし。generation を変えた直後は古いファイルの状態も読み、heartbeat の大きいほうを使う。
 - DAW のサンプルレートが 0.3 秒続けてエンジンの fs と違ったら、その fs で計算し直す(弦のキャッシュも新しい fs で一から)。
 - `host` は再生中 25 Hz、止まったら 1 回。画面は DAW の再生中、再生位置を `host` から描き(次が来るまでテンポで進める)、Space の再生は DAW に任せる。

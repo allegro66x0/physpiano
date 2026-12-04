@@ -1,6 +1,6 @@
 """共有オーディオバッファ(docs/app_design.md §5・§6.1)。エンジン → Link。
 
-`%LOCALAPPDATA%\\physpiano\\buffers\\<project-id>.<generation>.ppbuf` をメモリマップして書く。数はリトルエンディアン。
+`%LOCALAPPDATA%\\physpiano\\buffers\\<エンジン>\\<project-id>.<generation>.ppbuf` をメモリマップして書く。数はリトルエンディアン。
 
     0     char[4]  PPBF
     4     u32      版(1)
@@ -28,14 +28,24 @@ info・sweep は、大きいファイルを書いている途中でも待たな�
 
 大きさが足りなくなった・サンプルレート・プロジェクトが変わったら、generation を増やした新しいファイルを作る(Windows では
 マップ中のファイルの大きさを変えられないため)。古いファイルは 3 秒後にマップを外して消す。Link がまだマップしていて消せなければ、
-あとで(10 秒ごと・エンジンの起動時)消し直す。
+あとで(1 秒ごと・次のエンジンの起動時)消し直す。
+
+エンジンごとのフォルダ: `buffers/<pid>-<乱数>/` に書き、`buffers/<pid>-<乱数>.lock` に排他ロック(Windows は
+msvcrt.locking、Mac・Linux は flock)をプロセスが生きている間かけておく。起動したエンジンは、ロックが取れるフォルダ
+(終わった・落ちたエンジンのもの)だけを片付け、ロックが取れないフォルダ(動いているエンジンのもの)には触らない。
+ファイルは新しい名前でだけ作る(すでにあれば次の generation)。以前はフォルダが 1 つで、2 つ目のエンジンが 1 つ目の
+使用中のファイルを消しにいき、generation の番号が重なると同じ名前のファイルを "wb" で開いて切り詰めた
+(Mac ではそのファイルをマップしている DAW・エンジンが SIGBUS で落ちうる)。Link はファイルの場所を HTTP で受け取るので、
+フォルダが分かれても変わらない。
 """
 from __future__ import annotations
 
 import mmap
 import os
 import re
+import secrets
 import struct
+import sys
 import threading
 import time
 from pathlib import Path
@@ -55,6 +65,7 @@ WRITE_CHUNK = 64            # 一度に seq を奇数にするブロックの数
 RETIRE_S = 3.0              # 古いファイルのマップを外すまで
 MIN_SECONDS = 60.0          # 最初に取る長さ
 GROW = 1.25                 # 足りなくなったら、要る長さのこの倍
+LOCK_SUFFIX = ".lock"       # エンジンのフォルダの印(このファイルに排他ロックをかける)
 
 EMPTY, DRAFT, FINAL, STALE = 0, 1, 2, 3
 STATE_OF = {"empty": EMPTY, "draft": DRAFT, "final": FINAL, "stale": STALE}
@@ -82,6 +93,35 @@ def layout(frames: int) -> tuple[int, int, int, int]:
     return cap, n_blocks, audio_off, audio_off + cap * CHANNELS * 4
 
 
+def _try_lock(fd: int) -> bool:
+    """開いたファイル fd に排他ロックをかける(待たない)。取れたら True。ロックはプロセスが終われば OS が外すので、
+    落ちたエンジンのロックは残らない。Windows は msvcrt.locking(先頭の 1 バイト)、Mac・Linux は flock。"""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _unlock(fd: int):
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
 def _runs(idx: np.ndarray) -> list[tuple[int, int]]:
     """昇順の番号の並び → 続いている区間 [(最初, 最後 + 1), ...]"""
     if not len(idx):
@@ -107,7 +147,9 @@ class SharedBuffer:
         self.generation = int(generation)
         self.frames, self.n_blocks, self.audio_off, size = layout(frames)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "wb") as f:
+        # 新しい名前でだけ作る("xb"。あれば FileExistsError)。あるファイルを "wb" で開くと切り詰めてしまい、
+        # それをマップしている Link・ほかのエンジンが(Mac では SIGBUS で)落ちる
+        with open(self.path, "xb") as f:
             f.truncate(size)
         self._f = open(self.path, "r+b")
         self.mm = mmap.mmap(self._f.fileno(), size)
@@ -239,19 +281,71 @@ class BufferManager:
     retired のファイルを誰かが書いていることはない。"""
 
     def __init__(self, directory: Path | None = None):
-        self.dir = Path(directory) if directory else buffers_dir()
-        self.dir.mkdir(parents=True, exist_ok=True)
+        self.root = Path(directory) if directory else buffers_dir()
+        self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.wlock = threading.RLock()
         self.cur: SharedBuffer | None = None
         self.retired: list[tuple[SharedBuffer, float]] = []
         self.leftovers: list[Path] = []     # 消せなかったファイル(あとで消し直す)
-        gens = [int(m.group(1)) for p in self.dir.glob("*.ppbuf") if (m := re.search(r"\.(\d+)\.ppbuf$", p.name))]
-        self.generation = max(gens, default=0)
-        # 前に動いたエンジンの残り(Link がまだ開いていれば消せないので、あとで)
-        self.leftovers = list(self.dir.glob("*.ppbuf"))
+        self.dead_dirs: list[Path] = []     # 終わったエンジンのフォルダ(中身を消し終えたら消す)
+        self.generation = 0
+        self._lock_fd, self.dir = self._claim()
+        self._collect_dead()                # 前に動いたエンジンの残り(Link がまだ開いていれば消せないので、あとで)
         self._last_sweep = 0.0
         self.sweep(force=True)
+
+    def _claim(self) -> tuple[int, Path]:
+        """このエンジンだけのフォルダ root/<pid>-<乱数>/ と、その印 root/<同じ名前>.lock を作ってロックする。
+        印はフォルダより先に作ってロックするので、ほかのエンジンからフォルダが見えるときには必ずロックがかかっている。
+        片付けにきたほかのエンジンに先にロックを取られた・印を消されたら、別の名前でやり直す。"""
+        for _ in range(20):
+            tag = f"{os.getpid()}-{secrets.token_hex(4)}"
+            lp = self.root / (tag + LOCK_SUFFIX)
+            try:
+                fd = os.open(lp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
+            except FileExistsError:
+                continue
+            try:
+                if _try_lock(fd) and lp.exists() and os.path.samestat(os.fstat(fd), os.stat(lp)):
+                    d = self.root / tag
+                    d.mkdir()
+                    return fd, d
+            except OSError:
+                pass
+            os.close(fd)
+        raise RuntimeError(f"共有バッファのフォルダを {self.root} に作れない")
+
+    def _collect_dead(self):
+        """終わった・落ちたエンジンの残りを片付けの対象にする(このあと sweep が消す)。印のロックが取れないフォルダは
+        動いているエンジンのものなので触らない。root の直下の .ppbuf は、フォルダを分ける前の版のエンジンの残り。"""
+        self.leftovers += list(self.root.glob("*.ppbuf"))
+        try:
+            names = {p.name[:-len(LOCK_SUFFIX)] for p in self.root.glob("*" + LOCK_SUFFIX)}
+            names |= {p.name for p in self.root.iterdir() if p.is_dir()}
+        except OSError:
+            return
+        for tag in sorted(names):
+            d, lp = self.root / tag, self.root / (tag + LOCK_SUFFIX)
+            if d == self.dir:
+                continue
+            if lp.exists():
+                try:
+                    fd = os.open(lp, os.O_RDWR)
+                except OSError:
+                    continue
+                if not _try_lock(fd):
+                    os.close(fd)
+                    continue                    # 動いているエンジンのもの
+                _unlock(fd)
+                os.close(fd)                    # Windows は開いたままでは消せない
+                try:
+                    lp.unlink()
+                except OSError:
+                    pass
+            if d.is_dir():
+                self.leftovers += list(d.glob("*.ppbuf"))
+                self.dead_dirs.append(d)
 
     def ensure(self, project_id: str, fs: int, frames: int) -> SharedBuffer:
         """そのプロジェクト・fs で frames 以上入るファイル(なければ次の generation を作る)。"""
@@ -260,8 +354,16 @@ class BufferManager:
             if c is not None and c.project_id == project_id and c.fs == int(fs) and c.frames >= frames:
                 return c
             want = max(int(frames * GROW), int(MIN_SECONDS * fs))
-            self.generation += 1
-            nb = SharedBuffer(self.dir / _name(project_id, self.generation), project_id, fs, want, self.generation)
+            for _ in range(1000):
+                self.generation += 1
+                try:
+                    nb = SharedBuffer(self.dir / _name(project_id, self.generation), project_id, fs, want,
+                                      self.generation)
+                    break
+                except FileExistsError:
+                    continue                    # 同じ名前が残っている(消せなかった古いもの)→ 次の番号
+            else:
+                raise RuntimeError(f"共有バッファのファイルを {self.dir} に作れない")
             with self.lock:
                 if c is not None:
                     self.retired.append((c, time.monotonic()))
@@ -330,6 +432,15 @@ class BufferManager:
                 except OSError:
                     left.append(p)     # Link がまだ開いている
             self.leftovers = left
+            dirs = []
+            for d in self.dead_dirs:
+                try:
+                    d.rmdir()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    dirs.append(d)     # まだファイルが残っている
+            self.dead_dirs = dirs
 
     def info(self) -> dict:
         with self.lock:
@@ -338,6 +449,8 @@ class BufferManager:
                     "sample_rate": c.fs if c else None}
 
     def close(self):
+        """自分のファイルとフォルダを消し、印のロックを外して消す(Link がまだマップしていて消せないファイルは、
+        次に起動したエンジンが片付ける)。"""
         with self.wlock, self.lock:
             for sb in [self.cur] + [r[0] for r in self.retired]:
                 if sb is not None:
@@ -348,3 +461,16 @@ class BufferManager:
                         pass
             self.cur = None
             self.retired = []
+            if self._lock_fd is None:
+                return
+            try:
+                self.dir.rmdir()
+            except OSError:
+                pass
+            fd, self._lock_fd = self._lock_fd, None
+            _unlock(fd)
+            os.close(fd)
+            try:
+                (self.root / (self.dir.name + LOCK_SUFFIX)).unlink()
+            except OSError:
+                pass
