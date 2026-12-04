@@ -131,6 +131,51 @@ describe("A / B と元に戻す", () => {
   });
 });
 
+describe("仕込み表(TOML)が読めないとき", () => {
+  // "61-50" はセントではなく範囲の書き方で、下端が上端より大きいので読めない(§8.13)
+  const bad = 'name = "mine"\nprep = [\n  { keys = "C4", object = "rubber" },\n  { keys = "61-50", object = "bolt" },\n]\n';
+  const good = 'prep = [\n  { keys = "D4", object = "felt" },\n]\n';
+
+  it("編集しても元のテキストを上書きしない(編集を止めて知らせる)", async () => {
+    const s = await makeStore();
+    s.apply({ ...s.project, preparations: { toml: bad, file: "bad.toml" } });
+    const doc = s.prepDoc;
+    expect(doc.error).toBeTruthy();
+    s.applyPrepDoc({ ...doc, items: [...doc.items, { id: "x", key: 62, cents: 0, object: "rubber", strings: "all", params: {} }] });
+    expect(s.project.preparations).toEqual({ toml: bad, file: "bad.toml" });
+    s.applyPrepDoc({ ...doc, name: "renamed" });
+    expect(s.project.preparations?.toml).toBe(bad);
+    expect(s.log[s.log.length - 1].level).toBe("error");
+  });
+
+  it("読めない表を読み込んだら、元のテキストのまま入れる(エンジンが読めないところを知らせる)", async () => {
+    const s = await makeStore();
+    s.loadPrepToml(bad, "bad.toml");
+    expect(s.project.preparations).toEqual({ toml: bad, file: "bad.toml" });
+    expect(s.prepDoc.error).toBeTruthy();
+  });
+
+  it("読めないときも、別の表の読み込みと None はできる", async () => {
+    const s = await makeStore();
+    s.loadPrepToml(bad, "bad.toml");
+    s.loadPrepToml(good, "good.toml");
+    expect(s.prepDoc.error).toBeUndefined();
+    expect(s.prepDoc.items.map((it) => it.key)).toEqual([62]);
+    expect(s.project.preparations?.file).toBe("good.toml");
+    s.loadPrepToml(bad, "bad.toml");
+    s.loadPrepToml(null);
+    expect(s.project.preparations).toBeNull();
+  });
+
+  it("読める表は今までどおり編集できる", async () => {
+    const s = await makeStore();
+    s.loadPrepToml(good, "good.toml");
+    const doc = s.prepDoc;
+    s.applyPrepDoc({ ...doc, items: [...doc.items, { id: "x", key: 64, cents: 0, object: "rubber", strings: "all", params: {} }] });
+    expect(s.prepDoc.items.map((it) => it.key).sort()).toEqual([62, 64]);
+  });
+});
+
 /** 手で動かすエンジンへのつなぎ口 */
 class FakeSocket implements EngineSocket {
   onopen: (() => void) | null = null;

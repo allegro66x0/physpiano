@@ -710,8 +710,45 @@ export class EditorStore {
     return this.prepCache.doc;
   }
 
-  /** 仕込み表を書き換える(TOML に書き戻して project.preparations に。元に戻せる) */
+  /**
+   * 仕込み表を書き換える(TOML に書き戻して project.preparations に。元に戻せる)。
+   * いまの表が読めないとき(prepDoc.error)は書き換えない: 画面が読めたところだけ(読めなければ空の表)を書き戻すと、
+   * 元のテキストが消えてしまう。直した表を読み込むか、None にしてから置いてもらう
+   */
   applyPrepDoc(doc: PrepDoc, file?: string): void {
+    const cur = this.prepDoc;
+    if (cur.error) {
+      const text = `仕込み表が読めないので編集できません(元の表を残します): ${cur.error}。直した表を読み込むか、None にしてから置いてください`;
+      // ドラッグでは動かすたびに来るので、続けて同じ知らせは積まない
+      if (this.log[this.log.length - 1]?.text !== text) this.addLog("error", text);
+      this.emit();
+      return;
+    }
+    this.writePrepDoc(doc, file);
+  }
+
+  /**
+   * 仕込み表を読み込む(PREP の表の一覧・Load・None)。null = 仕込みなし。
+   * 読めれば 1 鍵 1 行の形に整えて入れ、読めなければ元のテキストのまま入れる(エンジンが読めないところを知らせ、画面は編集を止める)
+   */
+  loadPrepToml(toml: string | null, file?: string): void {
+    const p = this.project;
+    if (toml === null) {
+      this.prepSel = null;
+      if (p.preparations) this.apply({ ...p, preparations: null });
+      else this.emit();
+      return;
+    }
+    const doc = parsePrepDoc(toml);
+    if (!doc.error) {
+      this.writePrepDoc(doc, file);
+      return;
+    }
+    this.addLog("error", `仕込み表が読めません${file ? `(${file})` : ""}: ${doc.error}`);
+    this.apply({ ...p, preparations: { ...(p.preparations ?? {}), toml, file: file ?? p.preparations?.file ?? "preparation.toml" } });
+  }
+
+  private writePrepDoc(doc: PrepDoc, file?: string): void {
     const p = this.project;
     const empty = doc.items.length === 0 && !doc.name;
     const toml = serializePrepDoc(doc);
