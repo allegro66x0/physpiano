@@ -781,6 +781,10 @@ input[type="range"]::-moz-range-thumb {
 .menu-item:hover:not(:disabled) {
   background: var(--shade);
 }
+/* 押しても知らせるだけの項目(DAW の窓の中の Save) */
+.menu-item.dim {
+  color: var(--dim);
+}
 .menu-item.sep {
   margin-top: 5px;
   position: relative;

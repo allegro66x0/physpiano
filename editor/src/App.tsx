@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { newProject } from "./model/project";
 import { identifyTuning } from "./model/tuning";
 import { BPM_MAX, BPM_MIN, METER_DEN_MAX, METER_NUM_MAX, setMeterAt, setTempoAt } from "./model/timeline";
 import { SNAP_NOTES, type EditorStore } from "./store";
@@ -157,19 +156,34 @@ function FileMenu({ store, onOpen }: { store: EditorStore; onOpen: () => void })
       window.removeEventListener("keydown", onKey);
     };
   }, [open]);
-  const items: { label: string; key?: string; run: () => void; sep?: boolean }[] = [
+  // DAW の窓の中(host=link)では、プロジェクトは DAW のソングのこのトラックのもの。New・Open はこのトラックの中身を
+  // 置き換え(元に戻せるので確かめない)、Save は DAW のソングがする(押すとそう知らせる)。Save As は写しを書き出す
+  const link = !!store.connection.inLink;
+  const items: { label: string; key?: string; run: () => void; sep?: boolean; title?: string }[] = [
     {
       label: "New",
+      title: link ? "このトラックを新しくする(Ctrl+Z で戻せる)" : undefined,
       run: () => {
-        if (store.dirty && !confirm("保存していない変更があります。閉じて新しく作りますか?(変更は消えます)")) return;
+        if (!link && store.dirty && !confirm("保存していない変更があります。閉じて新しく作りますか?(変更は消えます)")) return;
         forgetSaveHandle();
-        store.replaceProject(newProject(), "project.json");
+        store.newDocument();
       },
     },
-    { label: "Open…", key: "Ctrl+O", run: onOpen },
-    { label: "Save", key: "Ctrl+S", run: () => void saveProjectFile(store), sep: true },
-    { label: "Save As…", key: "Ctrl+Shift+S", run: () => void saveProjectFile(store, true) },
-    { label: "Export WAV", run: () => store.exportWav(), sep: true },
+    { label: "Open…", key: "Ctrl+O", run: onOpen, title: link ? "ファイルをこのトラックに読み込む(Ctrl+Z で戻せる)" : undefined },
+    {
+      label: "Save",
+      key: "Ctrl+S",
+      run: () => void saveProjectFile(store),
+      sep: true,
+      title: link ? "DAW の窓の中では、DAW のソングを保存すると一緒に保存されます" : undefined,
+    },
+    {
+      label: link ? "Save Copy…" : "Save As…",
+      key: "Ctrl+Shift+S",
+      run: () => void saveProjectFile(store, true),
+      title: link ? "このトラックの写しを .json に書き出す" : undefined,
+    },
+    { label: "Export WAV", run: () => store.exportWav(), sep: true, title: "wav(32 bit float)をエンジンに書き出してもらう" },
   ];
   return (
     <div className="menu" ref={ref}>
@@ -182,8 +196,8 @@ function FileMenu({ store, onOpen }: { store: EditorStore; onOpen: () => void })
             <button
               key={it.label}
               role="menuitem"
-              className={it.sep ? "menu-item sep" : "menu-item"}
-              title={it.label === "Export WAV" ? "wav(32 bit float)をエンジンに書き出してもらう" : undefined}
+              className={`${it.sep ? "menu-item sep" : "menu-item"}${link && it.label === "Save" ? " dim" : ""}`}
+              title={it.title}
               onClick={() => {
                 setOpen(false);
                 it.run();
@@ -193,7 +207,7 @@ function FileMenu({ store, onOpen }: { store: EditorStore; onOpen: () => void })
               {it.key ? <kbd>{it.key}</kbd> : null}
             </button>
           ))}
-          <div className="menu-file" title="開いているファイル">{store.fileName}</div>
+          <div className="menu-file" title={link ? "保存先" : "開いているファイル"}>{link ? "DAW song" : store.fileName}</div>
         </div>
       ) : null}
     </div>
@@ -349,10 +363,15 @@ function StatusBar({ store }: { store: EditorStore }) {
         <span title={`音律 ${identifyTuning(p).name}`}>{p.notes.length} notes</span>
         {hidden ? <span className="warn" title="音律の表にない鍵の音符(表示しない。保存では残す)">鳴らない鍵の音符 {hidden} 個</span> : null}
         <span className="dim">rev {store.client.rev}</span>
-        <span className="dim" title={store.dirty ? "保存していない変更があります" : undefined}>
-          {store.fileName}
-          {store.dirty ? " *" : ""}
-        </span>
+        {store.connection.inLink ? (
+          // DAW の窓の中: 保存は DAW のソングがするので、ファイル名と「*」は出さない
+          <span className="dim" title="DAW のソングを保存すると一緒に保存されます">DAW song</span>
+        ) : (
+          <span className="dim" title={store.dirty ? "保存していない変更があります" : undefined}>
+            {store.fileName}
+            {store.dirty ? " *" : ""}
+          </span>
+        )}
         {last ? (
           <span className={`log ${last.level}`} title={store.log.map((l) => `${l.time} ${l.text}`).join("\n")}>
             {last.time} {last.text}
@@ -401,7 +420,8 @@ export function App({ store }: { store: EditorStore }) {
   const [roll, setRoll] = useState<RollController | null>(null);
   /** ファイルを開く(保存していない変更があれば、消えてよいか先に聞く) */
   const openFile = useCallback(() => {
-    if (store.dirty && !confirm("保存していない変更があります。別のファイルを開くと消えます。開きますか?")) return;
+    // DAW の窓の中では、開くのはこのトラックへの読み込みで元に戻せる(保存も DAW のソングがする)ので確かめない
+    if (!store.connection.inLink && store.dirty && !confirm("保存していない変更があります。別のファイルを開くと消えます。開きますか?")) return;
     fileRef.current?.click();
   }, [store]);
   const onController = useCallback((c: RollController | null) => setRoll(c), []);

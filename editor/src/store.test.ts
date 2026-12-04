@@ -131,6 +131,56 @@ describe("A / B と元に戻す", () => {
   });
 });
 
+describe("DAW の窓の中(host=link)の New・Open・Save", () => {
+  async function makeLinkStore() {
+    const { EditorStore } = await import("./store");
+    return new EditorStore({ forceMock: true, port: null, token: null, inLink: true }, { ...newProject("track-1"), notes: [note("a", 0)] });
+  }
+
+  it("Open: このトラック(プロジェクトの id はそのまま)に読み込み、元に戻せる", async () => {
+    const s = await makeLinkStore();
+    const before = s.project;
+    s.switchSlot("B");
+    s.openDocument({ ...newProject("other-id"), notes: [note("x", 2)] }, "song.json");
+    expect(s.project.id).toBe("track-1"); // DAW のトラックとエンジンのプロジェクトの対応を崩さない
+    expect(s.project.notes.map((n) => n.id)).toEqual(["x"]);
+    expect(s.slot).toBe("A");
+    s.undo();
+    expect(s.slot).toBe("B");
+    s.undo();
+    expect(s.project).toBe(before);
+  });
+
+  it("New: このトラックを新しくし(id はそのまま)、元に戻せる", async () => {
+    const s = await makeLinkStore();
+    const before = s.project;
+    s.newDocument();
+    expect(s.project.id).toBe("track-1");
+    expect(s.project.notes).toEqual([]);
+    s.undo();
+    expect(s.project).toBe(before);
+  });
+
+  it("Save(Ctrl+S)はファイルに書かず、DAW のソングに保存されると知らせる", async () => {
+    const s = await makeLinkStore();
+    const { saveProjectFile } = await import("./ui/files");
+    await saveProjectFile(s); // ブラウザのファイルの読み書きには触らない(node では window がないので、触ると落ちる)
+    expect(s.log[s.log.length - 1].text).toMatch(/DAW のソング/);
+  });
+
+  it("ブラウザでは今までどおり: Open は置き換えて履歴を消し、ファイルの id を使う", async () => {
+    const s = await makeStore();
+    s.apply(upsertNotes(s.project, [note("a", 0)]));
+    s.openDocument({ ...newProject("opened"), notes: [note("x", 1)] }, "opened.json");
+    expect(s.project.id).toBe("opened");
+    expect(s.history.canUndo).toBe(false);
+    expect(s.fileName).toBe("opened.json");
+    s.newDocument();
+    expect(s.project.id).not.toBe("opened");
+    expect(s.history.canUndo).toBe(false);
+  });
+});
+
 describe("仕込み表(TOML)が読めないとき", () => {
   // "61-50" はセントではなく範囲の書き方で、下端が上端より大きいので読めない(§8.13)
   const bad = 'name = "mine"\nprep = [\n  { keys = "C4", object = "rubber" },\n  { keys = "61-50", object = "bolt" },\n]\n';

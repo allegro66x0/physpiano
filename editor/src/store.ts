@@ -517,6 +517,46 @@ export class EditorStore {
     this.emit();
   }
 
+  // ------------------------------------------------------------ 新規・開く(DAW の窓の中では、このトラックの中身を置き換える)
+  //
+  // DAW の窓の中(?host=link)では、プロジェクトは DAW のソングのこのトラックのもので、保存も DAW のソングがする。
+  // そこで新規・開くは、ファイルの切り替えではなく「このトラックの中身を置き換える」にする:
+  // - プロジェクトの id はそのまま(Link・エンジンはトラックのプロジェクトを id で見ている。別の id にすると
+  //   エンジンは DAW から来た版を守るためにしばらく捨て、共有バッファも作り直しになる)
+  // - 元に戻せる 1 段にする(DAW のソングは保存するまで変わらないが、窓の中で取り返せるように)
+
+  /** File → New */
+  newDocument(): void {
+    if (this.connection.inLink) {
+      this.replaceInPlace(newProject(this.project.id));
+      this.addLog("info", "このトラックを新しくしました(Ctrl+Z で戻せます。DAW のソングを保存すると残ります)");
+      this.emit();
+      return;
+    }
+    this.replaceProject(newProject(), "project.json");
+  }
+
+  /** File → Open(読めたプロジェクト) */
+  openDocument(p: Project, fileName: string): void {
+    if (this.connection.inLink) {
+      this.replaceInPlace({ ...p, id: this.project.id });
+      this.fileName = fileName;
+      this.addLog("info", `このトラックに読み込みました: ${fileName}(音符 ${p.notes.length} 個。Ctrl+Z で戻せます)`);
+      this.emit();
+      return;
+    }
+    this.replaceProject(p, fileName);
+    this.addLog("info", `開きました: ${fileName}(音符 ${p.notes.length} 個)`);
+  }
+
+  /** 中身を置き換える(元に戻せる 1 段。A / B も A に戻す) */
+  private replaceInPlace(p: Project): void {
+    this.cutGesture();
+    this.selection = new Set();
+    this.cursorBeat = 0;
+    this.setDoc({ project: p, slot: "A", otherSlot: null });
+  }
+
   /** 保存する中身(engine_version を本物のエンジンの版にする) */
   projectForSave(): Project {
     const p = this.project;
