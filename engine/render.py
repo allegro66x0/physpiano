@@ -40,6 +40,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import numpy as np
 
@@ -362,9 +363,17 @@ def _trim_ir_cache():
             break
 
 
-def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None):
-    """キャッシュにそろった弦から、共鳴弦・響板・部屋まで。→ (ステレオ float32, F_audio, F_sym, N)。
-    N はアクションのノイズ(ステレオ。響板を通さない。body.action_noise)。"""
+class Mixed(NamedTuple):
+    """mix_and_finish の戻り値(名前でも、4 つに分けても受けられる)。"""
+    y: np.ndarray        # 本番の音(ステレオ float32。CAL_GAIN・gain_db をかけたもの)
+    F_audio: np.ndarray  # 音にする力(弦の bridge_coupling の合計 + アクション・鍵の底・離鍵の音)
+    F_sym: np.ndarray    # 共鳴弦の力
+    N: np.ndarray        # アクションのノイズ(ステレオ。響板を通さない。body.action_noise)
+
+
+def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None) -> Mixed:
+    """キャッシュにそろった弦から、共鳴弦・響板・部屋まで。→ Mixed(y, F_audio, F_sym, N)。
+    以前は 3 つ(y, F_audio, F_sym)を返していて、N を足したときに 3 つで受けていたところ(tests_bend.py)が落ちた。"""
     import perform
     from body import add_action_force, add_action_noise, add_release_force, bridge_coupling
     fs, n = plan.fs, plan.n
@@ -392,7 +401,7 @@ def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None)
         else:
             F_sym = np.zeros(n)
     y = finish_body(cp, F_audio, F_sym, fs, N)
-    return y, F_audio, F_sym, N
+    return Mixed(y, F_audio, F_sym, N)
 
 
 def finish_body(cp: Compiled, F_audio, F_sym, fs, N=None):
@@ -420,8 +429,7 @@ def render_offline(cp: Compiled, fs: int, cache: StringCache | None = None, pool
         cache.renders += 1
     if own:
         pool.shutdown()
-    y, _, _, _ = mix_and_finish(cp, plan, cache)
-    return y, plan
+    return mix_and_finish(cp, plan, cache).y, plan
 
 
 # ----------------------------------------------------------------------------
@@ -713,7 +721,8 @@ class Renderer:
         # 3) 共鳴弦・響板・部屋
         t0 = time.perf_counter()
         reuse = self._sym_cache is not None and self._sym_cache[0] == plan.sym_sig
-        y, F_audio, F_sym, N = mix_and_finish(cp, plan, self.cache, self._sym_cache)
+        mixed = mix_and_finish(cp, plan, self.cache, self._sym_cache)
+        y = mixed.y
         dt = time.perf_counter() - t0
         secs = plan.n / fs
         if secs > 1:
@@ -722,7 +731,7 @@ class Renderer:
         self.timings.append((rev, "body" if reuse else "sym+body", dt))
         if self._stale(rev):
             return
-        self._sym_cache = (plan.sym_sig, F_audio, F_sym, N)
+        self._sym_cache = (plan.sym_sig, mixed.F_audio, mixed.F_sym, mixed.N)
         self.final = (rev, y)
         self._prev = (cp, y)
         ctx.final = y

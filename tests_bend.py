@@ -53,8 +53,8 @@ def _parts(d, cache):
         if jb.key not in cache:
             cache.put(jb.key, render.render_string(jb, FS))
             cache.renders += 1
-    y, F_audio, F_sym = render.mix_and_finish(cp, plan, cache)
-    return cp, plan, y, F_audio
+    m = render.mix_and_finish(cp, plan, cache)
+    return cp, plan, m.y, m.F_audio
 
 
 def _f0(x, t0, t1, f_guess):

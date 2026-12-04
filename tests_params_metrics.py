@@ -29,7 +29,7 @@ def run(dur=3.0):
         f0 = hz(m)
         line = f"midi{m:3d} f0={f0:7.1f}"
         for vel in (0.8, 2.5, 5.0):
-            x, p, sc, hf = piano.render_note(f0, vel, dur if vel == 2.5 else 0.6, return_info=True, **RIGID)
+            x, p, sc, hf = piano.render_note(f0, vel, dur if vel == 2.5 else 0.6, return_info=True, **RIGID)[:4]
             assert np.all(np.isfinite(x)), (m, vel)
             on = np.nonzero(hf > 0)[0]
             ct = on.max() / FS * 1e3 if len(on) else float("nan")

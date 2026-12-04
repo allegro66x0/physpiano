@@ -235,7 +235,7 @@ def report(wav_rows):
             p = NoteParams(f0, tone=key)
             cts = []
             for v in (1.0, 3.0, 5.0):
-                _, _, _, hf = render_note(f0, v, 0.3, params=p, return_info=True)
+                _, _, _, hf = render_note(f0, v, 0.3, params=p, return_info=True)[:4]
                 on = np.nonzero(hf > 0)[0]
                 brk = np.nonzero(np.diff(on) > 1)[0]
                 cts.append(((on[brk[0]] if len(brk) else on[-1]) - on[0]) / FS * 1e3)

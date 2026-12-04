@@ -290,7 +290,7 @@ def metric(knob, v, cells):
     if k in ("hammer_mass", "voicing"):
         r = []
         for name, f0 in (("C2", C2), ("C4", C4), ("C7", C7)):
-            x, p, sc, hf = _note(f0, dur=1.5, voicing=s["voicing"], **tone)
+            x, p, sc, hf = _note(f0, dur=1.5, voicing=s["voicing"], **tone)[:4]
             r.append((f"{name} 接触 / 重心", f"{_contact_ms(hf):.2f} ms / {_cen(x, f0):.0f} Hz"))
         return r
     if k == "release":

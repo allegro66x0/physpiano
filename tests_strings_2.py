@@ -21,12 +21,12 @@ if __name__ == "__main__":
         p = NoteParams(f0)
         res = []
         for xh in np.linspace(p.x_hammer - 0.02, p.x_hammer + 0.02, 9):
-            x, pp, sc, hf = render_note(f0, 2.5, 0.05, params=replace(p, x_hammer=float(xh)), return_info=True)
+            x, pp, sc, hf = render_note(f0, 2.5, 0.05, params=replace(p, x_hammer=float(xh)), return_info=True)[:4]
             on = np.nonzero(hf > 0)[0]
             res.append((round(float(xh), 3), round(on.max() / FS * 1e3, 2), round(float(hf.max()), 1)))
         print(f"f0={f0} N={sc.N}  (x_hammer, contact ms, Fmax):", res)
     # ヒステリシス
     for beta in [0.0, 2e-5, 1e-4]:
-        x, pp, sc, hf = render_note(261.63, 2.5, 1.0, hammer_beta=beta, return_info=True)
+        x, pp, sc, hf = render_note(261.63, 2.5, 1.0, hammer_beta=beta, return_info=True)[:4]
         on = np.nonzero(hf > 0)[0]
         print(f"beta={beta:g} contact={on.max()/FS*1e3:.2f}ms Fmax={hf.max():.1f} finite={np.isfinite(x).all()}")
