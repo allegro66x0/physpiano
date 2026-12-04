@@ -44,6 +44,41 @@ def project_digest(doc) -> bytes:
     return hashlib.md5(json.dumps(doc, sort_keys=True, ensure_ascii=False).encode("utf-8")).digest()
 
 
+# 曲の長さの上限 [秒](鳴る音符の終わり・sustain / sostenuto の点のうち、いちばん遅いもの)。
+# 第1段階は変更のたびに全体を計算し直し、曲の長さぶんの配列(ペダル・響板への力・共鳴弦・下書き・本番・再生用・
+# 共有バッファ)を何本も持つので、メモリは曲の長さに比例する。測った値(2026-12-05、48 kHz、音符 2 つ・ペダルを
+# 踏みっぱなし): 60 秒の曲で 0.6 GB・240 秒で 2.3 GB(曲 1 秒あたり約 10 MB。起動したときの約 1.1 GB に足す)。
+# 10 分で約 6 GB(+ 1.1 GB)になり、DAW といっしょに 16 GB の PC で動かせるぎりぎり。ピアノの 1 曲(1 楽章)は
+# たいていこれに収まる。上限がないと、音符を遠くへ動かしただけで何十 GB も取りに行って落ちる。
+# 96 kHz ではメモリは倍になる(上限は秒で決める。サンプルレートを変えただけで受けたり受けなかったりしないように)。
+MAX_SONG_S = 600.0
+
+
+def check_length(doc, cp):
+    """曲が MAX_SONG_S より長ければ ProjectError(いちばん遅い音符かペダルの点の path)。"""
+    worst = None   # (秒, path)
+    for n in cp.notes:
+        end = n.t + n.dur
+        if end > MAX_SONG_S and (worst is None or end > worst[0]):
+            worst = (end, f"/notes/{n.index}/{'beat' if n.t > MAX_SONG_S else 'len'}")
+    for kind in ("sustain", "sostenuto"):     # make_plan がこの最後の点まで配列を取る(soft は取らない)
+        for j, p in enumerate(doc["pedals"][kind]):
+            s = cp.tempo.sec(float(p[0]))
+            if s > MAX_SONG_S and (worst is None or s > worst[0]):
+                worst = (s, f"/pedals/{kind}/{j}/0")
+    if worst is not None:
+        raise ProjectError("invalid_project",
+                           f"曲が長すぎる({worst[0] / 60:.1f} 分)。{MAX_SONG_S / 60:.0f} 分までにする"
+                           f"(長さに比例してメモリを使う。48 kHz で 10 分あたり約 6 GB)", worst[1])
+
+
+def compile_checked(doc, fs):
+    """compile_project に曲の長さの上限を足したもの(executor で呼ぶ)。プロジェクトを変える入口はみなこれを使う。"""
+    cp = compile_project(doc, fs)
+    check_length(doc, cp)
+    return cp
+
+
 class LinkMixin:
     """Engine に混ぜる。Engine の self.renderer・self.player・self.cp・self.project・self.rev・self.ws・self.fs を使う。"""
 
@@ -62,6 +97,7 @@ class LinkMixin:
         self._ws_state = {}            # ws → hello の状態(load_pid など)
         self._pub_lock = threading.Lock()   # 共有バッファに書く人を 1 人に(計算のスレッドと attach の executor)
         self._pub_last = None          # 最後に出たバッファ (buf, rev, segs, complete, Compiled, fs)
+        self._tempo_warned = False     # テンポの点が多すぎることを今の画面に知らせた
 
     # --- 計算のスレッドから ---------------------------------------------------------
     def _link_publish(self, buf, rev, r=None):
@@ -126,6 +162,7 @@ class LinkMixin:
                 await self._send(ws, {"type": "preps.keys", "rev": rev, **prep_keys(cp.prep_table, cp.grid)})
             for nid, err in cp.silent.items():
                 await self._send(ws, err.to_msg(rev=rev))
+        await self._warn_tempo(ws, doc, cp, rev)
         # 共有バッファ: 変わったところから後ろの本番を古い本番に下げる(§5)。書いている途中の publish を待つことが
         # あるので executor で(asyncio のループを止めない)
         if self.buffers is not None and old is not None and old.project_id == cp.project_id:
@@ -134,6 +171,25 @@ class LinkMixin:
                 await asyncio.get_running_loop().run_in_executor(
                     None, self.buffers.mark_stale_from, 0 if (knobs or t is None) else sample_of(t, self.fs))
         self.renderer.submit(rev, cp)
+
+    async def _warn_tempo(self, ws, doc, cp, rev):
+        """テンポの点が共有バッファのテンポ表(buffer.TEMPO_MAX 点。Link の側も同じ大きさ)に入りきらないとき、画面に知らせる。
+        計算はそのまま続ける(エディタの再生・書き出しは正しい)。DAW では最初の TEMPO_MAX 点のテンポ表で拍を秒にするので、
+        その先の位置がずれる。以前は黙って切り捨てていた。編集のたびに送らないよう、越えたとき(と画面がつないだあと)に 1 回"""
+        from .buffer import TEMPO_MAX
+        tm = cp.tempo
+        if len(tm.beats) <= TEMPO_MAX:
+            self._tempo_warned = False
+            return
+        if self._tempo_warned or ws is None:
+            return
+        self._tempo_warned = True
+        b = tm.beats[TEMPO_MAX]
+        i = next((i for i, p in enumerate(doc["tempo"]) if float(p["beat"]) >= b), TEMPO_MAX)
+        msg = (f"テンポの点が {len(tm.beats)} 個ある。DAW(physpiano Link)に渡せるのは {TEMPO_MAX} 個までなので、"
+               f"DAW で鳴らすと {b:g} 拍から後ろの位置がずれる(エディタの再生・書き出しは正しい)。{TEMPO_MAX} 個までにする")
+        print(f"  {msg}")
+        await self._send(ws, {"type": "error", "code": "invalid_project", "message": msg, "path": f"/tempo/{i}", "rev": rev})
 
     def _mark_loaded(self, ws, project_id, rev):
         """画面に project.load を送った: その id と rev を覚える(_guard_set が読む)"""
@@ -173,6 +229,7 @@ class LinkMixin:
         await self._send(ws, {"type": "project.load", "rev": rev, "project": self.project})
         self._mark_loaded(ws, self.project_id, rev)
         if self.cp is not None:
+            await self._warn_tempo(ws, self.project, self.cp, rev)
             self.renderer.submit(rev, self.cp)
 
     # --- HTTP -------------------------------------------------------------------
@@ -205,7 +262,7 @@ class LinkMixin:
                 doc = new_project_doc()
             if doc is not None:
                 try:
-                    cp = await loop.run_in_executor(None, compile_project, doc, self.fs)
+                    cp = await loop.run_in_executor(None, compile_checked, doc, self.fs)
                 except ProjectError as e:
                     return web.json_response(e.to_msg(), status=400)
                 await self._set_project(doc, cp, (self.rev or 0) + 1, self.ws, load=True)
@@ -349,7 +406,7 @@ class LinkMixin:
                     except Exception:  # noqa: BLE001
                         self.player = None
                 if self.project is not None:
-                    cp = await loop.run_in_executor(None, compile_project, self.project, self.fs)
+                    cp = await loop.run_in_executor(None, compile_checked, self.project, self.fs)
                     self.cp = cp
                     self.renderer.submit(self.rev, cp)
             print(f"  DAW のサンプルレート {self.fs} Hz で計算し直す")

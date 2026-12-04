@@ -28,8 +28,8 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from . import ENGINE_VERSION, PROTOCOL, ROOT, state_dir
-from .linkapi import LinkMixin
-from .project import ProjectError, compile_project, make_tuning, sample_of, tuning_keys
+from .linkapi import LinkMixin, compile_checked
+from .project import ProjectError, make_tuning, sample_of, tuning_keys
 
 STATUS_HZ = 5
 TRANSPORT_HZ = 20
@@ -301,6 +301,7 @@ class Engine(LinkMixin):
         state["hello"] = True
         state["client"] = client
         self._sent_preps = 0   # 新しい画面には、次の project.set で仕込みを送り直す
+        self._tempo_warned = False   # テンポの点が多すぎることも知らせ直す
         if client == "editor":
             old, self.ws = self.ws, ws
             if old is not None and old is not ws and not old.closed:
@@ -332,7 +333,7 @@ class Engine(LinkMixin):
             if self._guard_set(ws, doc, rev):
                 return   # project.load より前に画面が送っていたプロジェクト(DAW のソングの版を守る)
             try:
-                cp = await asyncio.get_running_loop().run_in_executor(None, compile_project, doc, self.fs)
+                cp = await asyncio.get_running_loop().run_in_executor(None, compile_checked, doc, self.fs)
             except ProjectError as e:
                 return await self._send(ws, e.to_msg(rev=rev))
             await self._set_project(doc, cp, rev, ws)

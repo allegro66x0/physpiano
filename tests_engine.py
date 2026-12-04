@@ -703,6 +703,68 @@ async def _test_audition_nonblocking():
         await eng.stop()
 
 
+def test_song_limits():
+    """曲の長さの上限(engine.linkapi.MAX_SONG_S)を越えたプロジェクトは invalid_project(いちばん遅い音符・ペダルの点の
+    path)で受けず、前の版のまま。テンポの点が共有バッファのテンポ表(256 点)に入りきらなければ、計算はして画面に
+    知らせる(越えたときに 1 回)。以前は長さに上限がなく(10 分で数 GB)、テンポの点は黙って切り捨てた"""
+    asyncio.run(_test_song_limits())
+
+
+async def _test_song_limits():
+    import aiohttp
+    from engine.buffer import TEMPO_MAX
+    from engine.linkapi import MAX_SONG_S
+    from engine.server import Engine
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_srv_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    try:
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            await c.recv_until(lambda m: m["type"] == "hello.ok")
+            ok = load("project_min.json")
+            ok["notes"] = [{"id": "a", "beat": 0.0, "len": 1.0, "key": 60, "cents": 0.0, "vel": 80}]
+            await c.send(type="project.set", rev=1, project=ok)
+            await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == 1)
+            far_beat = MAX_SONG_S / 0.5 + 10                      # 120 bpm で上限の 5 秒あと
+            cases = []
+            d = copy.deepcopy(ok)
+            d["notes"].append({"id": "z", "beat": far_beat, "len": 1.0, "key": 62, "cents": 0.0, "vel": 80})
+            cases.append((d, "/notes/1/beat"))                    # 遠くへ動かした音符
+            d = copy.deepcopy(ok)
+            d["notes"][0]["len"] = far_beat
+            cases.append((d, "/notes/0/len"))                     # 長すぎる音符
+            d = copy.deepcopy(ok)
+            d["pedals"]["sustain"] = [[0.0, 1.0], [far_beat, 0.0]]
+            cases.append((d, "/pedals/sustain/1/0"))              # 遠くのペダルの点
+            for rev, (d, path) in enumerate(cases, start=2):
+                await c.send(type="project.set", rev=rev, project=d)
+                m = await c.recv_until(lambda m: m["type"] == "error")
+                assert m["code"] == "invalid_project" and m["path"] == path and m["rev"] == rev, m
+                assert eng.rev == 1 and len(eng.project["notes"]) == 1
+            # テンポの点が 300 個 → 計算はして、画面に 1 回知らせる
+            many = copy.deepcopy(ok)
+            many["tempo"] = [{"beat": i, "bpm": 120 + (i % 2)} for i in range(300)]
+            n0 = len(c.got)
+            await c.send(type="project.set", rev=10, project=many)
+            m = await c.recv_until(lambda m: m["type"] == "error")
+            assert m["code"] == "invalid_project" and m["path"] == f"/tempo/{TEMPO_MAX}" and m["rev"] == 10, m
+            await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == 10)
+            many["notes"][0]["vel"] = 90
+            await c.send(type="project.set", rev=11, project=many)
+            await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == 11 and m["pending"] == 0)
+            warns = [x for x in c.got[n0:] if x["type"] == "error"]
+            assert len(warns) == 1, warns
+            assert eng.rev == 11 and len(eng.cp.tempo.beats) == 300
+            await ws.close()
+    finally:
+        await eng.stop()
+
+
 # ----------------------------------------------------------------------------
 # 速さ
 # ----------------------------------------------------------------------------

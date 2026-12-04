@@ -125,7 +125,9 @@ class SharedBuffer:
             self.mm[40:56] = h
 
     def write_tempo(self, beats, secs, bpms) -> bool:
-        """テンポ表を書く(→ 書いたか)。今の表と同じなら書かない(header_seq を動かさず、Link に読み直させない)。"""
+        """テンポ表を書く(→ 書いたか)。今の表と同じなら書かない(header_seq を動かさず、Link に読み直させない)。
+        入るのは TEMPO_MAX 点まで(ファイルの形と Link の側の大きさで決まっている)。越えた分は書けないので、
+        プロジェクトを受けたときに画面に知らせる(linkapi._warn_tempo)。"""
         n = min(len(beats), TEMPO_MAX)
         arr = np.empty((n, 3), "<f8")
         if n:
