@@ -65,7 +65,7 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
     const auto usable = [hostFs] (SharedBuffer* b) { return b != nullptr && std::abs ((double) b->getSampleRate() - hostFs) < 0.5; };
     auto* buf = client->acquireBuffer();
 
-    if (st.offline && st.playing && n <= scratchSize && ! bounceGaveUp)
+    if (st.offline && st.playing && scratchSize > 0 && ! bounceGaveUp)
     {
         // バウンス: 読む区間が本番になるまで待つ(要る区間をエンジンに知らせる)。
         // - 5 ms ごとにバッファを放して取り直す。待っている間に新しい generation に変われば、そちらを読む
@@ -109,7 +109,7 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
     const bool rateOk = usable (buf);
     flags.sampleRateMismatch.store (! rateOk);
 
-    if (st.playing && rateOk && n <= scratchSize)
+    if (st.playing && rateOk && scratchSize > 0)
     {
         const auto sec = buf->beatToSeconds (st.ppq);
         const auto start = (std::int64_t) std::floor (sec * fs);
@@ -125,10 +125,16 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
         }
         buf->writeStatus (st);
 
-        buf->read (start, n, scratchL.get(), scratchR.get());
-        out.copyFrom (0, 0, scratchL.get(), n);
-        if (out.getNumChannels() > 1)
-            out.copyFrom (1, 0, scratchR.get(), n);
+        // prepareToPlay で聞いたより大きいブロックが来ることがある(DAW による)。以前はそのブロックを黙って無音にしていた。
+        // 作業用の配列の大きさずつ読んで写す
+        for (int off = 0; off < n; off += scratchSize)
+        {
+            const int m = juce::jmin (scratchSize, n - off);
+            buf->read (start + off, m, scratchL.get(), scratchR.get());
+            out.copyFrom (0, off, scratchL.get(), m);
+            if (out.getNumChannels() > 1)
+                out.copyFrom (1, off, scratchR.get(), m);
+        }
     }
     else
         buf->writeStatus (st);
