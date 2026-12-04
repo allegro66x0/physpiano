@@ -43,6 +43,19 @@ function loadSnapChoice(): { note: number; tuplet: Tuplet } {
 export type Tab = "roll" | "instrument" | "prep";
 export type SlotName = "A" | "B";
 
+/**
+ * 元に戻す・やり直すで行き来する中身。プロジェクトに、楽器の A / B(どちらを出しているか・もう片方の設定)を添える。
+ * A / B はプロジェクトの instrument・preparations を入れ替えるので、いっしょに戻さないと、戻したあとの表示と設定が食い違い、
+ * 次に切り替えたときにもう片方の設定が消える
+ */
+export interface EditorDoc {
+  project: Project;
+  /** いまプロジェクトに入っているのはどちらか */
+  slot: SlotName;
+  /** もう片方の設定(画面の中だけに持つ。保存しない)。null = まだ B を作っていない */
+  otherSlot: InstrumentSlot | null;
+}
+
 /** 譜面の下のレーン(Studio One のように + / − とプルダウンで出し入れ・重ねる) */
 export type LaneKind = "velocity" | "sustain" | "soft" | "sostenuto" | "bend";
 
@@ -125,7 +138,7 @@ function setNotesField(ids: ReadonlySet<string>, field: "vel" | "cents", v: numb
 }
 
 export class EditorStore {
-  readonly history: History<Project>;
+  readonly history: History<EditorDoc>;
   selection: ReadonlySet<string> = new Set();
   /** 吸着の音符の長さと連符(覚えておく) */
   snapNote: number = loadSnapChoice().note;
@@ -151,9 +164,6 @@ export class EditorStore {
   tab: Tab = "roll";
   /** エンジンが読んだ仕込み表(preps.keys)。null = まだ来ていない */
   preps: PrepsKeysMsg | null = null;
-  /** A / B: いまプロジェクトに入っているのはどちらか。もう片方は画面の中だけに持つ(保存しない) */
-  slot: SlotName = "A";
-  otherSlot: InstrumentSlot | null = null;
   /** 試し弾きで鳴っている鍵 */
   readonly lit = new Set<number>();
   trialPlaying = false;
@@ -171,7 +181,7 @@ export class EditorStore {
 
   constructor(readonly connection: Connection, initial: Project = newProject()) {
     const conn = connection;
-    this.history = new History(initial);
+    this.history = new History<EditorDoc>({ project: initial, slot: "A", otherSlot: null });
     this.savedRef = this.project;
     const mock = () => this.getMock().createSocket();
     const real = (): EngineSocket => new WsSocket(engineUrl(conn.port ?? "47110", conn.token));
@@ -201,7 +211,8 @@ export class EditorStore {
             if (e.msg.notices.length) this.addLog("info", `仕込み: ${e.msg.notices.join(" / ")}`);
             break;
           case "load":
-            this.resetTo(e.project);
+            // A / B はそのまま(DAW のソングの版に置き換わっても、画面の中の B は残す。以前から同じ)
+            this.resetTo({ ...this.history.present, project: e.project });
             this.markSaved(); // DAW のソングの版(DAW から見れば保存してある)
             this.pruneSelection();
             this.addLog("info", `エンジンからプロジェクトを読み込みました(rev ${e.rev})`);
@@ -283,7 +294,17 @@ export class EditorStore {
   // ------------------------------------------------------------ プロジェクト
 
   get project(): Project {
-    return this.history.present;
+    return this.history.present.project;
+  }
+
+  /** A / B: いまプロジェクトに入っているのはどちらか */
+  get slot(): SlotName {
+    return this.history.present.slot;
+  }
+
+  /** もう片方の設定(画面の中だけに持つ。保存しない) */
+  get otherSlot(): InstrumentSlot | null {
+    return this.history.present.otherSlot;
   }
 
   /** 最後に保存した・開いた・新しく作った・エンジン(DAW のソング)から読み込んだ時点のプロジェクト */
@@ -358,9 +379,17 @@ export class EditorStore {
   private applyNow(next: Project): void {
     if (this.history.inGesture) for (const f of this.gestureCommits) next = f(next);
     if (next === this.project) return;
-    this.history.set(next);
-    this.pruneSelection();
-    this.client.projectChanged();
+    this.setDoc({ ...this.history.present, project: next });
+  }
+
+  /** 履歴に積む(操作の途中なら置き換えるだけ)。プロジェクトか A / B が変わったとき */
+  private setDoc(doc: EditorDoc): void {
+    const before = this.project;
+    this.history.set(doc);
+    if (this.project !== before) {
+      this.pruneSelection();
+      this.client.projectChanged();
+    }
     this.emit();
   }
 
@@ -375,7 +404,10 @@ export class EditorStore {
     }
     const before = this.project;
     this.gestureCommits.push(f);
-    this.history.setOutside(f);
+    this.history.setOutside((d) => {
+      const p = f(d.project);
+      return p === d.project ? d : { ...d, project: p };
+    });
     if (this.project !== before) {
       this.pruneSelection();
       this.client.projectChanged();
@@ -428,21 +460,19 @@ export class EditorStore {
   }
 
   /** 置き換えて履歴を消す(ドラッグの途中なら、ドラッグの残りは捨てる) */
-  private resetTo(p: Project): void {
+  private resetTo(doc: EditorDoc): void {
     this.cutGesture();
-    this.history.reset(p);
+    this.history.reset(doc);
   }
 
   /** ファイルを開いた: 置き換えて履歴を消す */
   replaceProject(p: Project, fileName?: string): void {
-    this.resetTo(p);
+    // B は画面の中だけに持つ設定なので、別のプロジェクトにしたら捨てる
+    this.resetTo({ project: p, slot: "A", otherSlot: null });
     this.markSaved();
     this.selection = new Set();
     if (fileName) this.fileName = fileName;
     this.cursorBeat = 0;
-    // B は画面の中だけに持つ設定なので、別のプロジェクトにしたら捨てる
-    this.slot = "A";
-    this.otherSlot = null;
     this.client.projectChanged();
     this.emit();
   }
@@ -892,22 +922,24 @@ export class EditorStore {
     this.emit();
   }
 
-  /** A / B を切り替える(今の設定をしまい、もう片方をプロジェクトに入れる。元に戻せる) */
+  /** A / B を切り替える(今の設定をしまい、もう片方をプロジェクトに入れる。どちらを出しているかも含めて 1 段で元に戻せる) */
   switchSlot(s: SlotName): void {
     if (s === this.slot) return;
     const mine = slotOf(this.project);
     const other = this.otherSlot ?? mine; // 初めて B にしたときは今の設定と同じところから
-    this.otherSlot = mine;
-    this.slot = s;
-    this.apply(applySlot(this.project, other));
-    this.emit();
+    this.setDoc({ project: applySlot(this.project, other), slot: s, otherSlot: mine });
   }
 
-  /** 今の設定をもう片方に写す */
+  /** 今の設定をもう片方に写す(元に戻せる。プロジェクトは変えないので、保存していない変更にはしない) */
   copySlot(): void {
-    this.otherSlot = slotOf(this.project);
+    const mine = slotOf(this.project);
+    const o = this.otherSlot;
     this.addLog("info", `設定 ${this.slot} を ${this.slot === "A" ? "B" : "A"} に写しました`);
-    this.emit();
+    if (o && o.instrument === mine.instrument && o.preparations === mine.preparations) {
+      this.emit(); // もう同じ
+      return;
+    }
+    this.setDoc({ ...this.history.present, otherSlot: mine });
   }
 
   /** 試し弾き(決まったフレーズを audition で時刻どおりに鳴らす)。鳴っていれば止める */

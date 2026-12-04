@@ -71,6 +71,65 @@ describe("保存していない変更", () => {
   });
 });
 
+describe("A / B と元に戻す", () => {
+  const withGain = (p: ReturnType<typeof newProject>, gain_db: number) => ({ ...p, instrument: { ...p.instrument, gain_db } });
+
+  it("A / B の切り替えは元に戻せ、戻すと表示(A / B)と設定がそろう", async () => {
+    const s = await makeStore();
+    const a = s.project.instrument;
+    s.switchSlot("B");
+    s.apply(withGain(s.project, -6)); // B を変える
+    const b = s.project.instrument;
+    s.switchSlot("A");
+    expect(s.slot).toBe("A");
+    expect(s.project.instrument).toBe(a);
+    s.undo(); // A へ切り替えたのを戻す
+    expect(s.slot).toBe("B");
+    expect(s.project.instrument).toBe(b);
+    s.undo(); // B の変更
+    s.undo(); // B へ切り替えたの
+    expect(s.slot).toBe("A");
+    expect(s.project.instrument).toBe(a);
+    // もう一度 B へ: 最初に B にしたときと同じく A の写しから(戻した B の変更は混ざらない)
+    s.switchSlot("B");
+    expect(s.project.instrument).toBe(a);
+    s.switchSlot("A");
+    expect(s.project.instrument).toBe(a);
+  });
+
+  it("やり直すと、切り替えたあとの A / B に戻る", async () => {
+    const s = await makeStore();
+    s.switchSlot("B");
+    s.apply(withGain(s.project, -6));
+    s.switchSlot("A");
+    s.undo();
+    s.undo();
+    s.redo();
+    s.redo();
+    expect(s.slot).toBe("A");
+    s.switchSlot("B");
+    expect(s.project.instrument.gain_db).toBe(-6);
+  });
+
+  it("もう片方に写したのは元に戻せる", async () => {
+    const s = await makeStore();
+    s.switchSlot("B");
+    s.apply(withGain(s.project, -6));
+    s.switchSlot("A");
+    s.copySlot(); // A を B に写す(B の -6 dB は消える)
+    s.undo(); // 写したのを戻す
+    expect(s.slot).toBe("A");
+    s.switchSlot("B");
+    expect(s.project.instrument.gain_db).toBe(-6);
+  });
+
+  it("写すのはプロジェクトを変えないので、保存していない変更にはしない", async () => {
+    const s = await makeStore();
+    s.copySlot();
+    expect(s.dirty).toBe(false);
+  });
+});
+
 /** 元に戻せる段の数(全部戻して数え、また全部やり直す) */
 function countUndo(s: { undo(): void; redo(): void; history: { canUndo: boolean; canRedo: boolean } }): number {
   let n = 0;
