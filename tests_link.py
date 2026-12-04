@@ -314,6 +314,85 @@ async def _test_new_editor():
         await eng.stop()
 
 
+def test_editor_after_link_gets_final_and_export():
+    """Link がつながっている間に画面がつなぐ(DAW の窓でエディタを開く道筋)→ project.load の rev の本番の status が届き、
+    書き出しが終わる(以前は load で rev だけ上げて計算を始めず、status も export.done も永遠に来なかった)"""
+    asyncio.run(_test_editor_after_link())
+
+
+async def _test_editor_after_link():
+    import aiohttp
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    fl = FakeLink(tmp / "physpiano" / "engine.json")
+    try:
+        p = small_project("55555555-5555-4555-8555-555555555555")
+        await loop.run_in_executor(None, fl.attach, p)
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            m = await c.recv_until(lambda m: m["type"] == "project.load", timeout=60)
+            rev = m["rev"]
+            await asyncio.wait_for(_wait_final(c, rev), timeout=120)
+            await c.send(type="export", req=7, start_beat=0.0, end_beat=4.0)
+            done = await c.recv_until(lambda m: m["type"] in ("export.done", "export.error") and m.get("req") == 7,
+                                      timeout=120)
+            assert done["type"] == "export.done", done
+            await ws.close()
+    finally:
+        fl.close()
+        await eng.stop()
+
+
+def test_stale_set_after_load_is_dropped():
+    """project.load のあとに、同じ id で rev が load 以下の project.set(画面が load を受ける前に送っていた古い版)が
+    届いても捨てる。rev は戻らず、DAW のソングの版が上書きされない。load より新しい rev の set は通る"""
+    asyncio.run(_test_stale_set())
+
+
+async def _test_stale_set():
+    import aiohttp
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    fl = FakeLink(tmp / "physpiano" / "engine.json")
+    try:
+        p = small_project("66666666-6666-4666-8666-666666666666")
+        await loop.run_in_executor(None, fl.attach, p)
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            m = await c.recv_until(lambda m: m["type"] == "project.load", timeout=60)
+            rev = m["rev"]
+            stale = json.loads(json.dumps(p))
+            stale["notes"] = stale["notes"][:1]                      # 同じ id の古い版(音符 1 つ)
+            await c.send(type="project.set", rev=rev, project=stale)
+            await asyncio.sleep(0.5)
+            assert eng.rev == rev and len(eng.project["notes"]) == len(p["notes"]), (eng.rev, len(eng.project["notes"]))
+            newer = json.loads(json.dumps(p))
+            newer["notes"] = newer["notes"][:2]                      # load を受けたあとの編集
+            await c.send(type="project.set", rev=rev + 1, project=newer)
+            await asyncio.sleep(0.5)
+            assert eng.rev == rev + 1 and len(eng.project["notes"]) == 2, (eng.rev, len(eng.project["notes"]))
+            await ws.close()
+    finally:
+        fl.close()
+        await eng.stop()
+
+
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     for name, fn in list(globals().items()):

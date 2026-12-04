@@ -96,9 +96,7 @@ class LinkMixin:
             del self._digests[k]
         if load and ws is not None:
             await self._send(ws, {"type": "project.load", "rev": rev, "project": doc})
-            st = self._ws_state.get(ws)
-            if st is not None:
-                st["load_pid"], st["load_t"] = cp.project_id, time.monotonic()
+            self._mark_loaded(ws, cp.project_id, rev)
             self._sent_tuning = None
             self._sent_preps = 0
         if ws is not None:
@@ -119,10 +117,23 @@ class LinkMixin:
                 self.buffers.mark_stale_from(0 if (knobs or t is None) else sample_of(t, self.fs))
         self.renderer.submit(rev, cp)
 
-    def _guard_set(self, ws, doc) -> bool:
-        """project.load の直後に画面から届いた、読み込む前の(別の id の)project.set か"""
+    def _mark_loaded(self, ws, project_id, rev):
+        """画面に project.load を送った: その id と rev を覚える(_guard_set が読む)"""
         st = self._ws_state.get(ws)
-        if not st or st.get("load_pid") is None:
+        if st is not None:
+            st["load_pid"], st["load_t"], st["load_rev"] = project_id, time.monotonic(), rev
+
+    def _guard_set(self, ws, doc, rev=None) -> bool:
+        """project.load の前に画面が送っていた project.set か(捨てる)。
+        - rev が、その画面に渡した最後の load の rev 以下: id によらず捨てる。画面は load を受けるとその rev から数え直すので、
+          load より後に作った版は必ずそれより大きい(以前は id だけで見ていて、同じ id の古い版が DAW のソングの版を上書きした)
+        - load から LOAD_GUARD_S 秒の間に届いた、別の id の版: 捨てる(読み込む前の自分のプロジェクト)"""
+        st = self._ws_state.get(ws)
+        if not st:
+            return False
+        if rev is not None and st.get("load_rev") is not None and rev <= st["load_rev"]:
+            return True
+        if st.get("load_pid") is None:
             return False
         if time.monotonic() - st["load_t"] > LOAD_GUARD_S:
             st["load_pid"] = None
@@ -133,16 +144,18 @@ class LinkMixin:
         return True
 
     async def _link_on_hello(self, ws):
-        """Link がつながっている間に画面がつないだ: エンジンのプロジェクト(DAW のソングの版)を画面に渡す"""
+        """Link がつながっている間に画面がつないだ: エンジンのプロジェクト(DAW のソングの版)を画面に渡す。
+        rev を 1 つ上げるので、その rev で計算も始める(中身は同じなので前の本番がそのまま使われ、すぐ終わる)。
+        以前は計算を始めず、status も export.done も来なかった"""
         if self.link is None or self.project is None:
             return
         rev = (self.rev or 0) + 1
         self.rev = rev
         self._digests[rev] = project_digest(self.project)
         await self._send(ws, {"type": "project.load", "rev": rev, "project": self.project})
-        st = self._ws_state.get(ws)
-        if st is not None:
-            st["load_pid"], st["load_t"] = self.project_id, time.monotonic()
+        self._mark_loaded(ws, self.project_id, rev)
+        if self.cp is not None:
+            self.renderer.submit(rev, self.cp)
 
     # --- HTTP -------------------------------------------------------------------
     def _token_ok(self, request) -> bool:
