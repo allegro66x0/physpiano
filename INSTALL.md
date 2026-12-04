@@ -25,7 +25,7 @@
    brew install cmake node python@3.12
    ```
 
-   Python は 3.10〜3.13 のどれか(3.14 は numba がまだ対応していないことがある)。
+   Python は 3.11〜3.13 のどれか(3.10 は仕込み表の読み込みに使う tomllib がない。3.14 は numba がまだ対応していないことがある)。
 
 ### 入れる
 
@@ -57,7 +57,7 @@ bash tools/install_mac.sh
 ### 要るもの
 
 - Visual Studio 2022 か 2026 の「C++ によるデスクトップ開発」(CMake も入る)
-- Git・Node.js・Python 3.10〜3.13:
+- Git・Node.js・Python 3.11〜3.13:
 
   ```powershell
   winget install Git.Git OpenJS.NodeJS.LTS Python.Python.3.12
