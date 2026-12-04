@@ -70,6 +70,8 @@ private:
     std::atomic<double> hostRate { 0.0 };
     juce::HeapBlock<float> scratchL, scratchR;
     int scratchSize = 0;
+    /** このバウンスで一度タイムアウトした(残りのブロックでは待たない)。オーディオのスレッドだけが読み書きする */
+    bool bounceGaveUp = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LinkProcessor)
 };
