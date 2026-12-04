@@ -296,6 +296,10 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
     if G:
         for jb, nt in zip(jobs, pn):
             perform.mark_held(held, active, nt, jb.td, sf, fs, nb)
+    if n > len(P):
+        # ベンドで下げてダンパーが降りない音が伸びると、力の段がペダルの列(曲の終わり + MAX_FREE_S + 2 秒)より長くなる
+        # (以前はここで形が合わずに落ちた)。その先のペダルは最後の値のまま(_pedal_array と同じ)
+        P = np.concatenate([P, np.full(n - len(P), P[-1] if len(P) else 0.0)])
     engage = perform.damper_engage(P[:n], held, sos, nb)
     gate = 1.0 - active
     # 離鍵のサンプル(mix_and_finish が離鍵の音を足す位置)も入れる。ペダルを踏んでいるとダンパーの時刻はペダルで決まり、
