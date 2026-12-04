@@ -323,6 +323,12 @@ const HELP: [string, string][] = [
   ["Ctrl+S / Ctrl+O", "保存 / 開く"],
 ];
 
+/** マウスの下の高さ・時刻・音符。動かすたびに変わるので、これだけを描き直す(store.subscribeReadout) */
+function ReadoutText({ store }: { store: EditorStore }) {
+  useSyncExternalStore(store.subscribeReadout, store.getReadoutVersion);
+  return <span className="read">{store.readout || " "}</span>;
+}
+
 /** 下の帯の読み出し(マウスの下の高さ・時刻・音符)と、選んだ音符の強さ・セントの欄(試作と同じ) */
 function Readout({ store }: { store: EditorStore }) {
   const sel = store.selectedNotes();
@@ -331,7 +337,7 @@ function Readout({ store }: { store: EditorStore }) {
   const same = (f: (n: (typeof sel)[number]) => number) => (sel.length && sel.every((n) => f(n) === f(sel[0])) ? f(sel[0]) : null);
   return (
     <div className="readout">
-      <span className="read">{store.readout || " "}</span>
+      <ReadoutText store={store} />
       {sel.length ? (
         <span className="insp">
           <span className="cap">{sel.length} sel</span>

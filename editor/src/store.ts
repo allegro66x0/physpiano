@@ -679,12 +679,27 @@ export class EditorStore {
 
   /** 下の帯の読み出し(ピアノロールでマウスの下にあるもの) */
   readout = "";
+  private readoutVersion = 0;
+  private readoutListeners = new Set<() => void>();
 
+  /**
+   * 読み出しはマウスを動かすたびに変わるので、画面全体(emit)には知らせず、読み出しの欄にだけ知らせる。
+   * 以前は emit していて、動かすたびにアプリ全体を描き直し、Canvas も全部描き直していた
+   * (音符 3000 個で 1 回 約 2 ms + 次のコマで譜面を全部描き直し。測った値は 2026-12-05)
+   */
   setReadout(text: string): void {
     if (text === this.readout) return;
     this.readout = text;
-    this.emit();
+    this.readoutVersion++;
+    for (const fn of this.readoutListeners) fn();
   }
+
+  subscribeReadout = (fn: () => void): (() => void) => {
+    this.readoutListeners.add(fn);
+    return () => this.readoutListeners.delete(fn);
+  };
+
+  getReadoutVersion = (): number => this.readoutVersion;
 
   /** 選んだ音符のセントを数で決める(数値の欄)。−100〜+100。ids は setSelectedVelocity と同じ */
   setSelectedCents(c: number, ids: Iterable<string> = this.selection): void {

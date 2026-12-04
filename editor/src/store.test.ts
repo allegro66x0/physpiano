@@ -131,6 +131,24 @@ describe("A / B と元に戻す", () => {
   });
 });
 
+describe("下の帯の読み出し(マウスの下のもの)", () => {
+  it("変わっても画面全体には知らせず(全部を描き直さない)、読み出しの欄にだけ知らせる", async () => {
+    const s = await makeStore();
+    let all = 0;
+    let read = 0;
+    s.subscribe(() => all++);
+    s.subscribeReadout(() => read++);
+    const v0 = s.getReadoutVersion();
+    s.setReadout("C4 · 261.63 Hz");
+    s.setReadout("C4 · 261.63 Hz"); // 同じなら知らせない
+    s.setReadout("D4 · 293.66 Hz");
+    expect(all).toBe(0);
+    expect(read).toBe(2);
+    expect(s.getReadoutVersion()).toBe(v0 + 2);
+    expect(s.readout).toBe("D4 · 293.66 Hz");
+  });
+});
+
 describe("DAW の窓の中(host=link)の New・Open・Save", () => {
   async function makeLinkStore() {
     const { EditorStore } = await import("./store");
