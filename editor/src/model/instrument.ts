@@ -231,8 +231,12 @@ export function applySlot(p: Project, s: InstrumentSlot): Project {
 // ---------------------------------------------------------------- 鍵(描き方の目安)
 
 export const freq12 = (k: number) => 440 * 2 ** ((k - 69) / 12);
-/** 弦の本数(strings.unison_layout と同じ境目) */
-export const nStrings = (k: number) => (freq12(k) < 41 ? 1 : freq12(k) < 100 ? 2 : 3);
+/**
+ * 弦の本数(エンジンが実際に使う params.n_strings_for と同じ境目: 40 Hz 未満 1 本、90 Hz 未満 2 本、それより上 3 本。
+ * PREP の stringCount とも同じ)。以前は strings.unison_layout の既定(41・100 Hz)に合わせていて、F#2・G2 を 2 本で描いた
+ * (エンジンは NoteParams.n_strings を渡すので、unison_layout の既定の境目は使われない)
+ */
+export const nStrings = (k: number) => (freq12(k) < 40 ? 1 : freq12(k) < 90 ? 2 : 3);
 
 function rnd(k: number, i: number, seed: number): number {
   let h = (k * 374761393 + i * 668265263 + seed * 2147483647) >>> 0;
