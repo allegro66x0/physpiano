@@ -281,7 +281,10 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
             perform.mark_held(held, active, nt, jb.td, sf, fs, nb)
     engage = perform.damper_engage(P[:n], held, sos, nb)
     gate = 1.0 - active
-    sym_sig = (fs, n, tuple((jb.key, jb.i0) for jb in jobs), engage.tobytes(), gate.tobytes(),
+    # 離鍵のサンプル(mix_and_finish が離鍵の音を足す位置)も入れる。ペダルを踏んでいるとダンパーの時刻はペダルで決まり、
+    # 弦の鍵(key)が変わらないので、以前は音符の長さを変えても前の F_audio(古い位置の離鍵の音)を使っていた
+    sym_sig = (fs, n, tuple((jb.key, jb.i0, jb.i0 + max(1, int(round(jb.cn.dur * fs)))) for jb in jobs),
+               engage.tobytes(), gate.tobytes(),
                tuple(np.round(sf, 6)), tuple(np.round(cp.string_voicing, 6)), cp.resonance, cp.mistune, cp.bend)
     return Plan(fs, n, jobs, engage, gate, sym_sig)
 
