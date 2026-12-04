@@ -1,5 +1,6 @@
 // 保存していない変更の印(store.dirty)。閉じる・新規・開くの前の確認と、タイトルの「*」がこれを見る
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EditorToEngine, EngineSocket, EngineToEditor } from "./engine/messages";
 import { newProject, upsertNotes } from "./model/project";
 import { setTempoAt } from "./model/timeline";
 import type { Note } from "./model/types";
@@ -127,6 +128,83 @@ describe("A / B と元に戻す", () => {
     const s = await makeStore();
     s.copySlot();
     expect(s.dirty).toBe(false);
+  });
+});
+
+/** 手で動かすエンジンへのつなぎ口 */
+class FakeSocket implements EngineSocket {
+  onopen: (() => void) | null = null;
+  onmessage: ((msg: EngineToEditor) => void) | null = null;
+  onclose: (() => void) | null = null;
+  sent: EditorToEngine[] = [];
+  send(msg: EditorToEngine) {
+    this.sent.push(msg);
+  }
+  close() {
+    this.onclose?.();
+  }
+}
+
+async function makeConnectedStore() {
+  const { EditorStore } = await import("./store");
+  const sockets: FakeSocket[] = [];
+  const s = new EditorStore({ forceMock: false, port: "47110", token: "t" }, newProject("p1"), {
+    connect: () => {
+      const k = new FakeSocket();
+      sockets.push(k);
+      return k;
+    },
+  });
+  s.client.start();
+  const k = sockets[0];
+  k.onopen!();
+  k.onmessage!({ type: "hello.ok", engine_version: "0.4.0", protocol: 1, project_id: "p1", sample_rate: 48000 });
+  return { s, sockets, k };
+}
+
+describe("エンジンとの接続が切れたとき", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("再生中に切れたら、再生中の表示をやめる", async () => {
+    const { s, k } = await makeConnectedStore();
+    k.onmessage!({ type: "transport", beat: 4, playing: true, engine_time: 10, latency_s: 0.05 });
+    expect(s.playing).toBe(true);
+    k.close();
+    expect(s.conn).toBe("disconnected");
+    expect(s.playing).toBe(false);
+    s.dispose();
+  });
+
+  it("DAW の再生位置も、切れたら消す", async () => {
+    const { s, k } = await makeConnectedStore();
+    k.onmessage!({ type: "host", playing: true, ppq: 8, bpm: 120, sample_rate: 48000 });
+    expect(s.hostPlaying).toBe(true);
+    k.close();
+    expect(s.hostPlaying).toBe(false);
+    expect(s.playing).toBe(false);
+    s.dispose();
+  });
+
+  it("書き出しの途中で切れたら、書き出しは失敗にする", async () => {
+    const { s, k } = await makeConnectedStore();
+    s.exportWav();
+    expect(s.exportState?.error).toBeUndefined();
+    k.close();
+    expect(s.exportState?.error).toBeTruthy();
+    s.dispose();
+  });
+
+  it("つなぎ直しの失敗を 1 秒ごとにログに積まない(同じ知らせは 1 回)", async () => {
+    const { s, sockets, k } = await makeConnectedStore();
+    k.close();
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      sockets[sockets.length - 1].close();
+    }
+    const same = s.log.filter((l) => l.text === s.log[s.log.length - 1].text);
+    expect(same).toHaveLength(1);
+    s.dispose();
   });
 });
 

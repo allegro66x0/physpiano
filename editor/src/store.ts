@@ -1,7 +1,7 @@
 // 画面の状態。プロジェクト(undo / redo つき)・選択・エンジンから来た状態をここに集める。
 // React は useSyncExternalStore で、ピアノロールの Canvas は描くたびにここを読む。
 
-import { EngineClient, type ConnState, type StatusView } from "./engine/client";
+import { EngineClient, REJECTED_TEXT, type ConnState, type StatusView } from "./engine/client";
 import type { EngineSocket, HostMsg, KeyInfo, PrepsKeysMsg } from "./engine/messages";
 import { MockEngine } from "./engine/mock";
 import { TransportClock } from "./engine/transportClock";
@@ -129,6 +129,19 @@ export function readConnectionFromUrl(search: string): Connection {
   return { forceMock: q.get("mock") === "1" || !port, port, token: q.get("token"), inLink: q.get("host") === "link" };
 }
 
+/**
+ * エンジンの HTTP が答えるか(つなぎ直しが続けて失敗するときに見る)。token なしの /ws はすぐ 403 を返すので軽い。
+ * 画面が別のオリジン(開発サーバー)から開いていても読めるように no-cors にする(中身は見ない。答えたかどうかだけ)
+ */
+async function engineAnswers(port: string): Promise<boolean> {
+  try {
+    await fetch(`http://127.0.0.1:${port}/ws`, { mode: "no-cors", cache: "no-store" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** ids の音符の強さかセントを v にする関数(変わる音符がなければ同じ版を返す。同じ値の確定で 1 段積まない) */
 function setNotesField(ids: ReadonlySet<string>, field: "vel" | "cents", v: number): (p: Project) => Project {
   return (p) => {
@@ -179,23 +192,32 @@ export class EditorStore {
   private lastGoodTempo = new TempoMap([{ beat: 0, bpm: 120 }]);
   private lastGoodMeter = new MeterMap([{ bar: 1, num: 4, den: 4 }]);
 
-  constructor(readonly connection: Connection, initial: Project = newProject()) {
+  /**
+   * deps.connect: 本物のエンジンへのつなぎ口(テストで差し替える)。省くと WebSocket
+   */
+  constructor(readonly connection: Connection, initial: Project = newProject(), deps: { connect?: () => EngineSocket } = {}) {
     const conn = connection;
     this.history = new History<EditorDoc>({ project: initial, slot: "A", otherSlot: null });
     this.savedRef = this.project;
     const mock = () => this.getMock().createSocket();
-    const real = (): EngineSocket => new WsSocket(engineUrl(conn.port ?? "47110", conn.token));
+    const port = conn.port ?? "47110";
+    const real = deps.connect ?? ((): EngineSocket => new WsSocket(engineUrl(port, conn.token)));
     this.client = new EngineClient({
       connect: conn.forceMock ? mock : real,
       mock: conn.forceMock,
       fallback: conn.forceMock ? undefined : mock,
+      probe: deps.connect ? undefined : () => engineAnswers(port),
       getProject: () => this.project,
       onEvent: (e) => {
         switch (e.type) {
           case "conn":
             this.conn = e.state;
             this.connDetail = e.detail ?? "";
-            if (e.detail) this.addLog("info", e.detail);
+            // つなぎ直しのたびに同じ知らせを積まない
+            if (e.detail && e.detail !== this.lastConnLog) this.addLog(e.detail === REJECTED_TEXT ? "error" : "info", e.detail);
+            if (e.detail) this.lastConnLog = e.detail;
+            if (e.state === "connected") this.lastConnLog = "";
+            else this.connectionLost();
             break;
           case "hello":
             this.engineVersion = e.msg.engine_version;
@@ -247,6 +269,23 @@ export class EditorStore {
         this.emit();
       },
     });
+  }
+
+  /** 最後にログに出した接続の知らせ */
+  private lastConnLog = "";
+
+  /**
+   * 接続が切れた・つなぎ直している・モックに替えた。再生の知らせ(transport・host)はもう来ないので、
+   * 再生中の表示をやめ、DAW の位置を消し、書き出しの途中なら失敗にする(以前は再生中のまま残った)
+   */
+  private connectionLost(): void {
+    this.clock.reset();
+    this.host = null;
+    const ex = this.exportState;
+    if (ex && ex.req !== null && !ex.path && !ex.error) {
+      this.exportState = { ...ex, error: "エンジンとの接続が切れました" };
+      this.addLog("error", "書き出しの途中でエンジンとの接続が切れました");
+    }
   }
 
   private getMock(): MockEngine {

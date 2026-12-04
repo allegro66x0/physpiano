@@ -25,7 +25,7 @@ class FakeSocket implements EngineSocket {
   }
 }
 
-function setup(opts: { fallback?: () => EngineSocket } = {}) {
+function setup(opts: { fallback?: () => EngineSocket; probe?: () => Promise<boolean> } = {}) {
   const sockets: FakeSocket[] = [];
   let project: Project = newProject("p1");
   const events: ClientEvent[] = [];
@@ -37,6 +37,7 @@ function setup(opts: { fallback?: () => EngineSocket } = {}) {
     },
     mock: false,
     fallback: opts.fallback,
+    probe: opts.probe,
     getProject: () => project,
     onEvent: (e) => events.push(e),
   });
@@ -151,6 +152,55 @@ describe("EngineClient(§4)", () => {
     expect(s2.sent[0].type).toBe("hello");
     s2.recv(helloOk);
     expect(s2.sent[1]).toMatchObject({ type: "project.set", rev: 2 });
+  });
+
+  it("つなぎ直しが続けて失敗し、エンジンの HTTP は答える(token を断られている)なら、つなぎ直すのをやめて読み込み直しを促す", async () => {
+    let probes = 0;
+    const t = setup({ probe: async () => (probes++, true) });
+    t.client.start();
+    t.sockets[0].onopen!();
+    t.sockets[0].recv(helloOk);
+    t.sockets[0].close(); // エンジンが落ちた
+    // 起動し直したエンジンは新しい token なので、つなぎ口は開かずに切れる
+    for (let i = 0; i < 10; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      t.sockets[t.sockets.length - 1].close();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(probes).toBeGreaterThan(0);
+    expect(t.client.rejected).toBe(true);
+    expect(t.client.state).toBe("disconnected");
+    const n = t.sockets.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.sockets).toHaveLength(n); // 同じ失敗を繰り返さない
+    const last = t.events.filter((e) => e.type === "conn").pop();
+    expect(last && last.type === "conn" && last.detail).toMatch(/読み込み直/);
+  });
+
+  it("エンジンが答えないあいだは、つなぎ直しを続ける(続けて失敗したら間をあける)", async () => {
+    const t = setup({ probe: async () => false });
+    t.client.start();
+    t.sockets[0].onopen!();
+    t.sockets[0].recv(helloOk);
+    t.sockets[0].close();
+    for (let i = 0; i < 10; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      t.sockets[t.sockets.length - 1].close();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.client.rejected).toBe(false);
+    expect(t.sockets).toHaveLength(11);
+    // 10 回続けて失敗したら 5 秒おき
+    const n = t.sockets.length;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(t.sockets).toHaveLength(n);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.sockets).toHaveLength(n + 1);
+    // エンジンが戻れば、ふつうにつながる
+    const s = t.sockets[n];
+    s.onopen!();
+    s.recv(helloOk);
+    expect(t.client.state).toBe("connected");
   });
 
   it("project.load で置き換え、rev をそこから続ける", () => {
