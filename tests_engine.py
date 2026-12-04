@@ -464,6 +464,38 @@ def _calibration():
     assert abs(20 * math.log10(np.max(np.abs(y2))) - (pk - 6.0)) < 1e-3
 
 
+def test_ir_cache_keeps_board():
+    """微分音の曲で 1 音ずつの補正の FIR(響板 v8)が増えても、響板・部屋の IR を捨てて作り直さない。
+    以前は FIR も IR と同じ表に入れて、先に入れたものから 48 件に減らしていたので、24 平均律の曲を書き出すたびに
+    いちばん重い響板の IR を作り直した。"""
+    with legacy_defaults.current():   # 1 音ずつの補正は今の既定の響板(v8)にだけある
+        _ir_cache_keeps_board()
+
+
+def _ir_cache_keeps_board():
+    import body
+    fs = 44100
+    d = load("project_min.json")
+    d["notes"] = [{"id": "a", "beat": 0, "len": 0.5, "key": 60, "cents": 0.0, "vel": 80}]
+    cp = compile_project(d, fs)
+    render.render_offline(cp, fs)
+    kw = render.body_kw(cp)
+
+    def total_ir():
+        return body._total_ir(fs, kw["wet"], kw["room_size"], kw["lid"], kw["width"], kw["brightness"], 7, kw["warmth_db"])
+    ir = total_ir()
+    # 24 平均律で A4 より上の 30 鍵 × cents 2 通り = 60 の高さ(1 音ずつの補正の FIR が 60 個)
+    d24 = load("project_min.json")
+    d24["tuning"] = {"scl": "24edo\n24\n" + "\n".join(f"{50.0 * (i + 1):.1f}" for i in range(24)) + "\n", "kbm": None}
+    pts = [(k, c) for k in range(79, 109) for c in (0.0, 30.0)]
+    d24["notes"] = [{"id": f"n{i}", "beat": 0.05 * i, "len": 0.1, "key": k, "cents": c, "vel": 70}
+                    for i, (k, c) in enumerate(pts)]
+    render.render_offline(compile_project(d24, fs), fs)
+    assert len(body._NOTE_FIX_CACHE) >= 60
+    assert total_ir() is ir   # 捨てて作り直していない
+    assert len(body._CACHE) <= render.IR_CACHE_MAX and not any(k[0] == "note_fix" for k in body._CACHE)
+
+
 def test_draft():
     assert bracket(20) == (20, 20, 0.0) and bracket(57.5) == (45, 70, 0.5) and bracket(127)[0] == 120
     db = DraftBank(44100)

@@ -57,7 +57,7 @@ FADE_S = 0.5
 SEG_S = 2.0          # 区間(coverage・再生のバッファの切り替え)の長さの目安 [s]
 XFADE_S = 0.010
 KNOB_SETTLE_S = 0.3  # つまみだけの変更は、操作が止まるまでこれだけ待つ
-IR_CACHE_MAX = 48    # body._CACHE の項目の上限(古いものから捨てる)
+IR_CACHE_MAX = 48    # body._CACHE(響板・筐体・部屋の IR。1 つ 2 MB ほど)の項目の上限(長く使っていないものから捨てる)
 
 
 def seg_frames(fs):
@@ -339,9 +339,15 @@ def ir_len(cp: Compiled, fs: int) -> int:
 
 
 def _trim_ir_cache():
+    """IR の表を IR_CACHE_MAX 件まで減らす。body._CACHE は取り出すたびに後ろへ回すので、前から捨てると長く使っていない順
+    (LRU)。1 音ずつの補正の FIR は別の表(body._NOTE_FIX_CACHE。body の中で数を抑える)なので、ここでは数えない
+    (以前は同じ表で先に入れたものから捨てていて、24 平均律の曲で FIR が 48 件を超えると、響板の IR を毎回作り直した)。"""
     import body
     while len(body._CACHE) > IR_CACHE_MAX:
-        body._CACHE.pop(next(iter(body._CACHE)))
+        try:
+            body._CACHE.popitem(last=False)
+        except KeyError:
+            break
 
 
 def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None):
