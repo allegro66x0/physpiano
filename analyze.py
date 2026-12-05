@@ -81,7 +81,7 @@ def analyze(dur=4.0):
     for m in NOTES:
         f0 = midi_hz(m)
         for vel in (2.5, 5.0):
-            x, p, sc, hf = piano.render_note(f0, vel, dur, return_info=True)
+            x, p, sc, hf = piano.render_note(f0, vel, dur, return_info=True)[:4]
             on = np.nonzero(hf > 0)[0]
             y = piano.to_audio(x, f0=f0)
             bands, cen = band_db(np.asarray(y))

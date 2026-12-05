@@ -53,8 +53,8 @@ def _parts(d, cache):
         if jb.key not in cache:
             cache.put(jb.key, render.render_string(jb, FS))
             cache.renders += 1
-    y, F_audio, F_sym = render.mix_and_finish(cp, plan, cache)
-    return cp, plan, y, F_audio
+    m = render.mix_and_finish(cp, plan, cache)
+    return cp, plan, m.y, m.F_audio
 
 
 def _f0(x, t0, t1, f_guess):
@@ -181,6 +181,18 @@ def test_bend_down_longer():
     assert p1.n > p0.n
     x = render.bend_warp(cache.get(p1.jobs[0].key).astype(np.float64), 0, compile_project(_single([[0, -1200]]), FS).bend, FS)
     assert abs(len(x) - 2 * len(cache.get(p1.jobs[0].key))) < 4, len(x)
+
+
+def test_bend_down_free_note_plan():
+    """ダンパーが降りない(ペダルを踏んだまま)低音を 1 オクターブ下げても、計画が作れる。以前は伸びた長さ(最大 30 秒 × 2)が
+    ペダルの列の長さ(曲の終わり + MAX_FREE_S + 2 秒)を超えて、make_plan が ValueError で落ちた(書き出し全体が render_error)。"""
+    d = _single([[0, -1200]], key=24, len_beats=1.0)
+    d["pedals"]["sustain"] = [[0, 1.0]]
+    cp = compile_project(d, FS)
+    plan = render.make_plan(cp, FS)
+    assert plan.jobs[0].hold_n is None and plan.n > (cp.end_sec() + render.MAX_FREE_S + 2.0) * FS
+    nb = (plan.n + 63) // 64
+    assert plan.engage.shape == (len(cp.string_f0s), nb) and np.all(plan.engage[:, -1] == 0.0)   # 最後まで踏んだまま
 
 
 def bench():

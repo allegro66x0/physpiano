@@ -12,9 +12,10 @@
   弦を計算し直さない。持つのは F_raw だけ(float32)。メモリの LRU(既定 1 GiB)。ディスクは後回し。
   - hold は「打鍵のサンプル i0 = floor(t·fs)」から「ダンパーが降りるサンプル」までの整数。鍵を離すサンプルは
     i0 + round(dur·fs)(音を動かしても丸めで 1 サンプルずれないように。§2.1 の floor は打鍵の位置に使う)
-  - 長さ: ダンパーが降りてから 1 秒。降りなければ −90 dB まで(1.5 × 余韻の T60、上限 MAX_FREE_S 秒)で、
-    最後の 0.5 秒をフェードする。ダンパーが降りる前に −90 dB まで消えるなら「降りない」として扱う
-    (ペダルを長く踏んでいる区間で音を動かしても当たりやすい)
+  - 長さ: ダンパーが降りてから 1 秒か、ダンパーの T60(instrument.tone.damper_t60)の 1.5 倍(−90 dB)の長いほう
+    (release_len_s。既定の 0.25 s なら 1 秒)。降りなければ −90 dB まで(1.5 × 余韻の T60。tone の sustain・prompt 込み、
+    上限 MAX_FREE_S 秒。free_len_s)で、最後の 0.5 秒をフェードする。ダンパーが降りるのが、その長さの 1 秒前より後なら
+    「降りない」として扱う(もうほとんど消えている。ペダルを長く踏んでいる区間で音を動かしても当たりやすい)
   - render_note には hold・長さを (サンプル数 + 0.5) / fs で渡す(中で int(…·fs) してちょうどその数になる)
 
 ■ 音量の較正(§3.4): normalize しない。出力 = body_part(...) × CAL_GAIN × 10^(gain_db / 20)。
@@ -39,12 +40,13 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import numpy as np
 
 from . import ENGINE_VERSION, threads
 from .draft import LEVELS, DraftBank, bracket, round_f0
-from .project import Compiled, prep_numbers, sample_of, tone_kwargs, tone_nonlinear
+from .project import Compiled, prep_numbers, sample_of, tone_kwargs, tone_nonlinear, tone_release
 
 # gain_db = 0 のとき C4・vel 100 の単音のピークが −12 dBFS になる定数(上の docstring)
 # 0.01849 は音色の版 1・響板 v1・非線形なし(エンジン 0.1)の値。0.2 の既定の音は 1.7 dB 小さいので合わせ直した
@@ -52,24 +54,33 @@ CAL_GAIN = 0.006343   # エンジン 0.4.0(音色の版 6・中音のフェル�
 CAL_PEAK_DBFS = -12.0
 
 MAX_FREE_S = 30.0    # ダンパーが降りないときの弦の長さの上限 [s]
-RELEASE_S = 1.0      # ダンパーが降りてから計算する長さ [s]
+RELEASE_S = 1.0      # ダンパーが降りてから計算する長さ [s](の最小。release_len_s)
+RELEASE_T60 = 1.5    # ダンパーが降りてから、ダンパーの T60 のこの倍(−90 dB)までは計算する
 FADE_S = 0.5
 SEG_S = 2.0          # 区間(coverage・再生のバッファの切り替え)の長さの目安 [s]
 XFADE_S = 0.010
 KNOB_SETTLE_S = 0.3  # つまみだけの変更は、操作が止まるまでこれだけ待つ
-IR_CACHE_MAX = 48    # body._CACHE の項目の上限(古いものから捨てる)
+IR_CACHE_MAX = 48    # body._CACHE(響板・筐体・部屋の IR。1 つ 2 MB ほど)の項目の上限(長く使っていないものから捨てる)
 
 
 def seg_frames(fs):
     return 1024 * max(1, round(SEG_S * fs / 1024))
 
 
-def free_len_s(f0: float) -> float:
-    """ダンパーが降りないときに弦を計算する長さ: 余韻の T60 の 1.5 倍(−90 dB)、上限 MAX_FREE_S。"""
+def free_len_s(f0: float, tone: tuple = ()) -> float:
+    """ダンパーが降りないときに弦を計算する長さ: 余韻の T60 の 1.5 倍(−90 dB)、上限 MAX_FREE_S。
+    tone: instrument.tone(project.read_tone)。余韻の長さ(sustain)・二段減衰(prompt)も入れる(以前は既定の弦で決めていて、
+    sustain を大きくすると −90 dB より前で切れた。既定の tone なら以前と同じ長さ)"""
     from params import NoteParams
     from strings import two_stage_ratios
-    p = NoteParams(float(f0))
+    p = NoteParams(float(f0), **tone_kwargs(tone))
     return float(min(MAX_FREE_S, max(2.0, 1.5 * two_stage_ratios(p)[1] * p.T60_low)))
+
+
+def release_len_s(tone: tuple = ()) -> float:
+    """ダンパーが降りてから弦を計算する長さ [s]: 1 秒(RELEASE_S)か、ダンパーの T60 の 1.5 倍(−90 dB)の長いほう。
+    以前は 1 秒に固定で、damper_t60 を 5 秒にすると −12 dB のところで切れてプツッと鳴った。既定(0.25 s)なら 1 秒のまま"""
+    return max(RELEASE_S, RELEASE_T60 * tone_release(tone))
 
 
 # ----------------------------------------------------------------------------
@@ -128,17 +139,20 @@ class Job:
 
 
 def tone_sig():
-    """弦の音を決める全体の既定(音色の版・弦の非線形・響板の版)。キャッシュの鍵に入れる。"""
+    """弦の音を決める全体の既定。キャッシュ(弦・共鳴弦の並び・共鳴弦と響板の段・下書き)の鍵に入れる。
+    読める形の 3 つ(音色の版・弦の非線形・響板の版)と、params・strings・body・sympathetic に置いた既定の値
+    すべての指紋(params.defaults_sig。LONG_FADE_PHYS3 の中身・DETUNE_FLOOR_HZ・EVEN_DB なども入る)。"""
     import body
     import params
     import strings
-    return (params.TONE_VERSION, repr(strings.NONLINEAR), strings.LONG_GAIN_SOFT, getattr(strings, "LONG_GAIN_PHYSICAL", None),
-            strings.LONG_FADE_SOFT, body.BOARD)
+    return (params.TONE_VERSION, repr(strings.NONLINEAR), body.BOARD, params.defaults_sig())
 
 
-def string_key(f0r, vel, hold_n, dur_n, preps, voicing, una_corda, fs, mistune=(1.0, 0), tone=()):
+def string_key(f0r, vel, hold_n, dur_n, preps, voicing, una_corda, fs, mistune=(1.0, 0), tone=(), sig=None):
+    """sig: tone_sig() の値(たくさんの音の鍵を作るときは、先に 1 回だけ求めて渡す)"""
     return (f0r, int(vel), hold_n, int(dur_n), prep_numbers(preps), round(float(voicing), 9),
-            float(una_corda), int(fs), ENGINE_VERSION, tone_sig(), (float(mistune[0]), int(mistune[1])), tuple(tone))
+            float(una_corda), int(fs), ENGINE_VERSION, tone_sig() if sig is None else sig,
+            (float(mistune[0]), int(mistune[1])), tuple(tone))
 
 
 def render_string(job: Job, fs: int) -> np.ndarray:
@@ -253,6 +267,7 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
     hk = hold_keys(cp, sf) if cp.grid else None   # 微分音の弦(§8.13)は弦ごとにつかむ
     sos = (perform._sostenuto_holds(pn, perform._pedal_array(cp.sostenuto, n_plan, fs), fs, n_plan, sf, hk)
            if cp.sostenuto and len(sf) else {})
+    sig = tone_sig()
     jobs = []
     for ni, cn in enumerate(notes):
         i0 = sample_of(cn.t, fs)
@@ -260,14 +275,16 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
         holds = sos.get(perform._key_of(cn.f0, sf) if hk is None else hk[ni], ()) if sos else ()
         j = _damper_sample(r, nup, holds)
         f0r = round_f0(cn.f0)
-        free = int(free_len_s(f0r) * fs)
-        rel = int(RELEASE_S * fs)
-        if j is None or (j - i0) + rel >= free:
+        free = int(free_len_s(f0r, cn.tone) * fs)
+        rel = int(release_len_s(cn.tone) * fs)
+        # 「降りない」として扱うかは、以前どおり 1 秒(RELEASE_S)で決める(ダンパーの T60 を長くしたときに、ダンパーを
+        # 無視する範囲が広がらないように)
+        if j is None or (j - i0) + int(RELEASE_S * fs) >= free:
             hold_n, dur_n = None, free
         else:
             hold_n, dur_n = j - i0, j - i0 + rel
         td = None if j is None else j / fs
-        key = string_key(f0r, cn.vel, hold_n, dur_n, cn.preps, cn.voicing, cn.una_corda, fs, cn.mistune, cn.tone)
+        key = string_key(f0r, cn.vel, hold_n, dur_n, cn.preps, cn.voicing, cn.una_corda, fs, cn.mistune, cn.tone, sig)
         jobs.append(Job(cn, i0, hold_n, dur_n, td, f0r, key))
     # ベンドで下げると音が伸びる(bend_warp)。その分だけ長く取る
     stretch = 1.0 / bend_min_ratio(cp.bend)
@@ -279,6 +296,10 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
     if G:
         for jb, nt in zip(jobs, pn):
             perform.mark_held(held, active, nt, jb.td, sf, fs, nb)
+    if n > len(P):
+        # ベンドで下げてダンパーが降りない音が伸びると、力の段がペダルの列(曲の終わり + MAX_FREE_S + 2 秒)より長くなる
+        # (以前はここで形が合わずに落ちた)。その先のペダルは最後の値のまま(_pedal_array と同じ)
+        P = np.concatenate([P, np.full(n - len(P), P[-1] if len(P) else 0.0)])
     engage = perform.damper_engage(P[:n], held, sos, nb)
     gate = 1.0 - active
     # 離鍵のサンプル(mix_and_finish が離鍵の音を足す位置)も入れる。ペダルを踏んでいるとダンパーの時刻はペダルで決まり、
@@ -335,14 +356,28 @@ def ir_len(cp: Compiled, fs: int) -> int:
 
 
 def _trim_ir_cache():
+    """IR の表を IR_CACHE_MAX 件まで減らす。body._CACHE は取り出すたびに後ろへ回すので、前から捨てると長く使っていない順
+    (LRU)。1 音ずつの補正の FIR は別の表(body._NOTE_FIX_CACHE。body の中で数を抑える)なので、ここでは数えない
+    (以前は同じ表で先に入れたものから捨てていて、24 平均律の曲で FIR が 48 件を超えると、響板の IR を毎回作り直した)。"""
     import body
     while len(body._CACHE) > IR_CACHE_MAX:
-        body._CACHE.pop(next(iter(body._CACHE)))
+        try:
+            body._CACHE.popitem(last=False)
+        except KeyError:
+            break
 
 
-def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None):
-    """キャッシュにそろった弦から、共鳴弦・響板・部屋まで。→ (ステレオ float32, F_audio, F_sym, N)。
-    N はアクションのノイズ(ステレオ。響板を通さない。body.action_noise)。"""
+class Mixed(NamedTuple):
+    """mix_and_finish の戻り値(名前でも、4 つに分けても受けられる)。"""
+    y: np.ndarray        # 本番の音(ステレオ float32。CAL_GAIN・gain_db をかけたもの)
+    F_audio: np.ndarray  # 音にする力(弦の bridge_coupling の合計 + アクション・鍵の底・離鍵の音)
+    F_sym: np.ndarray    # 共鳴弦の力
+    N: np.ndarray        # アクションのノイズ(ステレオ。響板を通さない。body.action_noise)
+
+
+def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None) -> Mixed:
+    """キャッシュにそろった弦から、共鳴弦・響板・部屋まで。→ Mixed(y, F_audio, F_sym, N)。
+    以前は 3 つ(y, F_audio, F_sym)を返していて、N を足したときに 3 つで受けていたところ(tests_bend.py)が落ちた。"""
     import perform
     from body import add_action_force, add_action_noise, add_release_force, bridge_coupling
     fs, n = plan.fs, plan.n
@@ -370,7 +405,7 @@ def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None)
         else:
             F_sym = np.zeros(n)
     y = finish_body(cp, F_audio, F_sym, fs, N)
-    return y, F_audio, F_sym, N
+    return Mixed(y, F_audio, F_sym, N)
 
 
 def finish_body(cp: Compiled, F_audio, F_sym, fs, N=None):
@@ -398,8 +433,7 @@ def render_offline(cp: Compiled, fs: int, cache: StringCache | None = None, pool
         cache.renders += 1
     if own:
         pool.shutdown()
-    y, _, _, _ = mix_and_finish(cp, plan, cache)
-    return y, plan
+    return mix_and_finish(cp, plan, cache).y, plan
 
 
 # ----------------------------------------------------------------------------
@@ -443,18 +477,28 @@ def _bend_diff(a, b):
 
 
 def change_time(old: Compiled | None, new: Compiled):
-    """old → new で音が変わる最初の時刻 [s](0 = 全部、None = 変わらない)と、響板・部屋のつまみだけの変更か。"""
+    """old → new で音が変わる最初の時刻 [s](0 = 全部、None = 変わらない)と、響板・部屋のつまみだけの変更か。
+    これより前は前の版の本番をそのまま使う(_render_rev の valid_n)ので、早めに言うぶんには音は変わらない。
+    - 音符: 変わった音符の打鍵の時刻から、先触れ(鍵の底の音・アクションのノイズ。打鍵より前から鳴る。body.max_pre_s、
+      今の既定で最大 53 ms)の分だけ前。以前は打鍵の時刻そのままで、先触れの分だけ前の版の音が残った
+    - 置ける高さの格子(pitch_grid)が変わったら全部: 音符の弦(同じ弦の重なりの切り方・仕込み)とソステヌートのつかみ方
+      (hold_keys)が変わりうる。以前は比べていなかった
+    残っている例外: アクションのノイズの部屋の響きの量は曲全体のエネルギーで決める(body.action_audio)ので、後ろの音符を
+    変えると前の響きの量もごくわずかに変わる(ここでは数えない)"""
+    import body
     if old is None:
         return 0.0, False
     if (old.tuning_sig != new.tuning_sig or old.resonance != new.resonance or old.mistune != new.mistune
-            or old.tone != new.tone or not np.array_equal(old.string_voicing, new.string_voicing)):
+            or old.tone != new.tone or not np.array_equal(old.string_voicing, new.string_voicing)
+            or old.grid != new.grid or old.offsets != new.offsets):
         return 0.0, False
     ts = []
     from collections import Counter
     ca = Counter(n.sig() for n in old.notes)
     cb = Counter(n.sig() for n in new.notes)
+    pre = body.max_pre_s()
     for s in (ca - cb) + (cb - ca):
-        ts.append(s[1])
+        ts.append(max(0.0, s[1] - pre))
     for a, b in ((old.sustain, new.sustain), (old.soft, new.soft), (old.sostenuto, new.sostenuto)):
         t = _pedal_diff(a, b)
         if t is not None:
@@ -681,7 +725,8 @@ class Renderer:
         # 3) 共鳴弦・響板・部屋
         t0 = time.perf_counter()
         reuse = self._sym_cache is not None and self._sym_cache[0] == plan.sym_sig
-        y, F_audio, F_sym, N = mix_and_finish(cp, plan, self.cache, self._sym_cache)
+        mixed = mix_and_finish(cp, plan, self.cache, self._sym_cache)
+        y = mixed.y
         dt = time.perf_counter() - t0
         secs = plan.n / fs
         if secs > 1:
@@ -690,7 +735,7 @@ class Renderer:
         self.timings.append((rev, "body" if reuse else "sym+body", dt))
         if self._stale(rev):
             return
-        self._sym_cache = (plan.sym_sig, F_audio, F_sym, N)
+        self._sym_cache = (plan.sym_sig, mixed.F_audio, mixed.F_sym, mixed.N)
         self.final = (rev, y)
         self._prev = (cp, y)
         ctx.final = y
@@ -770,9 +815,9 @@ class Renderer:
                    velocity_to_speed(int(vel)), preps, voicing, 0.0, mis, tone)
         f0r = round_f0(f0)
         hold_n = int(max(0.02, len_s) * fs)
-        free = int(free_len_s(f0r) * fs)
-        rel = int(RELEASE_S * fs)
-        if hold_n + rel >= free:
+        free = int(free_len_s(f0r, tone) * fs)
+        rel = int(release_len_s(tone) * fs)
+        if hold_n + int(RELEASE_S * fs) >= free:   # make_plan と同じ決め方
             hold_n, dur_n = None, free
         else:
             dur_n = hold_n + rel

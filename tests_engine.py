@@ -300,6 +300,86 @@ def test_cache_hits():
     assert len(y2) == len(y2b) and not np.array_equal(y1, y2)
 
 
+def test_cache_keys_follow_settings():
+    """計算のキャッシュの鍵に、音を決める既定の値(モジュールに置いた大文字の名前)が入っている。聴き比べのスクリプトが
+    既定を書き換えて鳴らしたとき、前の設定の結果ではなく、変えた設定の結果が返る。"""
+    import body
+    import params
+    import perform
+    import strings
+    import tuning
+    # 1) エンジンの鍵(tone_sig。弦・共鳴弦の並び・共鳴弦と響板の段・下書きの鍵に入る)
+    base = render.tone_sig()
+    for mod, name, val in ((strings, "DETUNE_FLOOR_HZ", 0.03), (strings, "LONG_FADE_PHYS3", ((55.0, 1.0), (440.0, 0.0))),
+                           (body, "EVEN_AMOUNT", 0.0), (body, "EVEN_DB", ((21, 0.0), (108, 0.0))),
+                           (params, "TONE_VERSION", 5), (body, "BOARD_SPECS", dict(body.BOARD_SPECS, v8=body.BOARD_SPECS["v4"]))):
+        saved = getattr(mod, name)
+        setattr(mod, name, val)
+        try:
+            assert render.tone_sig() != base, name
+        finally:
+            setattr(mod, name, saved)
+        assert render.tone_sig() == base, name
+    saved = body.BOARD_SPECS["v8"]
+    body.BOARD_SPECS["v8"] = dict(saved, even=False)   # dict の 1 段目を入れ替えても
+    try:
+        assert render.tone_sig() != base
+    finally:
+        body.BOARD_SPECS["v8"] = saved
+    # 弦のキャッシュを使い回しても、変えた設定の音になる(A1 は DETUNE_FLOOR_HZ で複弦のずれが決まる)
+    fs = 44100
+    d = load("project_min.json")
+    d["notes"] = [{"id": "a", "beat": 0, "len": 0.5, "key": 33, "cents": 0.0, "vel": 80}]
+    cache = render.StringCache()
+    y0, _ = render.render_offline(compile_project(d, fs), fs, cache)
+    saved = strings.DETUNE_FLOOR_HZ
+    strings.DETUNE_FLOOR_HZ = 0.03
+    try:
+        y1, _ = render.render_offline(compile_project(d, fs), fs, cache)
+        y1b, _ = render.render_offline(compile_project(d, fs), fs, render.StringCache())
+    finally:
+        strings.DETUNE_FLOOR_HZ = saved
+    assert np.array_equal(y1, y1b) and not np.array_equal(y0, y1)
+    # 2) perform の共鳴弦のキャッシュ: 版を書き換えたら作り直す(版 5・6 は loss2・sym_tune2 が同じ)
+    notes = [perform.Note(0.0, 110.0, 2.0, 0.3)]
+    kw = dict(length=0.5, normalize=False, return_parts=True, string_f0s=[110.0, 165.0, 220.0])
+    saved = params.TONE_VERSION
+    try:
+        params.TONE_VERSION = 5
+        F5 = perform.render_performance(notes, [(0.0, 1.0)], **kw)[2]
+        params.TONE_VERSION = 6
+        F6 = perform.render_performance(notes, [(0.0, 1.0)], **kw)[2]
+        perform._BANK_CACHE.clear()
+        F6b = perform.render_performance(notes, [(0.0, 1.0)], **kw)[2]
+    finally:
+        params.TONE_VERSION = saved
+    assert np.array_equal(F6, F6b) and not np.array_equal(F5, F6)
+    # 3) ストレッチの格子(tuning._delta_grid): 版を書き換えたら計算し直す
+    st = tuning.Stretch(1.0)
+    saved = params.TONE_VERSION
+    try:
+        params.TONE_VERSION = 6
+        a = st.octave_cents(98.0)
+        params.TONE_VERSION = 5
+        b = st.octave_cents(98.0)
+        tuning._delta_grid.cache_clear()
+        b2 = st.octave_cents(98.0)
+    finally:
+        params.TONE_VERSION = saved
+    assert b == b2 and a != b, (a, b, b2)
+    # 4) アクションの音のキャッシュ(body._ACTION_CACHE): 版の中身の dict をその場で書き換えても前の音を返さない
+    _, y = body.action_noise(2093.0, 2.26, board="v8")
+    ac = body.BOARD_SPECS["v8"]["action"]
+    saved = ac["gain"]
+    ac["gain"] = 2 * saved
+    try:
+        _, y2 = body.action_noise(2093.0, 2.26, board="v8")
+    finally:
+        ac["gain"] = saved
+    assert np.allclose(y2, 2 * y)
+    assert np.array_equal(body.action_noise(2093.0, 2.26, board="v8")[1], y)
+
+
 def test_tone():
     """instrument.tone: 省くのと既定を書くのは同じ音。変えた項目は弦を計算し直し、音が変わる。
     下書きはダンパー(damper_t60)だけなら作り直さない。"""
@@ -382,6 +462,111 @@ def _calibration():
     d["instrument"]["gain_db"] = -6.0
     y2, _ = render.render_offline(compile_project(d, 44100), 44100)
     assert abs(20 * math.log10(np.max(np.abs(y2))) - (pk - 6.0)) < 1e-3
+
+
+def test_ir_cache_keeps_board():
+    """微分音の曲で 1 音ずつの補正の FIR(響板 v8)が増えても、響板・部屋の IR を捨てて作り直さない。
+    以前は FIR も IR と同じ表に入れて、先に入れたものから 48 件に減らしていたので、24 平均律の曲を書き出すたびに
+    いちばん重い響板の IR を作り直した。"""
+    with legacy_defaults.current():   # 1 音ずつの補正は今の既定の響板(v8)にだけある
+        _ir_cache_keeps_board()
+
+
+def _ir_cache_keeps_board():
+    import body
+    fs = 44100
+    d = load("project_min.json")
+    d["notes"] = [{"id": "a", "beat": 0, "len": 0.5, "key": 60, "cents": 0.0, "vel": 80}]
+    cp = compile_project(d, fs)
+    render.render_offline(cp, fs)
+    kw = render.body_kw(cp)
+
+    def total_ir():
+        return body._total_ir(fs, kw["wet"], kw["room_size"], kw["lid"], kw["width"], kw["brightness"], 7, kw["warmth_db"])
+    ir = total_ir()
+    # 24 平均律で A4 より上の 30 鍵 × cents 2 通り = 60 の高さ(1 音ずつの補正の FIR が 60 個)
+    d24 = load("project_min.json")
+    d24["tuning"] = {"scl": "24edo\n24\n" + "\n".join(f"{50.0 * (i + 1):.1f}" for i in range(24)) + "\n", "kbm": None}
+    pts = [(k, c) for k in range(79, 109) for c in (0.0, 30.0)]
+    d24["notes"] = [{"id": f"n{i}", "beat": 0.05 * i, "len": 0.1, "key": k, "cents": c, "vel": 70}
+                    for i, (k, c) in enumerate(pts)]
+    render.render_offline(compile_project(d24, fs), fs)
+    assert len(body._NOTE_FIX_CACHE) >= 60
+    assert total_ir() is ir   # 捨てて作り直していない
+    assert len(body._CACHE) <= render.IR_CACHE_MAX and not any(k[0] == "note_fix" for k in body._CACHE)
+
+
+def test_change_time_before_is_same():
+    """change_time が返す時刻より前は、前の版の本番と同じ音(再生用のバッファはそこを前の本番のまま使う)。
+    (a) 鍵の底の音・アクションの音の先触れは打鍵より前(最大 53 ms)から鳴るので、変わった音符の時刻からその分だけ前にずらす。
+    (c) 置ける高さの格子(pitch_grid)が変わったら全部(音符の弦・ソステヌートのつかみ方が変わりうる)。"""
+    with legacy_defaults.current():   # 先触れは今の既定の響板(v4 から)にある
+        _change_time_before_is_same()
+
+
+def _change_time_before_is_same():
+    import body
+    fs = 44100
+    d = load("project_min.json")
+    # A3 より下の 2 音(アクションのノイズはなく、先触れは鍵の底の音の「カチッ」だけ)。120 bpm で 2 拍 = 1 s
+    d["notes"] = [{"id": "a", "beat": 0, "len": 1.0, "key": 48, "cents": 0.0, "vel": 80},
+                  {"id": "b", "beat": 2, "len": 1.0, "key": 43, "cents": 0.0, "vel": 60}]
+    d2 = copy.deepcopy(d)
+    d2["notes"][1]["vel"] = 127   # 強く弾くほど先触れが前から
+    a, b = compile_project(d, fs), compile_project(d2, fs)
+    t, knobs = render.change_time(a, b)
+    pre = body.max_pre_s()
+    assert 0.05 < pre < 0.06 and not knobs and abs(t - (1.0 - pre)) < 1e-9, (t, pre)
+    ya, _ = render.render_offline(a, fs)
+    yb, _ = render.render_offline(b, fs)
+    pk = float(np.max(np.abs(ya)))
+
+    def diff_before(tc):
+        n = max(0, (sample_of(tc, fs) // 64) * 64 - 64)   # Renderer._render_rev と同じ境目
+        return float(np.max(np.abs(ya[:n] - yb[:n])))
+    assert diff_before(t) < 1e-9 * pk, diff_before(t)     # 境目より前は同じ(FFT の畳み込みの丸めまで)
+    assert diff_before(1.0) > 1e-5 * pk, diff_before(1.0)  # 音符の時刻のままだと、先触れの分が違う(直す前)
+    # (c) 格子を足す・変える
+    dg = copy.deepcopy(d)
+    dg["pitch_grid"] = {"scl": "24edo\n24\n" + "\n".join(f"{50.0 * (i + 1):.1f}" for i in range(24)) + "\n"}
+    g = compile_project(dg, fs)
+    assert g.grid and render.change_time(a, g) == (0.0, False) and render.change_time(g, a) == (0.0, False)
+    assert render.change_time(g, compile_project(copy.deepcopy(dg), fs))[0] is None
+
+
+def test_release_length():
+    """ダンパーが降りたあとに計算する長さ: 1 秒か、ダンパーの T60(instrument.tone.damper_t60)の 1.5 倍(−90 dB)の長いほう。
+    以前は 1 秒に固定で、damper_t60 を 5 秒にすると −12 dB のところで切れてプツッと鳴った。下書きも同じ。
+    ダンパーが降りないときの長さは tone の sustain も入れる。既定の tone の長さは以前と同じ。"""
+    fs = 44100
+    d = load("project_min.json")
+    d["notes"] = [{"id": "a", "beat": 0, "len": 1.0, "key": 72, "cents": 0.0, "vel": 90}]   # 0.5 s 押さえる
+    jb = render.make_plan(compile_project(d, fs), fs).jobs[0]
+    assert jb.dur_n - jb.hold_n == int(1.0 * fs)   # 既定は 1 秒のまま
+    d5 = copy.deepcopy(d)
+    d5["instrument"]["tone"] = {"damper_t60": 5.0}
+    cache = render.StringCache()
+    _, p5 = render.render_offline(compile_project(d5, fs), fs, cache)
+    jb = p5.jobs[0]
+    assert jb.hold_n is not None and jb.dur_n - jb.hold_n == int(7.5 * fs), (jb.hold_n, jb.dur_n)
+    x = cache.get(jb.key).astype(np.float64)
+    at_damp = np.max(np.abs(x[jb.hold_n:jb.hold_n + int(0.05 * fs)]))
+    tail = np.max(np.abs(x[-int(0.01 * fs):]))
+    assert tail < 1e-3 * at_damp, 20 * np.log10(tail / at_damp)   # 切れるところで −60 dB より小さい
+    # 下書きも同じ長さまで減衰をかける
+    db = DraftBank(fs)
+    db.tone = compile_project(d5, fs).tone
+    f = 523.2511
+    db.render(f, 70, 0.0)
+    y = db.note_force(f, 70, 0.0, hold_n=11025)
+    assert len(y) == 4 * fs or len(y) == 11025 + int(7.5 * fs)   # 下書きの長さ(4 秒)か、減りきるまで
+    # 余韻の長さ(sustain)を伸ばすと、ダンパーが降りないときの長さも伸びる(既定の tone なら以前と同じ)
+    ds = copy.deepcopy(d)
+    ds["instrument"]["tone"] = {"sustain": 1.6}
+    cps = compile_project(ds, fs)
+    f0 = cps.notes[0].f0
+    assert render.free_len_s(f0, compile_project(d, fs).tone) == render.free_len_s(f0)
+    assert abs(render.free_len_s(f0, cps.tone) / render.free_len_s(f0) - 1.6) < 1e-9
 
 
 def test_draft():

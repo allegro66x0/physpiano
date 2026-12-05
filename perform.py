@@ -187,8 +187,8 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
     tone: 弾いた音の NoteParams に渡す音色の値の dict(None = すべて既定)。例:
           {"sustain": 1.6, "detune": 0.0, "prompt": 0.4, "strike": 0.7, "inharm": 3.0,
            "hammer_mass": 1.4, "T60_release": 0.6}(意味は params.NoteParams)。
-          共鳴弦(sympathetic.build_bank)は voicing と、tone の版の loss2・sym_tune2、調律の狂い(mistune・
-          mistune_seed)だけが効く。
+          共鳴弦(sympathetic.build_bank)は弾いた弦と同じ音色の版で作る(tone の "tone"。版で決まる B・二段減衰・
+          loss2・sym_tune2 など)。ほかに効くのは voicing と調律の狂い(mistune・mistune_seed)だけ。
     soft: ソフトペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC67)。打鍵した瞬間の値で効く。
     sostenuto: ソステヌートペダル [(時刻 [s], 値 0〜1), ...](MIDI の CC66。0.5 以上で踏んでいる)。
                踏んだ瞬間に押さえている鍵だけダンパーを上げたまま保持する(_sostenuto_holds)。
@@ -208,17 +208,20 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
     if string_f0s is None:
         _, string_f0s = piano_keys()
     string_f0s = np.asarray(string_f0s, float)
-    # 共鳴弦の減衰の直し(loss2)は弾いた弦の版にそろえる(tone で版 4 を選べば共鳴弦にも入る)。
-    # 版 1 なら False で、以前とビット単位で同じ
+    # 共鳴弦は弾いた弦の版で作る(tone で版 4 を選べば、共鳴弦も版 4 の B・減衰の直し loss2 などになる)。
+    # 版 1 なら loss2 は False で、以前とビット単位で同じ
     # 倍音の周波数を弾いた弦の格子にそろえる直し(sym_tune2)も同じ
     p_t = NoteParams(440.0, **(tone or {}))
     loss2, tune2 = bool(p_t.loss2), bool(p_t.sym_tune2)
     # 調律の狂い(tone の mistune)も弾いた弦と同じずれにする
     mis = (float(p_t.mistune), int(p_t.mistune_seed))
-    key = (tuple(np.round(string_f0s, 4)), fs, voicing) + ((("loss2", loss2, tune2),) if (loss2 or tune2) else ())         + ((("mistune",) + mis,) if mis != (1.0, 0) else ())
+    # 鍵には音色の版と、既定の値の指紋(params.defaults_sig)も入れる。以前は入っておらず、params.TONE_VERSION などを
+    # 書き換えても(版 4〜6 は loss2・sym_tune2 が同じなので)前の版の共鳴弦を使い回した
+    from params import defaults_sig
+    key = (tuple(np.round(string_f0s, 4)), fs, voicing, int(p_t.tone), loss2, tune2, mis, defaults_sig())
     if key not in _BANK_CACHE:
         _BANK_CACHE[key] = build_bank(string_f0s, fs, voicing, loss2=loss2, tune2=tune2,
-                                      mistune=mis[0], mistune_seed=mis[1])
+                                      mistune=mis[0], mistune_seed=mis[1], tone=int(p_t.tone))
     bank = _BANK_CACHE[key]
     G = len(string_f0s)
     nb = (n + BLOCK - 1) // BLOCK
