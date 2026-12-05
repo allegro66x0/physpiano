@@ -1,6 +1,8 @@
 // 保存していない変更の印(store.dirty)。閉じる・新規・開くの前の確認と、タイトルの「*」がこれを見る
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EditorToEngine, EngineSocket, EngineToEditor } from "./engine/messages";
 import { newProject, upsertNotes } from "./model/project";
+import { setTempoAt } from "./model/timeline";
 import type { Note } from "./model/types";
 
 // テストは node で動くので、store が読み書きする localStorage を中身だけの物で置く
@@ -67,5 +69,354 @@ describe("保存していない変更", () => {
     s.apply(upsertNotes(s.project, [note("a", 0)]));
     s.replaceProject({ ...newProject("opened"), notes: [note("x", 1)] }, "opened.json");
     expect(s.dirty).toBe(false);
+  });
+});
+
+describe("A / B と元に戻す", () => {
+  const withGain = (p: ReturnType<typeof newProject>, gain_db: number) => ({ ...p, instrument: { ...p.instrument, gain_db } });
+
+  it("A / B の切り替えは元に戻せ、戻すと表示(A / B)と設定がそろう", async () => {
+    const s = await makeStore();
+    const a = s.project.instrument;
+    s.switchSlot("B");
+    s.apply(withGain(s.project, -6)); // B を変える
+    const b = s.project.instrument;
+    s.switchSlot("A");
+    expect(s.slot).toBe("A");
+    expect(s.project.instrument).toBe(a);
+    s.undo(); // A へ切り替えたのを戻す
+    expect(s.slot).toBe("B");
+    expect(s.project.instrument).toBe(b);
+    s.undo(); // B の変更
+    s.undo(); // B へ切り替えたの
+    expect(s.slot).toBe("A");
+    expect(s.project.instrument).toBe(a);
+    // もう一度 B へ: 最初に B にしたときと同じく A の写しから(戻した B の変更は混ざらない)
+    s.switchSlot("B");
+    expect(s.project.instrument).toBe(a);
+    s.switchSlot("A");
+    expect(s.project.instrument).toBe(a);
+  });
+
+  it("やり直すと、切り替えたあとの A / B に戻る", async () => {
+    const s = await makeStore();
+    s.switchSlot("B");
+    s.apply(withGain(s.project, -6));
+    s.switchSlot("A");
+    s.undo();
+    s.undo();
+    s.redo();
+    s.redo();
+    expect(s.slot).toBe("A");
+    s.switchSlot("B");
+    expect(s.project.instrument.gain_db).toBe(-6);
+  });
+
+  it("もう片方に写したのは元に戻せる", async () => {
+    const s = await makeStore();
+    s.switchSlot("B");
+    s.apply(withGain(s.project, -6));
+    s.switchSlot("A");
+    s.copySlot(); // A を B に写す(B の -6 dB は消える)
+    s.undo(); // 写したのを戻す
+    expect(s.slot).toBe("A");
+    s.switchSlot("B");
+    expect(s.project.instrument.gain_db).toBe(-6);
+  });
+
+  it("写すのはプロジェクトを変えないので、保存していない変更にはしない", async () => {
+    const s = await makeStore();
+    s.copySlot();
+    expect(s.dirty).toBe(false);
+  });
+});
+
+describe("下の帯の読み出し(マウスの下のもの)", () => {
+  it("変わっても画面全体には知らせず(全部を描き直さない)、読み出しの欄にだけ知らせる", async () => {
+    const s = await makeStore();
+    let all = 0;
+    let read = 0;
+    s.subscribe(() => all++);
+    s.subscribeReadout(() => read++);
+    const v0 = s.getReadoutVersion();
+    s.setReadout("C4 · 261.63 Hz");
+    s.setReadout("C4 · 261.63 Hz"); // 同じなら知らせない
+    s.setReadout("D4 · 293.66 Hz");
+    expect(all).toBe(0);
+    expect(read).toBe(2);
+    expect(s.getReadoutVersion()).toBe(v0 + 2);
+    expect(s.readout).toBe("D4 · 293.66 Hz");
+  });
+});
+
+describe("DAW の窓の中(host=link)の New・Open・Save", () => {
+  async function makeLinkStore() {
+    const { EditorStore } = await import("./store");
+    return new EditorStore({ forceMock: true, port: null, token: null, inLink: true }, { ...newProject("track-1"), notes: [note("a", 0)] });
+  }
+
+  it("Open: このトラック(プロジェクトの id はそのまま)に読み込み、元に戻せる", async () => {
+    const s = await makeLinkStore();
+    const before = s.project;
+    s.switchSlot("B");
+    s.openDocument({ ...newProject("other-id"), notes: [note("x", 2)] }, "song.json");
+    expect(s.project.id).toBe("track-1"); // DAW のトラックとエンジンのプロジェクトの対応を崩さない
+    expect(s.project.notes.map((n) => n.id)).toEqual(["x"]);
+    expect(s.slot).toBe("A");
+    s.undo();
+    expect(s.slot).toBe("B");
+    s.undo();
+    expect(s.project).toBe(before);
+  });
+
+  it("New: このトラックを新しくし(id はそのまま)、元に戻せる", async () => {
+    const s = await makeLinkStore();
+    const before = s.project;
+    s.newDocument();
+    expect(s.project.id).toBe("track-1");
+    expect(s.project.notes).toEqual([]);
+    s.undo();
+    expect(s.project).toBe(before);
+  });
+
+  it("Save(Ctrl+S)はファイルに書かず、DAW のソングに保存されると知らせる", async () => {
+    const s = await makeLinkStore();
+    const { saveProjectFile } = await import("./ui/files");
+    await saveProjectFile(s); // ブラウザのファイルの読み書きには触らない(node では window がないので、触ると落ちる)
+    expect(s.log[s.log.length - 1].text).toMatch(/DAW のソング/);
+  });
+
+  it("ブラウザでは今までどおり: Open は置き換えて履歴を消し、ファイルの id を使う", async () => {
+    const s = await makeStore();
+    s.apply(upsertNotes(s.project, [note("a", 0)]));
+    s.openDocument({ ...newProject("opened"), notes: [note("x", 1)] }, "opened.json");
+    expect(s.project.id).toBe("opened");
+    expect(s.history.canUndo).toBe(false);
+    expect(s.fileName).toBe("opened.json");
+    s.newDocument();
+    expect(s.project.id).not.toBe("opened");
+    expect(s.history.canUndo).toBe(false);
+  });
+});
+
+describe("仕込み表(TOML)が読めないとき", () => {
+  // "61-50" はセントではなく範囲の書き方で、下端が上端より大きいので読めない(§8.13)
+  const bad = 'name = "mine"\nprep = [\n  { keys = "C4", object = "rubber" },\n  { keys = "61-50", object = "bolt" },\n]\n';
+  const good = 'prep = [\n  { keys = "D4", object = "felt" },\n]\n';
+
+  it("編集しても元のテキストを上書きしない(編集を止めて知らせる)", async () => {
+    const s = await makeStore();
+    s.apply({ ...s.project, preparations: { toml: bad, file: "bad.toml" } });
+    const doc = s.prepDoc;
+    expect(doc.error).toBeTruthy();
+    s.applyPrepDoc({ ...doc, items: [...doc.items, { id: "x", key: 62, cents: 0, object: "rubber", strings: "all", params: {} }] });
+    expect(s.project.preparations).toEqual({ toml: bad, file: "bad.toml" });
+    s.applyPrepDoc({ ...doc, name: "renamed" });
+    expect(s.project.preparations?.toml).toBe(bad);
+    expect(s.log[s.log.length - 1].level).toBe("error");
+  });
+
+  it("読めない表を読み込んだら、元のテキストのまま入れる(エンジンが読めないところを知らせる)", async () => {
+    const s = await makeStore();
+    s.loadPrepToml(bad, "bad.toml");
+    expect(s.project.preparations).toEqual({ toml: bad, file: "bad.toml" });
+    expect(s.prepDoc.error).toBeTruthy();
+  });
+
+  it("読めないときも、別の表の読み込みと None はできる", async () => {
+    const s = await makeStore();
+    s.loadPrepToml(bad, "bad.toml");
+    s.loadPrepToml(good, "good.toml");
+    expect(s.prepDoc.error).toBeUndefined();
+    expect(s.prepDoc.items.map((it) => it.key)).toEqual([62]);
+    expect(s.project.preparations?.file).toBe("good.toml");
+    s.loadPrepToml(bad, "bad.toml");
+    s.loadPrepToml(null);
+    expect(s.project.preparations).toBeNull();
+  });
+
+  it("読める表は今までどおり編集できる", async () => {
+    const s = await makeStore();
+    s.loadPrepToml(good, "good.toml");
+    const doc = s.prepDoc;
+    s.applyPrepDoc({ ...doc, items: [...doc.items, { id: "x", key: 64, cents: 0, object: "rubber", strings: "all", params: {} }] });
+    expect(s.prepDoc.items.map((it) => it.key).sort()).toEqual([62, 64]);
+  });
+});
+
+/** 手で動かすエンジンへのつなぎ口 */
+class FakeSocket implements EngineSocket {
+  onopen: (() => void) | null = null;
+  onmessage: ((msg: EngineToEditor) => void) | null = null;
+  onclose: (() => void) | null = null;
+  sent: EditorToEngine[] = [];
+  send(msg: EditorToEngine) {
+    this.sent.push(msg);
+  }
+  close() {
+    this.onclose?.();
+  }
+}
+
+async function makeConnectedStore() {
+  const { EditorStore } = await import("./store");
+  const sockets: FakeSocket[] = [];
+  const s = new EditorStore({ forceMock: false, port: "47110", token: "t" }, newProject("p1"), {
+    connect: () => {
+      const k = new FakeSocket();
+      sockets.push(k);
+      return k;
+    },
+  });
+  s.client.start();
+  const k = sockets[0];
+  k.onopen!();
+  k.onmessage!({ type: "hello.ok", engine_version: "0.4.0", protocol: 1, project_id: "p1", sample_rate: 48000 });
+  return { s, sockets, k };
+}
+
+describe("エンジンとの接続が切れたとき", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("再生中に切れたら、再生中の表示をやめる", async () => {
+    const { s, k } = await makeConnectedStore();
+    k.onmessage!({ type: "transport", beat: 4, playing: true, engine_time: 10, latency_s: 0.05 });
+    expect(s.playing).toBe(true);
+    k.close();
+    expect(s.conn).toBe("disconnected");
+    expect(s.playing).toBe(false);
+    s.dispose();
+  });
+
+  it("DAW の再生位置も、切れたら消す", async () => {
+    const { s, k } = await makeConnectedStore();
+    k.onmessage!({ type: "host", playing: true, ppq: 8, bpm: 120, sample_rate: 48000 });
+    expect(s.hostPlaying).toBe(true);
+    k.close();
+    expect(s.hostPlaying).toBe(false);
+    expect(s.playing).toBe(false);
+    s.dispose();
+  });
+
+  it("書き出しの途中で切れたら、書き出しは失敗にする", async () => {
+    const { s, k } = await makeConnectedStore();
+    s.exportWav();
+    expect(s.exportState?.error).toBeUndefined();
+    k.close();
+    expect(s.exportState?.error).toBeTruthy();
+    s.dispose();
+  });
+
+  it("つなぎ直しの失敗を 1 秒ごとにログに積まない(同じ知らせは 1 回)", async () => {
+    const { s, sockets, k } = await makeConnectedStore();
+    k.close();
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      sockets[sockets.length - 1].close();
+    }
+    const same = s.log.filter((l) => l.text === s.log[s.log.length - 1].text);
+    expect(same).toHaveLength(1);
+    s.dispose();
+  });
+});
+
+/** 元に戻せる段の数(全部戻して数え、また全部やり直す) */
+function countUndo(s: { undo(): void; redo(): void; history: { canUndo: boolean; canRedo: boolean } }): number {
+  let n = 0;
+  while (s.history.canUndo) {
+    s.undo();
+    n++;
+  }
+  while (s.history.canRedo) s.redo();
+  return n;
+}
+
+describe("ドラッグの途中の元に戻す・数値欄の確定", () => {
+  it("ドラッグの途中で元に戻すと、ドラッグはそこで終わる(そのあとの動きで履歴を積まない・上書きしない)", async () => {
+    const s = await makeStore();
+    s.apply(upsertNotes(s.project, [note("a", 0)]));
+    const base = s.project;
+    s.beginGesture(); // 音符をつかんだ
+    s.apply(upsertNotes(base, [{ ...note("a", 0), beat: 1 }]));
+    s.undo(); // ドラッグの途中で Ctrl+Z
+    expect(s.project).toBe(base);
+    // まだ離していない: ドラッグはつかんだときの版から計算し続ける
+    for (let i = 2; i < 30; i++) s.apply(upsertNotes(base, [{ ...note("a", 0), beat: i }]));
+    s.endGesture();
+    expect(s.project).toBe(base);
+    expect(countUndo(s)).toBe(1); // 音符を足した 1 段だけ
+    s.redo(); // 戻したドラッグ(途中まで)はやり直せる
+    expect(s.project.notes[0].beat).toBe(1);
+  });
+
+  it("ドラッグの途中でやり直すを押しても、残りの動きで履歴を積まない", async () => {
+    const s = await makeStore();
+    const base = s.project;
+    s.beginGesture();
+    s.apply(upsertNotes(base, [note("a", 0)]));
+    s.redo();
+    for (let i = 1; i < 10; i++) s.apply(upsertNotes(base, [{ ...note("a", 0), len: i }]));
+    s.endGesture();
+    expect(s.project.notes).toEqual([note("a", 0)]);
+    expect(countUndo(s)).toBe(1);
+  });
+
+  it("ドラッグの途中で数値欄を確定しても、ドラッグに上書きされない(ドラッグの前の 1 段として積む)", async () => {
+    const s = await makeStore();
+    const base = s.project;
+    s.beginGesture(); // 何もないところを押して音符を置いた(押したときに入力欄の確定が来る)
+    s.apply(upsertNotes(base, [note("a", 0)]));
+    s.commit((p) => setTempoAt(p, 0, 90));
+    // ドラッグはつかんだときの版(テンポを変える前)から長さを計算する
+    s.apply(upsertNotes(base, [{ ...note("a", 0), len: 3 }]));
+    s.endGesture();
+    expect(s.tempo.bpmAt(0)).toBe(90);
+    expect(s.project.notes).toEqual([{ ...note("a", 0), len: 3 }]);
+    s.undo(); // ドラッグ(音符)だけ戻る
+    expect(s.project.notes).toEqual([]);
+    expect(s.tempo.bpmAt(0)).toBe(90);
+    s.undo(); // テンポが戻る
+    expect(s.tempo.bpmAt(0)).toBe(120);
+    expect(s.history.canUndo).toBe(false);
+  });
+
+  it("数値欄の確定はドラッグの外なら 1 段。同じ値をもう一度確定しても積まない", async () => {
+    const s = await makeStore();
+    s.commit((p) => setTempoAt(p, 0, 100));
+    s.commit((p) => setTempoAt(p, 0, 100));
+    expect(s.tempo.bpmAt(0)).toBe(100);
+    expect(countUndo(s)).toBe(1);
+  });
+
+  it("選んだ音符の強さ・セントの欄は、同じ値なら積まない", async () => {
+    const s = await makeStore();
+    s.apply(upsertNotes(s.project, [note("a", 0)]));
+    s.setSelection(["a"]);
+    s.setSelectedVelocity(80); // 今と同じ
+    s.setSelectedCents(0);
+    expect(countUndo(s)).toBe(1);
+    s.setSelectedVelocity(90, ["a"]); // 欄に出していた音符(数え直しで選択は外れている)
+    expect(s.project.notes[0].vel).toBe(90);
+    expect(countUndo(s)).toBe(2);
+  });
+
+  it("ドラッグの途中でプロジェクトが置き換わったら(エンジンからの読み込みなど)、ドラッグの残りは捨てる", async () => {
+    const s = await makeStore();
+    const base = s.project;
+    s.beginGesture();
+    s.apply(upsertNotes(base, [note("a", 0)]));
+    const loaded = { ...newProject("daw"), notes: [note("x", 4)] };
+    s.replaceProject(loaded, "daw.json");
+    for (let i = 1; i < 10; i++) s.apply(upsertNotes(base, [{ ...note("a", 0), len: i }]));
+    s.endGesture();
+    expect(s.project).toBe(loaded);
+    expect(s.history.canUndo).toBe(false);
+    // 離したあとの編集はふつうに積む
+    s.beginGesture();
+    s.apply(upsertNotes(s.project, [note("b", 8)]));
+    s.endGesture();
+    expect(s.project.notes.map((n) => n.id)).toEqual(["x", "b"]);
+    expect(countUndo(s)).toBe(1);
   });
 });

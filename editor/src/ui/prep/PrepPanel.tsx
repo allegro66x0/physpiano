@@ -78,6 +78,15 @@ function KindGlyph({ kind }: { kind: PrepKind }) {
   );
 }
 
+/**
+ * スライダーのドラッグを 1 段にする。指を離したのがスライダーの外でも終える(スライダーの onPointerUp だけだと、
+ * 外で離したときに操作が開いたまま残り、そのあとの編集が同じ段にまとまってしまう。InstrumentPanel と同じ)
+ */
+function sliderGesture(start: () => void, end: () => void): void {
+  start();
+  window.addEventListener("pointerup", end, { once: true });
+}
+
 function updateItem(store: EditorStore, id: string, f: (it: PrepItem) => PrepItem): void {
   const doc = store.prepDoc;
   store.applyPrepDoc({ ...doc, items: doc.items.map((it) => (it.id === id ? f(it) : it)) });
@@ -90,8 +99,8 @@ function Library({ store }: { store: EditorStore }) {
   const curFile = store.project.preparations?.file ?? null;
   const load = (t: TableEntry | null) => {
     store.setPrepSel(null);
-    if (!t) store.applyPrepDoc({ ...doc, name: "", description: "", category: "", summary: "", presets: {}, items: [] });
-    else store.applyPrepDoc(parsePrepDoc(t.toml), t.file);
+    // いまの表が読めなくても、None と別の表は選べる(編集ではなく置き換え)
+    store.loadPrepToml(t ? t.toml : null, t?.file);
   };
   return (
     <div className="prep-lib">
@@ -142,8 +151,7 @@ function ParamRow({ p, value, base, onChange, onReset, onStart, onEnd }: {
         min={0}
         max={1000}
         value={Math.round(toN(p, value) * 1000)}
-        onPointerDown={onStart}
-        onPointerUp={onEnd}
+        onPointerDown={() => sliderGesture(onStart, onEnd)}
         onChange={(e) => onChange(+fromN(p, Number(e.target.value) / 1000).toPrecision(4))}
       />
       <span className="v">{u.fmt(value)}</span>
@@ -213,8 +221,7 @@ function Inspector({ store, ctl }: { store: EditorStore; ctl: PrepController | n
           min={10}
           max={990}
           value={Math.round((r?.pos ?? 0.3) * 1000)}
-          onPointerDown={() => store.beginGesture()}
-          onPointerUp={() => store.endGesture()}
+          onPointerDown={() => sliderGesture(() => store.beginGesture(), () => store.endGesture())}
           onChange={(e) => updateItem(store, it.id, (x) => ({ ...x, pos: Number(e.target.value) / 1000 }))}
         />
         <span className="v">{(r?.pos ?? 0).toFixed(3)}</span>
@@ -268,7 +275,10 @@ function PrepBar({ store }: { store: EditorStore }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const doc = store.prepDoc;
   const save = () => {
-    const blob = new Blob([serializePrepDoc(doc)], { type: "application/toml" });
+    // 読めない表は、画面が読めたところだけを書くと中身が消えるので、元のテキストのまま書き出す
+    const raw = store.project.preparations?.toml;
+    const text = doc.error && raw !== undefined ? raw : serializePrepDoc(doc);
+    const blob = new Blob([text], { type: "application/toml" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = store.project.preparations?.file ?? `${doc.name || "preparation"}.toml`;
@@ -296,7 +306,7 @@ function PrepBar({ store }: { store: EditorStore }) {
           e.target.value = "";
           if (!f) return;
           store.setPrepSel(null);
-          store.applyPrepDoc(parsePrepDoc(await f.text()), f.name);
+          store.loadPrepToml(await f.text(), f.name);
         }}
       />
     </div>

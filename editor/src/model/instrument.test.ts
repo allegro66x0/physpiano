@@ -1,9 +1,24 @@
 import { describe, expect, it } from "vitest";
 import {
-  applySlot, choiceValue, defaultInstrument, isDefault, numValue, resetItem, setChoice, setNum, setPreparations, setVoicing,
-  slotOf, voicingAt,
+  applySlot, choiceValue, defaultInstrument, freq12, isDefault, nStrings, numValue, resetItem, setChoice, setNum, setPreparations,
+  setVoicing, slotOf, stringCents, voicingAt,
 } from "./instrument";
+import { stringCount } from "./prepDoc";
 import { newProject } from "./project";
+
+describe("弦の本数(楽器のタブの図)", () => {
+  it("エンジン(params.n_strings_for: 40 Hz 未満 1 本、90 Hz 未満 2 本、それより上 3 本)と同じ", () => {
+    expect(nStrings(27)).toBe(1); // D#1 38.9 Hz
+    expect(nStrings(28)).toBe(2); // E1 41.2 Hz
+    expect(nStrings(41)).toBe(2); // F2 87.3 Hz
+    expect(nStrings(42)).toBe(3); // F#2 92.5 Hz(以前は 2 本で描いていた)
+    expect(nStrings(43)).toBe(3); // G2 98.0 Hz(同上)
+    expect(nStrings(44)).toBe(3);
+    // PREP のタブ(stringCount)と全部の鍵で同じ
+    for (let k = 21; k <= 108; k++) expect(nStrings(k), `鍵 ${k}`).toBe(stringCount(freq12(k)));
+    expect(stringCents(42, 1, 0)).toHaveLength(3);
+  });
+});
 
 describe("楽器の設定(model/instrument.ts)", () => {
   it("省いた項目は既定値として読む", () => {

@@ -14,10 +14,12 @@ class FakeSocket implements EngineSocket {
   onmessage: ((msg: EngineToEditor) => void) | null = null;
   onclose: (() => void) | null = null;
   sent: EditorToEngine[] = [];
+  closed = false;
   send(msg: EditorToEngine) {
     this.sent.push(msg);
   }
   close() {
+    this.closed = true;
     this.onclose?.();
   }
   recv(msg: EngineToEditor) {
@@ -25,7 +27,7 @@ class FakeSocket implements EngineSocket {
   }
 }
 
-function setup(opts: { fallback?: () => EngineSocket } = {}) {
+function setup(opts: { fallback?: () => EngineSocket; probe?: () => Promise<boolean> } = {}) {
   const sockets: FakeSocket[] = [];
   let project: Project = newProject("p1");
   const events: ClientEvent[] = [];
@@ -37,6 +39,7 @@ function setup(opts: { fallback?: () => EngineSocket } = {}) {
     },
     mock: false,
     fallback: opts.fallback,
+    probe: opts.probe,
     getProject: () => project,
     onEvent: (e) => events.push(e),
   });
@@ -153,6 +156,55 @@ describe("EngineClient(§4)", () => {
     expect(s2.sent[1]).toMatchObject({ type: "project.set", rev: 2 });
   });
 
+  it("つなぎ直しが続けて失敗し、エンジンの HTTP は答える(token を断られている)なら、つなぎ直すのをやめて読み込み直しを促す", async () => {
+    let probes = 0;
+    const t = setup({ probe: async () => (probes++, true) });
+    t.client.start();
+    t.sockets[0].onopen!();
+    t.sockets[0].recv(helloOk);
+    t.sockets[0].close(); // エンジンが落ちた
+    // 起動し直したエンジンは新しい token なので、つなぎ口は開かずに切れる
+    for (let i = 0; i < 10; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      t.sockets[t.sockets.length - 1].close();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(probes).toBeGreaterThan(0);
+    expect(t.client.rejected).toBe(true);
+    expect(t.client.state).toBe("disconnected");
+    const n = t.sockets.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.sockets).toHaveLength(n); // 同じ失敗を繰り返さない
+    const last = t.events.filter((e) => e.type === "conn").pop();
+    expect(last && last.type === "conn" && last.detail).toMatch(/読み込み直/);
+  });
+
+  it("エンジンが答えないあいだは、つなぎ直しを続ける(続けて失敗したら間をあける)", async () => {
+    const t = setup({ probe: async () => false });
+    t.client.start();
+    t.sockets[0].onopen!();
+    t.sockets[0].recv(helloOk);
+    t.sockets[0].close();
+    for (let i = 0; i < 10; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      t.sockets[t.sockets.length - 1].close();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.client.rejected).toBe(false);
+    expect(t.sockets).toHaveLength(11);
+    // 10 回続けて失敗したら 5 秒おき
+    const n = t.sockets.length;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(t.sockets).toHaveLength(n);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.sockets).toHaveLength(n + 1);
+    // エンジンが戻れば、ふつうにつながる
+    const s = t.sockets[n];
+    s.onopen!();
+    s.recv(helloOk);
+    expect(t.client.state).toBe("connected");
+  });
+
   it("project.load で置き換え、rev をそこから続ける", () => {
     const t = setup();
     const loads: Project[] = [];
@@ -183,6 +235,80 @@ describe("EngineClient(§4)", () => {
     expect(t.client.state).toBe("mock");
     mockSock.onopen!();
     expect(mockSock.sent[0].type).toBe("hello");
+  });
+
+  it("モックに替えたあとも裏で本物のエンジンを探し、つながったら切り替える", async () => {
+    const mockSock = new FakeSocket();
+    const t = setup({ fallback: () => mockSock });
+    t.client.start();
+    t.sockets[0].close(); // エンジンがまだいない
+    mockSock.onopen!();
+    mockSock.recv(helloOk);
+    expect(t.client.state).toBe("mock");
+    const revMock = t.client.rev;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(t.sockets).toHaveLength(2); // 本物を探す
+    t.sockets[1].close(); // まだいない
+    expect(t.client.mock).toBe(true);
+    await vi.advanceTimersByTimeAsync(3000); // 探す間は少しずつあける
+    expect(t.sockets).toHaveLength(3);
+    const real = t.sockets[2];
+    real.onopen!(); // エンジンが起動した
+    expect(mockSock.closed).toBe(true);
+    expect(t.client.mock).toBe(false);
+    expect(real.sent[0].type).toBe("hello");
+    real.recv(helloOk);
+    expect(t.client.state).toBe("connected");
+    expect(real.sent[1]).toMatchObject({ type: "project.set", rev: revMock + 1 });
+    // 切り替えたあとは本物として扱う(切れたら本物につなぎ直す。モックには戻らない)
+    real.close();
+    expect(t.client.state).toBe("disconnected");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.sockets).toHaveLength(4);
+  });
+
+  it("はじめからモック(?mock=1)なら本物を探さない", async () => {
+    let made = 0;
+    const client = new EngineClient({
+      connect: () => (made++, new FakeSocket()),
+      mock: true,
+      getProject: () => newProject("m"),
+      onEvent: () => {},
+    });
+    client.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(made).toBe(1);
+    client.dispose();
+  });
+
+  it("モックの間、本物に断られる(エンジンは動いている)なら探すのをやめ、読み込み直しを促す", async () => {
+    const mockSock = new FakeSocket();
+    const t = setup({ fallback: () => mockSock, probe: async () => true });
+    t.client.start();
+    t.sockets[0].close();
+    mockSock.onopen!();
+    mockSock.recv(helloOk);
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      t.sockets[t.sockets.length - 1].close();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.client.rejected).toBe(true);
+    expect(t.client.mock).toBe(true); // モックはそのまま使える
+    const n = t.sockets.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.sockets).toHaveLength(n);
+    expect(mockSock.closed).toBe(false);
+  });
+
+  it("dispose したら探すのもやめる", async () => {
+    const mockSock = new FakeSocket();
+    const t = setup({ fallback: () => mockSock });
+    t.client.start();
+    t.sockets[0].close();
+    t.client.dispose();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.sockets).toHaveLength(1);
   });
 
   it("error: replaced のあとはつなぎ直さない", () => {
