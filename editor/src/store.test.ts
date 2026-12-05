@@ -258,15 +258,16 @@ class FakeSocket implements EngineSocket {
   }
 }
 
-async function makeConnectedStore() {
+async function makeConnectedStore(opts: { probe?: () => Promise<boolean>; inLink?: boolean } = {}) {
   const { EditorStore } = await import("./store");
   const sockets: FakeSocket[] = [];
-  const s = new EditorStore({ forceMock: false, port: "47110", token: "t" }, newProject("p1"), {
+  const s = new EditorStore({ forceMock: false, port: "47110", token: "t", inLink: opts.inLink }, newProject("p1"), {
     connect: () => {
       const k = new FakeSocket();
       sockets.push(k);
       return k;
     },
+    probe: opts.probe,
   });
   s.client.start();
   const k = sockets[0];
@@ -317,6 +318,39 @@ describe("エンジンとの接続が切れたとき", () => {
     }
     const same = s.log.filter((l) => l.text === s.log[s.log.length - 1].text);
     expect(same).toHaveLength(1);
+    s.dispose();
+  });
+
+  /** 切れて、起動し直したエンジン(新しい token)に断られ続ける */
+  async function restartedEngine(sockets: FakeSocket[], k: FakeSocket) {
+    k.close();
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      sockets[sockets.length - 1].close();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  it("エンジンが起動し直して断られたら、読み込み直しではなく、新しい URL で開き直すよう案内する", async () => {
+    // エンジンは古い token の / に 403 の使い方のページを返す(token を渡さない)ので、読み込み直しても戻れない
+    const { s, sockets, k } = await makeConnectedStore({ probe: async () => true });
+    await restartedEngine(sockets, k);
+    expect(s.client.rejected).toBe(true);
+    const last = s.log[s.log.length - 1];
+    expect(last.level).toBe("error");
+    expect(last.text).toMatch(/BROWSER/);
+    expect(last.text).toMatch(/File → Save/);
+    expect(last.text).not.toMatch(/読み込み直してください/);
+    s.dispose();
+  });
+
+  it("DAW の窓の中では、Link が新しい URL で開き直すと知らせる", async () => {
+    const { s, sockets, k } = await makeConnectedStore({ probe: async () => true, inLink: true });
+    await restartedEngine(sockets, k);
+    const last = s.log[s.log.length - 1];
+    expect(last.level).toBe("error");
+    expect(last.text).toMatch(/自動で開き直します/);
+    expect(last.text).not.toMatch(/読み込み直してください/);
     s.dispose();
   });
 });

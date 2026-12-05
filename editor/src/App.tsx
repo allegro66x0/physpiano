@@ -100,18 +100,14 @@ function NumberField(props: { value: number | null; min: number; max: number; st
 function ConnBadge({ store }: { store: EditorStore }) {
   const s = store.conn;
   const daw = !!store.host && performance.now() / 1000 - store.hostAt < 5;
-  // エンジンに断られた(起動し直して token が変わった): 押すとページを読み込み直す(エンジンが新しい token の URL に送り直す)
-  const reload = store.client.rejected;
-  const label = reload ? "Reload" : s === "connected" ? (daw ? "Engine · DAW" : "Engine") : s === "mock" ? "Mock" : s === "connecting" ? "Connecting" : "Offline";
+  // エンジンに断られた(起動し直して token が変わった)。読み込み直しでは戻れない(エンジンは古い token に新しい token を
+  // 渡さない)ので押させない。開き直し方は title とログに出す
+  const rejected = store.client.rejected;
+  const label = rejected ? "Restarted" : s === "connected" ? (daw ? "Engine · DAW" : "Engine") : s === "mock" ? "Mock" : s === "connecting" ? "Connecting" : "Offline";
   const full = s === "connected" ? "エンジンに接続中" : s === "mock" ? "モック(偽のエンジン)" : s === "connecting" ? "接続しています" : "切れた";
   const st = store.status;
   return (
-    <span
-      className={`conn conn-${s}`}
-      title={`${full}${store.engineVersion ? ` ${store.engineVersion}` : ""}${store.connDetail ? ` — ${store.connDetail}` : ""}${reload ? "(押すと読み込み直す)" : ""}`}
-      onClick={reload ? () => location.reload() : undefined}
-      style={reload ? { cursor: "pointer" } : undefined}
-    >
+    <span className={`conn conn-${rejected ? "disconnected" : s}`} title={`${full}${store.engineVersion ? ` ${store.engineVersion}` : ""}${store.connDetail ? ` — ${store.connDetail}` : ""}`}>
       <span className="dot" />
       {label}
       <span className="eta" title="残りの仕事の数と、全部済むまでの見込み(eta_s)">

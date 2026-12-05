@@ -130,6 +130,15 @@ export function readConnectionFromUrl(search: string): Connection {
 }
 
 /**
+ * DAW の窓の中で断られたとき。Link は新しいエンジンにつなぐと、その URL(新しい token)で窓を開き直す
+ * (link/Source/PluginEditor.cpp の updateWeb: URL が変わったら読み直す)。そのとき、つながっていなかった間の編集は
+ * エンジンに届いていないので残らない(DAW のソングに保存されるのは、Link がエンジンから受け取った版)
+ */
+const REJECTED_IN_LINK =
+  "エンジンに接続を断られました(エンジンが起動し直して token が変わったなど)。Link が新しいエンジンにつなぐと、" +
+  "この窓は自動で開き直します(つながっていなかった間の編集は残りません)";
+
+/**
  * エンジンの HTTP が答えるか(つなぎ直しが続けて失敗するときに見る)。token なしの /ws はすぐ 403 を返すので軽い。
  * 画面が別のオリジン(開発サーバー)から開いていても読めるように no-cors にする(中身は見ない。答えたかどうかだけ)
  */
@@ -193,9 +202,14 @@ export class EditorStore {
   private lastGoodMeter = new MeterMap([{ bar: 1, num: 4, den: 4 }]);
 
   /**
-   * deps.connect: 本物のエンジンへのつなぎ口(テストで差し替える)。省くと WebSocket
+   * deps.connect: 本物のエンジンへのつなぎ口、deps.probe: エンジンの HTTP が答えるか(テストで差し替える)。
+   * connect を省くと WebSocket、probe を省くと connect も省いたときだけ HTTP で見る
    */
-  constructor(readonly connection: Connection, initial: Project = newProject(), deps: { connect?: () => EngineSocket } = {}) {
+  constructor(
+    readonly connection: Connection,
+    initial: Project = newProject(),
+    deps: { connect?: () => EngineSocket; probe?: () => Promise<boolean> } = {},
+  ) {
     const conn = connection;
     this.history = new History<EditorDoc>({ project: initial, slot: "A", otherSlot: null });
     this.savedRef = this.project;
@@ -206,7 +220,8 @@ export class EditorStore {
       connect: conn.forceMock ? mock : real,
       mock: conn.forceMock,
       fallback: conn.forceMock ? undefined : mock,
-      probe: deps.connect ? undefined : () => engineAnswers(port),
+      probe: deps.probe ?? (deps.connect ? undefined : () => engineAnswers(port)),
+      rejectedText: conn.inLink ? REJECTED_IN_LINK : `${REJECTED_TEXT}(保存していない変更は、先に File → Save で保存しておいてください)`,
       getProject: () => this.project,
       onEvent: (e) => {
         switch (e.type) {
@@ -214,7 +229,7 @@ export class EditorStore {
             this.conn = e.state;
             this.connDetail = e.detail ?? "";
             // つなぎ直しのたびに同じ知らせを積まない
-            if (e.detail && e.detail !== this.lastConnLog) this.addLog(e.detail === REJECTED_TEXT ? "error" : "info", e.detail);
+            if (e.detail && e.detail !== this.lastConnLog) this.addLog(this.client.rejected ? "error" : "info", e.detail);
             if (e.detail) this.lastConnLog = e.detail;
             if (e.state === "connected") this.lastConnLog = "";
             // 切れた・つなぎ直す(モックから本物に切り替えるときも)。モックの知らせ(つなぎ直しの断りなど)では止めない

@@ -5,7 +5,8 @@
 // - 切れたら 1 秒おきにつなぎ直し、hello と project.set を送り直す(rev は続きから)。10 回続けて失敗したら 5 秒おき。
 // - つなぎ直しが続けて失敗するときは、エンジンの HTTP が答えるかを見る(probe)。答えるのにつながらないのは、
 //   エンジンが起動し直して token が変わった(画面の URL の token では断られる)ので、同じ失敗を繰り返さずに止め、
-//   ページの読み込み直しを促す(読み込み直すと、エンジンが新しい token の URL に送り直す)。
+//   新しい URL で開き直すよう知らせる(エンジンは古い token の / に token を渡さないので、読み込み直しでは戻れない。
+//   DAW の窓の中は、Link が新しいエンジンの URL で開き直す)。
 // - project.load を受けたら置き換え、rev をその値から続ける。
 // - 最初の接続が一度も開かずに切れたら(エンジンがいない)、モックに切り替える。そのあとも裏で本物を探し、
 //   つながったら本物に切り替える(はじめからモック(?mock=1)なら探さない)。
@@ -61,6 +62,8 @@ export interface ClientOptions {
   fallback?: () => EngineSocket;
   /** エンジンの HTTP が答えるか(つなぎ直しが続けて失敗するとき、断られているのか、エンジンがいないのかを見分ける) */
   probe?: () => Promise<boolean>;
+  /** 断られたときの知らせ(省くと REJECTED_TEXT) */
+  rejectedText?: string;
   getProject: () => Project;
   onEvent: (e: ClientEvent) => void;
   sendDelayMs?: number;
@@ -72,8 +75,14 @@ const PROBE_AFTER = 3;
 /** 続けて何回失敗したら、つなぎ直しの間をあけるか */
 const SLOW_AFTER = 10;
 
+/**
+ * 断られたときの知らせ(画面が ClientOptions.rejectedText で置き換える)。
+ * 読み込み直しは勧めない: エンジンは古い token の / に 403 の使い方のページを返し、新しい token は渡さない
+ * (token が漏れないように)ので、このページを読み込み直しても戻れない
+ */
 export const REJECTED_TEXT =
-  "エンジンは動いていますが、接続を断られました(エンジンが起動し直して token が変わったため)。ページを読み込み直してください";
+  "エンジンに接続を断られました(エンジンが起動し直して token が変わったなど)。このページを読み込み直してもつながりません。" +
+  "エンジンが起動したときに表示した URL か、DAW の physpiano Link の BROWSER から開き直してください";
 
 export class EngineClient {
   /** 最後に送った(または project.load で受けた)rev */
@@ -231,7 +240,7 @@ export class EngineClient {
     this.rejected = true;
     this.realConnect = null;
     // 状態はモックのまま(モックは使い続けられる)。知らせだけ出す
-    this.setState(this.state, REJECTED_TEXT);
+    this.setState(this.state, this.opts.rejectedText ?? REJECTED_TEXT);
   }
 
   /** 見つけた本物に切り替える(モックの接続は閉じ、本物に hello から送り直す。rev は続きから) */
@@ -285,7 +294,7 @@ export class EngineClient {
     if (up) {
       this.rejected = true;
       this.stopped = true;
-      this.setState("disconnected", REJECTED_TEXT);
+      this.setState("disconnected", this.opts.rejectedText ?? REJECTED_TEXT);
       return;
     }
     schedule(`エンジンが見つかりません。${every}(エンジンを起動し直したときは、ページを読み込み直してください)`);

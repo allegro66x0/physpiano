@@ -156,7 +156,7 @@ describe("EngineClient(§4)", () => {
     expect(s2.sent[1]).toMatchObject({ type: "project.set", rev: 2 });
   });
 
-  it("つなぎ直しが続けて失敗し、エンジンの HTTP は答える(token を断られている)なら、つなぎ直すのをやめて読み込み直しを促す", async () => {
+  it("つなぎ直しが続けて失敗し、エンジンの HTTP は答える(token を断られている)なら、つなぎ直すのをやめて開き直しを促す", async () => {
     let probes = 0;
     const t = setup({ probe: async () => (probes++, true) });
     t.client.start();
@@ -176,7 +176,7 @@ describe("EngineClient(§4)", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(t.sockets).toHaveLength(n); // 同じ失敗を繰り返さない
     const last = t.events.filter((e) => e.type === "conn").pop();
-    expect(last && last.type === "conn" && last.detail).toMatch(/読み込み直/);
+    expect(last && last.type === "conn" && last.detail).toMatch(/開き直/);
   });
 
   it("エンジンが答えないあいだは、つなぎ直しを続ける(続けて失敗したら間をあける)", async () => {
