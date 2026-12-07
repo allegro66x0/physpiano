@@ -136,6 +136,21 @@ def test_meter_cases():
     assert bar_start_beats(m, [3]) == [7.0]
 
 
+def test_take_bar_of_beat():
+    """拍 → その拍のある小節(TAKE のファイル名・take の bar。§6.2)。bar_start_beats の逆で、小節の頭ちょうどはその小節"""
+    from engine.project import bar_of_beat
+    for case in load("tempo_cases.json")["meter_cases"]:
+        for bar, beat in case["bar_start_beats"]:
+            assert bar_of_beat(case["meter"], beat) == bar, (bar, beat)
+            assert bar_of_beat(case["meter"], beat + 0.25) == bar, (bar, beat)
+            if bar > 1:
+                assert bar_of_beat(case["meter"], beat - 0.001) == bar - 1, (bar, beat)
+    m = [{"bar": 1, "num": 4, "den": 4}, {"bar": 2, "num": 3, "den": 4}, {"bar": 2, "num": 6, "den": 8}]
+    assert [bar_of_beat(m, b) for b in (0.0, 3.99, 4.0, 6.9, 7.0, 100.0)] == [1, 1, 2, 2, 3, 34]
+    # 浮動小数で小節の頭よりわずかに手前になっても、その小節に数える
+    assert bar_of_beat([{"bar": 1, "num": 3, "den": 8}], 1.5 - 1e-12) == 2
+
+
 def test_overlap_cut():
     notes = [{"key": 60, "beat": 0.0, "len": 4.0}, {"key": 60, "beat": 1.5, "len": 1.0},
              {"key": 62, "beat": 0.0, "len": 4.0}, {"key": 60, "beat": 1.5, "len": 2.0},

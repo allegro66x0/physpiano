@@ -242,6 +242,7 @@ class Plan:
     engage: np.ndarray
     gate: np.ndarray
     sym_sig: tuple         # 共鳴弦の段までの入力(同じなら F_sym も同じ)
+    strings_end: int = 0   # 弦の音が終わるサンプル(いちばん遅い音の i0 + 弦を計算した長さ。ベンドで伸びる分も)。TAKE の余韻に使う
 
 
 def hold_keys(cp: Compiled, sf) -> list:
@@ -294,7 +295,8 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
         jobs.append(Job(cn, i0, hold_n, dur_n, td, f0r, key))
     # ベンドで下げると音が伸びる(bend_warp)。その分だけ長く取る
     stretch = 1.0 / bend_min_ratio(cp.bend)
-    n = max([jb.i0 + int(math.ceil(jb.dur_n * stretch)) + 2 for jb in jobs] + [0]) + int(1.0 * fs)
+    ends = [jb.i0 + int(math.ceil(jb.dur_n * stretch)) for jb in jobs]
+    n = max([e + 2 for e in ends] + [0]) + int(1.0 * fs)
     G = len(sf)
     nb = (n + perform.BLOCK - 1) // perform.BLOCK
     held = np.zeros((G, nb))
@@ -313,7 +315,7 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
     sym_sig = (fs, n, tuple((jb.key, jb.i0, jb.i0 + max(1, int(round(jb.cn.dur * fs)))) for jb in jobs),
                engage.tobytes(), gate.tobytes(),
                tuple(np.round(sf, 6)), tuple(np.round(cp.string_voicing, 6)), cp.resonance, cp.mistune, cp.bend)
-    return Plan(fs, n, jobs, engage, gate, sym_sig)
+    return Plan(fs, n, jobs, engage, gate, sym_sig, max(ends + [0]))
 
 
 # ----------------------------------------------------------------------------
@@ -579,6 +581,7 @@ class Renderer:
         self.cp: Compiled | None = None      # 計算中・計算済みの版
         self.rev = None
         self.final = None                    # (rev, ステレオ float32)。今の版の本番
+        self.final_end = None                # (rev, その版の Plan.strings_end)。final より先に置く(TAKE が余韻の長さに使う)
         self.buffer = None                   # 再生用のバッファ
         self.buffer_segs = []                # その区間ごとの状態 [(a, b, "final" | "draft" | "stale" | "empty")]
         self.buffer_cp = None                # その版の Compiled
@@ -677,6 +680,7 @@ class Renderer:
 
         if t_c is None and prev_audio is not None and all(jb.key in self.cache for jb in plan.jobs):
             # 音の変わらない変更(拍子・知らない項目など)・つなぎ直し: 前の本番がそのまま今の版の本番
+            self.final_end = (rev, plan.strings_end)
             self.final = (rev, prev_audio)
             self._prev = (cp, prev_audio)
             ctx.final = prev_audio
@@ -763,6 +767,7 @@ class Renderer:
         if self._stale(rev):
             return
         self._sym_cache = (plan.sym_sig, mixed.F_audio, mixed.F_sym, mixed.N, cp.board)
+        self.final_end = (rev, plan.strings_end)
         self.final = (rev, y)
         self._prev = (cp, y)
         ctx.final = y
