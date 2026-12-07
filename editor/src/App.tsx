@@ -10,7 +10,7 @@ import { InstrumentPanel } from "./ui/instrument/InstrumentPanel";
 import type { RollController } from "./ui/rollController";
 import { applyTheme, COVERAGE_LABELS, currentTheme, NOTE_LABELS, type Theme } from "./ui/colors";
 import { forgetSaveHandle, openProjectFile, saveProjectFile } from "./ui/files";
-import { FieldKeys, type FieldResult } from "./ui/numberField";
+import { FIELD_ATTR, FieldKeys, leaveFieldBeforePress, type FieldResult } from "./ui/numberField";
 
 function useStore(store: EditorStore): number {
   return useSyncExternalStore(store.subscribe, store.getVersion);
@@ -84,6 +84,7 @@ function NumberField(props: { value: number | null; min: number; max: number; st
       max={props.max}
       step={props.step ?? 1}
       style={{ width: props.width ?? 56 }}
+      {...{ [FIELD_ATTR]: "" }}
       onChange={(e) => setText(e.target.value)}
       onFocus={() => keys.current.focus()}
       onBlur={() => run(keys.current.blur(text, props.min, props.max))}
@@ -523,6 +524,9 @@ export function App({ store }: { store: EditorStore }) {
     window.addEventListener("keydown", onKey);
     const unlock = () => store.unlockAudio();
     window.addEventListener("pointerdown", unlock);
+    // 打ちかけの数の欄は、押した処理(譜面のドラッグの始まり)より先に出て確定する(capture で先に受ける)
+    const leaveField = (e: PointerEvent) => void leaveFieldBeforePress(document.activeElement as HTMLElement | null, e.target);
+    window.addEventListener("pointerdown", leaveField, { capture: true });
     // ドラッグの途中で元に戻したときの「離すまで捨てる」を、離したら必ず解く(ドラッグを終え損ねた部品があっても止まらない)
     const released = () => store.pointerReleased();
     window.addEventListener("pointerup", released);
@@ -537,6 +541,7 @@ export function App({ store }: { store: EditorStore }) {
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("pointerdown", leaveField, { capture: true });
       window.removeEventListener("pointerup", released);
       window.removeEventListener("pointercancel", released);
       window.removeEventListener("beforeunload", onUnload);

@@ -1,6 +1,35 @@
 // 数の欄(テンポ・拍子・強さ・セント)の確定の決まり。キーを押してから欄を出る(blur)までを、画面と同じ順に呼ぶ
 import { describe, expect, it } from "vitest";
-import { FieldKeys } from "./numberField";
+import { FIELD_ATTR, FieldKeys, leaveFieldBeforePress } from "./numberField";
+
+describe("打ちかけの欄から、ほかのところを押したとき", () => {
+  const field = (mark: boolean) => {
+    const el = {
+      blurred: 0,
+      blur() {
+        el.blurred++;
+      },
+      contains: (n: unknown) => n === el,
+      getAttribute: (name: string) => (mark && name === FIELD_ATTR ? "" : null),
+    };
+    return el;
+  };
+
+  it("押した処理(ドラッグの始まり)より先に欄を出る(確定が、ドラッグの前の 1 段になる)", () => {
+    const f = field(true);
+    expect(leaveFieldBeforePress(f, { canvas: true })).toBe(true);
+    expect(f.blurred).toBe(1);
+  });
+
+  it("欄そのものを押したとき・数の欄でないときは何もしない", () => {
+    const f = field(true);
+    expect(leaveFieldBeforePress(f, f)).toBe(false);
+    const other = field(false);
+    expect(leaveFieldBeforePress(other, {})).toBe(false);
+    expect(leaveFieldBeforePress(null, {})).toBe(false);
+    expect(f.blurred + other.blurred).toBe(0);
+  });
+});
 
 describe("数の欄の確定", () => {
   it("Escape は打った値を捨てる(続く blur で確定しない)", () => {

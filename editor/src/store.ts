@@ -422,8 +422,6 @@ export class EditorStore {
    * 戻した・読み込んだものも上書きしてしまう
    */
   private gestureCut = false;
-  /** ドラッグの途中に入った 1 回きりの変更(数値欄の確定)。ドラッグの残りの変更にも当て続ける(上書きされないように) */
-  private gestureCommits: ((p: Project) => Project)[] = [];
 
   /** 変更を積む(操作の途中なら置き換えるだけ) */
   apply(next: Project): void {
@@ -432,7 +430,6 @@ export class EditorStore {
   }
 
   private applyNow(next: Project): void {
-    if (this.history.inGesture) for (const f of this.gestureCommits) next = f(next);
     if (next === this.project) return;
     this.setDoc({ ...this.history.present, project: next });
   }
@@ -450,7 +447,10 @@ export class EditorStore {
 
   /**
    * 1 回きりの変更(ツールバー・下の帯の数値欄の確定)。f は今の版から次の版を作る(同じ値なら同じ版を返す)。
-   * ドラッグの途中なら(押した瞬間に入力欄の確定が来る)、ドラッグの前に入れた 1 段として積み、ドラッグの残りの変更にも当てる
+   * ふつうは押した瞬間(ドラッグが始まる前)に欄を出て確定する(App の leaveFieldBeforePress)ので、ドラッグはこれを含む版から
+   * 計算する。それでもドラッグの途中に来たら(ホイールの途中に Enter など)、ドラッグの前に入れた 1 段として積む。
+   * ドラッグがそのあと同じものを変えたら、ドラッグ(あとの操作)が勝つ(以前は確定をドラッグのたびに当て直していて、
+   * 同じ音符の強さ・同じテンポをドラッグで変えられず、離すまで欄の値に張り付いた)
    */
   commit(f: (p: Project) => Project): void {
     if (!this.history.inGesture) {
@@ -458,7 +458,6 @@ export class EditorStore {
       return;
     }
     const before = this.project;
-    this.gestureCommits.push(f);
     this.history.setOutside((d) => {
       const p = f(d.project);
       return p === d.project ? d : { ...d, project: p };
@@ -471,14 +470,12 @@ export class EditorStore {
   }
 
   beginGesture(): void {
-    if (!this.history.inGesture) this.gestureCommits = [];
     this.gestureCut = false;
     this.history.begin();
   }
 
   endGesture(): void {
     this.history.end();
-    this.gestureCommits = [];
     this.gestureCut = false;
     this.emit();
   }
@@ -487,7 +484,6 @@ export class EditorStore {
   private cutGesture(): void {
     if (!this.history.inGesture) return;
     this.history.end();
-    this.gestureCommits = [];
     this.gestureCut = true;
   }
 

@@ -4,6 +4,28 @@
 //   以前は blur でも確定していたので、Escape でも打った値が確定し(blur の時点では、打った値がまだ残っている)、
 //   Enter では 2 回確定して 2 段積まれ、Ctrl+Z を 1 回押しても何も起きないように見えた。
 
+/** 数の欄の印(打ちかけのまま、ほかのところを押したら、押した処理より先に欄を出る) */
+export const FIELD_ATTR = "data-commit-on-press";
+
+/** leaveFieldBeforePress が触るもの(画面では document.activeElement) */
+export interface FieldLike {
+  blur(): void;
+  contains(n: never): boolean;
+  getAttribute(name: string): string | null;
+}
+
+/**
+ * 打ちかけの数の欄から、ほかのところを押した: 押した処理(譜面のドラッグの始まり)より先に欄を出て確定する。
+ * window の pointerdown(capture)で呼ぶ。ふつうは押したあとの mousedown で欄を出るので、確定がドラッグの始まりより
+ * あとになり、ドラッグがつかんだときの版から計算して上書きした(欄の確定を消す)。先に出れば、確定はドラッグの前の 1 段になり、
+ * ドラッグはそれを含む版から計算する(同じものを変えればドラッグが勝つ)。欄を出たら true
+ */
+export function leaveFieldBeforePress(active: FieldLike | null, target: unknown): boolean {
+  if (!active || active.getAttribute(FIELD_ATTR) === null || active.contains(target as never)) return false;
+  active.blur();
+  return true;
+}
+
 /** 確定する値 / 元の値に戻す / 何もしない */
 export type FieldResult = { commit: number } | "revert" | null;
 

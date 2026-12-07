@@ -410,14 +410,47 @@ describe("ドラッグの途中の元に戻す・数値欄の確定", () => {
     expect(countUndo(s)).toBe(1);
   });
 
-  it("ドラッグの途中で数値欄を確定しても、ドラッグに上書きされない(ドラッグの前の 1 段として積む)", async () => {
+  it("数値欄を確定してからドラッグを始めれば(画面は押した瞬間に欄を出て確定する)、ドラッグに上書きされない", async () => {
     const s = await makeStore();
+    s.commit((p) => setTempoAt(p, 0, 90)); // 押した瞬間(ドラッグの前)に欄を出て確定
     const base = s.project;
-    s.beginGesture(); // 何もないところを押して音符を置いた(押したときに入力欄の確定が来る)
+    s.beginGesture();
     s.apply(upsertNotes(base, [note("a", 0)]));
-    s.commit((p) => setTempoAt(p, 0, 90));
-    // ドラッグはつかんだときの版(テンポを変える前)から長さを計算する
     s.apply(upsertNotes(base, [{ ...note("a", 0), len: 3 }]));
+    s.endGesture();
+    expect(s.tempo.bpmAt(0)).toBe(90);
+    expect(s.project.notes).toEqual([{ ...note("a", 0), len: 3 }]);
+    s.undo(); // ドラッグ(音符)だけ戻る
+    expect(s.project.notes).toEqual([]);
+    expect(s.tempo.bpmAt(0)).toBe(90);
+    s.undo();
+    expect(s.tempo.bpmAt(0)).toBe(120);
+  });
+
+  it("ドラッグの途中に確定が入り、ドラッグがあとから同じものを変えたら、ドラッグ(あとの操作)が勝つ", async () => {
+    const s = await makeStore();
+    s.apply(upsertNotes(s.project, [note("a", 0)]));
+    s.setSelection(["a"]);
+    const base = s.project;
+    s.beginGesture(); // 強さのレーンで a の棒をつかんだ
+    s.apply(upsertNotes(base, [{ ...note("a", 0), vel: 100 }]));
+    s.setSelectedVelocity(50, ["a"]); // 欄の確定が遅れて来た
+    s.apply(upsertNotes(base, [{ ...note("a", 0), vel: 110 }])); // ドラッグを続ける
+    expect(s.project.notes[0].vel).toBe(110);
+    s.endGesture();
+    expect(s.project.notes[0].vel).toBe(110);
+    s.undo(); // ドラッグが戻り、確定はドラッグの前の 1 段として残る
+    expect(s.project.notes[0].vel).toBe(50);
+    s.undo();
+    expect(s.project.notes[0].vel).toBe(80);
+  });
+
+  it("ドラッグの途中で数値欄を確定しても、今の版から計算する操作(ホイール・つまみ)には上書きされない(ドラッグの前の 1 段として積む)", async () => {
+    const s = await makeStore();
+    s.beginGesture();
+    s.apply(upsertNotes(s.project, [note("a", 0)]));
+    s.commit((p) => setTempoAt(p, 0, 90));
+    s.apply(upsertNotes(s.project, [{ ...note("a", 0), len: 3 }]));
     s.endGesture();
     expect(s.tempo.bpmAt(0)).toBe(90);
     expect(s.project.notes).toEqual([{ ...note("a", 0), len: 3 }]);
