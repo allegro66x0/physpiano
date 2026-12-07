@@ -189,9 +189,14 @@ class Engine(LinkMixin):
         return await handler(request)
 
     def _usage_page(self, status=200):
-        """token なし・違う token で画面(/・/mockups/)を開いたときの使い方。token は渡さない。"""
+        """token なし・違う token で画面(/・/mockups/)を開いたときの使い方。token は渡さない。
+        違う token(403)は、たいていエンジンが起動し直して token が変わったあと、前の画面を読み込み直したもの
+        (エディタは「読み込み直す」を勧める)。そのときは、開き直す場所が分かるように先に書く"""
+        restarted = ("この URL の token は、今動いているエンジンのものではない(エンジンが起動し直すと token が変わる)。\n"
+                     "下のどちらかから開き直す(このページを読み込み直しても戻らない)。\n\n") if status == 403 else ""
         return web.Response(status=status, content_type="text/plain", charset="utf-8", text=(
             f"physpiano engine {ENGINE_VERSION}\n\n"
+            + restarted +
             "エディタは token の付いた URL で開く:\n"
             "- エンジンを起動したときに表示される「画面: http://127.0.0.1:<port>/?port=…&token=…」\n"
             "- DAW では physpiano Link の窓(上の BROWSER のボタンで、ふつうのブラウザでも開ける)\n\n"

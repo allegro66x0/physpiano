@@ -689,6 +689,8 @@ async def _test_server():
                     body = await r.text()
                     assert r.status == (403 if "token=" in path else 200), (path, r.status)
                     assert "Location" not in r.headers and eng.token not in body, path
+                    # 違う token(エンジンが起動し直したあとに前の画面を読み込み直した)は、開き直す場所を案内する
+                    assert ("起動し直す" in body) == ("token=" in path) and "BROWSER" in body, (path, body)
             # token が正しければ、port がない・違うときは直した URL へ(ほかの項目は残す)。そろっていれば画面
             async with s.get(f"{base}/?token={eng.token}&host=link", allow_redirects=False) as r:
                 assert r.status == 302 and r.headers["Location"] == f"/?token={eng.token}&host=link&port={eng.port}"
