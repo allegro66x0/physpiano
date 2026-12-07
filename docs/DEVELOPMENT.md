@@ -71,6 +71,9 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | stretch_lab.py / tests_stretch.py | ストレッチ調律の測定・聴き比べ(`out/stretch/report.md`)/ 確認 |
 | prep_table.py | プリペアドピアノの仕込み表(TOML)→ 鍵ごとの `Prep`。`preps/` に例。確認は `python tests_prep_table.py` |
 | tests_speed.py | 高速化の前後で音が変わっていないことの確認と、前後の時間 |
+| tests_versions.py / golden/versions.json | 選べる版(響板 v8〜v1・音色の版 6〜1・弦の非線形 7 種、以前の既定の組)の音のゴールデン。保存したプロジェクトが指す版が前と同じ音で鳴ることを、エンジンの書き出しで 1 つずつ比べる(tests_golden.py と同じ数・同じ幅。版はすべて明示するので、既定を上げても変わらない。35 秒ほど)。**選べる版の音をわざと変えたら、聴いて確かめてから `python tests_versions.py --update`** |
+| tools/snapshot.py | 整理(音を変えないつもりの変更)の前後で、音がビット単位で同じかを見る。`python tools/snapshot.py save before` → 変更 → `python tools/snapshot.py compare before`(out/snapshot/ に書く。同じ PC で比べる。選べる版と候補の版を、エンジンの書き出し・試聴・下書き、響板の部品ごと、perform で。1 分ほど) |
+| tools/run_tests.py | テストをまとめて回す(CI と同じもの + CI に入っていないもの。`--ci`・`--editor`・名前で選ぶ)。出力は UTF-8、かかった時間つき |
 | bass_measure.py / bass_strings.py | 低音の倍音ごとの T60・倍音レベル・アタックの帯域の測り方 / 音色の版の聴き比べ(`out/bass_strings/`)と report.md |
 | tests_tone_version.py | 音色の版: 既定が版を足す前(3fe7ce3)とビット単位で同じこと、切り替え、版 2・3 の音程・単調な減衰・アタック |
 | tests_defaults.py / legacy_defaults.py | 今の既定(版 6・響板 v8・非線形 physical3・ストレッチ 1)の確認 / 以前の既定に戻す `pin()`(以前のコミットとビット単位で比べるテストが頭で呼ぶ) |
