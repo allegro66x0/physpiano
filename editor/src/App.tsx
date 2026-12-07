@@ -527,10 +527,13 @@ export function App({ store }: { store: EditorStore }) {
     // 打ちかけの数の欄は、押した処理(譜面のドラッグの始まり)より先に出て確定する(capture で先に受ける)
     const leaveField = (e: PointerEvent) => void leaveFieldBeforePress(document.activeElement as HTMLElement | null, e.target);
     window.addEventListener("pointerdown", leaveField, { capture: true });
-    // ドラッグの途中で元に戻したときの「離すまで捨てる」を、離したら必ず解く(ドラッグを終え損ねた部品があっても止まらない)
+    // ドラッグの途中で元に戻したときの「離すまで捨てる」を、離したら必ず解く(ドラッグを終え損ねた部品があっても止まらない)。
+    // 押したまま窓を離れる(Alt+Tab など)と pointerup が来ないことがあるので、窓を離れたときも解く
+    // (解かないと、次に押して離すまで Delete・貼り付けなどの編集が黙って捨てられる)
     const released = () => store.pointerReleased();
     window.addEventListener("pointerup", released);
     window.addEventListener("pointercancel", released);
+    window.addEventListener("blur", released);
     // 保存していない変更があれば、ページを閉じる・読み込み直す前に確かめる(DAW の窓の中では、保存は DAW のソングがするので聞かない)
     const onUnload = (e: BeforeUnloadEvent) => {
       if (!store.dirty || store.connection.inLink) return;
@@ -544,6 +547,7 @@ export function App({ store }: { store: EditorStore }) {
       window.removeEventListener("pointerdown", leaveField, { capture: true });
       window.removeEventListener("pointerup", released);
       window.removeEventListener("pointercancel", released);
+      window.removeEventListener("blur", released);
       window.removeEventListener("beforeunload", onUnload);
     };
   }, [store, roll, openFile]);

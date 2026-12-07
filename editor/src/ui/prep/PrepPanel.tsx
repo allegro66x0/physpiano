@@ -11,6 +11,7 @@ import {
 } from "../../model/prepDoc";
 import { rowStringOf } from "../../model/pitchGrid";
 import type { EditorStore } from "../../store";
+import { sliderGesture } from "../sliderGesture";
 import { PrepController } from "./prepController";
 
 function useStore(store: EditorStore): number {
@@ -76,15 +77,6 @@ function KindGlyph({ kind }: { kind: PrepKind }) {
       ) : null}
     </svg>
   );
-}
-
-/**
- * スライダーのドラッグを 1 段にする。指を離したのがスライダーの外でも終える(スライダーの onPointerUp だけだと、
- * 外で離したときに操作が開いたまま残り、そのあとの編集が同じ段にまとまってしまう。InstrumentPanel と同じ)
- */
-function sliderGesture(start: () => void, end: () => void): void {
-  start();
-  window.addEventListener("pointerup", end, { once: true });
 }
 
 function updateItem(store: EditorStore, id: string, f: (it: PrepItem) => PrepItem): void {

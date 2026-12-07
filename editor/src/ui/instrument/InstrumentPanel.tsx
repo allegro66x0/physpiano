@@ -9,6 +9,7 @@ import {
 } from "../../model/instrument";
 import type { Instrument, Project } from "../../model/types";
 import type { EditorStore } from "../../store";
+import { sliderGesture } from "../sliderGesture";
 import { InstrumentView } from "./instrumentView";
 
 function useStore(store: EditorStore): number {
@@ -241,11 +242,10 @@ function Detail({ store, open, onClose }: { store: EditorStore; open: boolean; o
                     max={r.max}
                     step={r.step}
                     value={Number(v)}
-                    onPointerDown={() => {
-                      // スライダーのドラッグは 1 段(指を離したのがスライダーの外でも終える)
-                      store.beginGesture();
-                      window.addEventListener("pointerup", () => store.endGesture(), { once: true });
-                    }}
+                    onPointerDown={() =>
+                      // スライダーのドラッグは 1 段(外で離しても・取り消されても終える)
+                      sliderGesture(() => store.beginGesture(), () => store.endGesture())
+                    }
                     onChange={(e) => store.apply(setDetail(store.project, r.id, Number(e.target.value)))}
                   />
                   <span className="v">{r.fmt!(Number(v))}</span>
