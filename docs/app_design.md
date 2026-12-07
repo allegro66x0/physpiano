@@ -192,7 +192,7 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 | `transport.stop` | — | |
 | `audition` | `key`, `cents`, `vel`, `len_s`, `final?` | 1 音の試聴(下書きの音ですぐ鳴らす)。同じ鍵の前の試聴は切る。再生中でも混ぜて鳴らす。`final: true` なら下書きではなく、その鍵の本物の弦(仕込み・整音・調律の狂い・tone・音律込み。共鳴弦・ソフトペダルなし)をその場で計算して鳴らす(§8.12)。計算はエンジンの試聴用のスレッドで 1 つずつ(final と下書きで別)して、その間も受信は止めない。順番を待つ間に要らなくなった試聴は計算しない。できたときに、同じ鍵の新しい試聴か `audition.stop` が来ていれば鳴らさない(`final` は別の鍵の新しい試聴でも鳴らさない) |
 | `audition.stop` | — | 試聴を全部止める(計算中の試聴も、できても鳴らさない) |
-| `export` | `req`, `start_beat`, `end_beat` | 本番の音が全部できるのを待って wav(32 bit float、正規化なし)を書く。場所はエンジンが決める |
+| `export` | `req`, `start_beat`, `end_beat`, `kind?` | 本番の音が全部できるのを待って wav(32 bit float、正規化なし)を書く。場所はエンジンが決める。`kind: "take"` なら DAW のトラックに置く用(§6.2。`end_beat` を省くと曲の終わり + 余韻まで) |
 | `link.host` | `playing`, `ppq`, `bpm`, `sample_rate`, `offline` | Link → エンジン(再生中は 50 ms ごと) |
 | `link.need` | `start_s`, `end_s` | Link → エンジン(バウンス中に、この区間の本番の音が要る) |
 | `link.state` | `project` | Link → エンジン(DAW がソングを読み直した。この版が勝つ) |
@@ -209,7 +209,7 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 | `transport` | `beat`, `playing`, `engine_time`, `latency_s` | スタンドアロン再生の位置(20 Hz)。画面は `engine_time` と `latency_s` で位置をなめらかに動かす |
 | `host` | `bpm`, `ppq`, `playing`, `sample_rate` | DAW の状態(画面に出す。テンポがずれていたら警告) |
 | `buffer` | `path`, `generation`, `sample_rate`, `frames` | Link 向け。共有バッファの場所 |
-| `export.progress` / `export.done` / `export.error` | `req`, `fraction` / `req`, `path` / `req`, `code`, `message` | |
+| `export.progress` / `export.done` / `export.error` | `req`, `fraction` / `req`, `path` / `req`, `code`, `message` | `kind: "take"` の `export.done` には `take`(§6.2 の TAKE の情報)も付ける |
 | `error` | `code`, `message`, `rev?`, `req?`, `path?` | `path` はプロジェクトの JSON Pointer(例 `/notes/3/key`) |
 
 ### 4.3 `status` の意味
@@ -329,7 +329,8 @@ Link の状態(7168〜):
 | 要求 | 中身 | 返事 |
 |---|---|---|
 | `POST /link/attach` | `{instance, project}`(project は DAW のソングに保存してあったもの。なければ null) | `{project_id, rev, buffer, generation, engine_version}`。project があればそれに置き換え(Link の版が勝つ。画面には `project.load`)、null なら今のプロジェクト(なければ新しく作る) |
-| `GET /link/status?instance=` | | `{project_id, rev, buffer, generation, sample_rate, editor, pending, eta_s, attached}`。Link は 0.5 秒ごとに読み、buffer が変われば開き直す |
+| `GET /link/status?instance=` | | `{project_id, rev, buffer, generation, sample_rate, editor, pending, eta_s, attached, take}`。Link は 0.5 秒ごとに読み、buffer が変われば開き直す。`take` は §6.2 |
+| `POST /link/take` | `{instance, name?, start_beat?, end_beat?}` | `{}`。TAKE を書き始める(§6.2)。書いている途中なら 409 `{"error": "busy"}` |
 | `GET /link/project` | | `{rev, project}`(最新。Link は rev が変わったら取り直して、DAW に保存する中身として持っておく) |
 | `POST /link/detach` | `{instance}` | `{}` |
 | `POST /app/show` | | `{}`(エディタの窓を前に出す。窓がなければ開く) |
@@ -381,6 +382,44 @@ Link の状態(7168〜):
   ページ → `window.__JUCE__.backend.emitEvent` → Link が親の HWND に WM_KEYDOWN/WM_CHAR/WM_KEYUP(VK_SPACE)を PostMessage
   すれば Studio Pro は再生・停止した(フォーカスを動かして SendInput は効かなかった)。ただ VST3 にはプラグインから DAW の
   再生位置を動かす取り決めがないので、DAW は自分の位置から鳴り、エディタで選んだ位置と合わない。だから戻した。
+
+## 6.2 TAKE(DAW のトラックへ書き出す。2026-12-07)
+
+エディタか Link の窓から書き出しを始め、できた wav を **Link の窓の上の帯(JUCE。WebView の外)から OS のドラッグ&ドロップで**
+DAW のトラックへ渡す。調べたこと・先行例は Vault の「プラグインの使い勝手の先行例」。
+
+**範囲**: `start_beat`(省くと 0)〜 `end_beat`。`end_beat` を省くと、いちばん遅い音符・ペダルの終わり + 余韻
+(離鍵のあとの弦の長さ + 響板・部屋の IR の長さ)。エディタはループがオンならループの範囲を渡す。
+
+**エンジン**
+- 本番の音が全部そろってから書く(`export` と同じ待ち方)。サンプルレートは今のエンジンの値(Link がつながっていれば DAW の値)。
+  形式は 32 bit float の wav に、BWF の `bext` チャンク(`TimeReference` = 始まりのサンプル位置。拍 0 = DAW の 1 小節目 = 0)。
+- 置き場所: `<書類>/physpiano/takes/<project-id の頭 8 文字>/<name>_bar<小節>_r<rev>_<YYYYMMDD-HHMMSS>.wav`。
+  `name` は Link が渡したトラック名(ファイル名に使えない文字は `_`。省くと `physpiano`)。小節は `start_beat` のある小節(1 から)。
+  `.partial` に書いてから名前を変える。**上書きしない・消さない**(DAW は元の場所のファイルを参照するため)。同じ名前があれば `-2` などを付ける。
+- 同時に書く TAKE は 1 つ。最後の TAKE の情報をエンジンが持つ:
+  `take = {state: "idle" | "rendering" | "done" | "error", fraction, path, rev, start_beat, start_s, frames, sample_rate, error}`
+  (`rev` は書いた音のプロジェクトの版。`frames` は wav の長さ)。`GET /link/status` と、`kind: "take"` の `export.done` に付ける。
+- 画面からの `export`(`kind: "take"`)と Link からの `POST /link/take` は同じ仕事。どちらから始めても、画面には `export.progress` /
+  `export.done` / `export.error` を送る(Link から始めたときの `req` は `"link-take-<番号>"`)。
+
+**Link の帯**
+- チップを 1 つ置く。状態:
+  1. `idle`・`error`: 「EXPORT TAKE」のボタン(押すと `POST /link/take`。トラック名を `name` に)。`error` なら赤く、理由はツールチップ
+  2. `rendering`: 「TAKE 43%」
+  3. `done`: 「⇲ TAKE r123 · BAR 1 · 3:12」。つかんで 4 px 動いたら、`path` のファイルを OS のドラッグ&ドロップで出す
+     (`juce::DragAndDropContainer::performExternalDragDropOfFiles`)
+  4. `done` で、今の `rev` と TAKE の `rev` が違う: 同じ表示に「OLD」を付ける(ドラッグはできる。押すと書き直す)
+- 右クリック: Explorer(Finder)で開く・パスをコピー・書き直す。
+- テンポがずれている警告が出ている間は、チップに赤い点(書き出した音は秒で固定されるため)。
+- **LIVE / MUTED の切り替え**: TAKE をトラックに置いたあと、Link の出力と二重に鳴らないように。MUTED なら Link は無音を出し、
+  バウンスでも待たない。DAW のソングに保存する(`"muted": true`)。
+
+**エディタ**
+- FILE ▸ Export take(Ctrl+Shift+E)。`export` に `kind: "take"` を付けて送る(ループがオンならその範囲、オフなら `start_beat: 0` で
+  `end_beat` を省く)。できたら、Link の中なら「Link の窓の上の TAKE を DAW のトラックへドラッグ」と知らせ、ブラウザでは場所を知らせる。
+
+**まだ**: 24 bit の選択、Studio Pro で確かめること(落とした位置・BWF の位置で戻せるか・Alt で差し替え・192 kHz で 5 分の大きいファイル)。
 
 ## 7. 画面(第1段階で作る範囲)
 
