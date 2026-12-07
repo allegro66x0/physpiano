@@ -10,6 +10,8 @@ import math
 
 import numpy as np
 
+import defaults as _defaults
+
 FS = 44100
 
 
@@ -128,7 +130,7 @@ _T60H = _curve([1.6, 1.7, 1.8, 2.0, 1.6, 1.1, 0.6, 0.3])
 #               版 1〜3 の共鳴弦は基音が f0·√(1+B) と高く、格子の分散も入っていない)
 #   版 4 の共鳴弦は loss2 も弾いた弦と同じ形(perform.render_performance が tone の版から選ぶ)
 # ----------------------------------------------------------------------------
-TONE_VERSION = 6
+TONE_VERSION = _defaults.TONE_VERSION   # 既定の値は defaults.py に書く。実行中に変えて試すときはこの名前に書く
 TONE_PRESETS = {
     1: dict(loss2=False, hammer2=False, beta_H=0.0, strike_spread=0.0),
     2: dict(loss2=True, hammer2=True, beta_H=0.0, strike_spread=0.0),

@@ -30,6 +30,7 @@ import math
 import numpy as np
 from numba import njit
 
+import defaults as _defaults
 from params import FS, NoteParams, Prep, n_strings_for  # noqa: F401
 
 
@@ -972,14 +973,14 @@ LONG_FADE_PHYS3 = ((55.0, 1.0), (70.0, 0.4), (110.0, 0.4), (117.0, 0.22), (208.0
 
 # 既定の非線形(render_note・render_performance の nonlinear="default" がこれになる)。
 # False にすると以前(2026-11-27 まで)の既定と同じオフ。"soft" は 2026-11-27〜12-02、"physical" は 12-02〜12-04 の既定
-NONLINEAR = "physical3"
+NONLINEAR = _defaults.NONLINEAR   # 既定の値は defaults.py に書く。実行中に変えて試すときはこの名前に書く
 
 
 def nonlinear_config(x):
     """render_note(nonlinear=x) の x → Nonlinear か None(オフ)。
     False / None / "off" … オフ(以前とビット単位で同じ)
     True / "both"        … 両方(張力の揺れ + 縦振動)
-    "default"            … NONLINEAR(既定 "soft")
+    "default"            … NONLINEAR(今の既定。defaults.py の NONLINEAR = "physical3")
     "soft"               … 両方、縦の重みを LONG_GAIN_SOFT(0.1)に弱め、LONG_FADE_SOFT で中高音(A4 から上)は縦なし
     "physical"           … 両方、縦の重みは物理どおり(LONG_GAIN_PHYSICAL)、音域の弱め方は "soft" と同じ
     "physical2"          … "physical" の音域の弱め方を録音に合わせた点の列 LONG_FADE_PHYS2 に(2026-12-03 の候補)

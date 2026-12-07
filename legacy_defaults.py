@@ -3,7 +3,8 @@
     import legacy_defaults
     legacy_defaults.pin()   # 音色の版 1・響板 v1・弦の非線形なし・ストレッチなし
 
-今の既定(版 4・響板 v3・非線形 "soft"・ストレッチ 1)は tests_defaults.py で確かめる。
+今の既定(値は defaults.py。版 6・響板 v8・非線形 "physical3"・ストレッチ 1)は tests_defaults.py で確かめる。
+pin() はモジュールの名前(params.TONE_VERSION など。起動時に defaults.py からコピーしたもの)を書き換える。
 属性がない古い版のモジュールに対して呼んでも害はない(使われない属性が増えるだけ)。
 """
 from __future__ import annotations

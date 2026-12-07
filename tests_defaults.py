@@ -1,7 +1,7 @@
 """今の既定(2026-12-04 から)の確認。  python tests_defaults.py
 
 1. 既定の値: 音色の版 6・響板 v8・弦の非線形 "physical3"(縦の重み 1。音域の弱め方は LONG_FADE_PHYS3、A4 から上はなし)・
-   ストレッチ 1
+   ストレッチ 1。値を書くのは defaults.py だけで、各モジュールの名前・スキーマの default(画面の既定と同じ)がそれと同じ
 2. 既定の呼び出しが、版などを明示した呼び出しとビット単位で同じ(render_note・bridge_coupling・to_audio・
    build_bank・render_performance・エンジンの音律)
 3. legacy_defaults.pin() で以前の既定(版 1・v1・なし・なし)の明示と同じに戻る
@@ -13,6 +13,7 @@ import sys
 import numpy as np
 
 import body
+import defaults
 import params
 import strings
 import tuning
@@ -32,6 +33,22 @@ def check(cond, msg):
 
 def same(a, b):
     return a.shape == b.shape and np.array_equal(a, b)
+
+
+def test_one_place():
+    """既定の値は defaults.py の 1 か所に書き、各モジュールの名前(実行中に書き換える名前)とスキーマの default が同じ。
+    スキーマの default は画面の既定(editor/src/model/instrument.ts の CHOICES の def)とも同じ(instrument.test.ts が確かめる)"""
+    import json
+    from pathlib import Path
+    now = {"version": params.TONE_VERSION, "board": body.BOARD, "nonlinear": strings.NONLINEAR}
+    want = {"version": defaults.TONE_VERSION, "board": defaults.BOARD, "nonlinear": defaults.NONLINEAR}
+    check(now == want and tuning.DEFAULT_STRETCH == defaults.STRETCH,
+          f"モジュールの既定 = defaults.py({now}、ストレッチ {tuning.DEFAULT_STRETCH})")
+    sch = json.loads((Path(__file__).resolve().parent / "docs" / "schema" / "project.schema.json").read_text(encoding="utf-8"))
+    tone = sch["properties"]["instrument"]["properties"]["tone"]["properties"]
+    got = {k: tone[k].get("default") for k in want}
+    check(got == want, f"スキーマの tone の default = defaults.py({got})")
+    check(all(want[k] in tone[k]["enum"] for k in want), "既定の版は画面で選べる版(スキーマの enum)の中")
 
 
 def test_values():
@@ -250,12 +267,14 @@ def test_legacy():
         from engine.project import make_tuning
         check(make_tuning(None).hz(21) == make_tuning(None, 0).hz(21), "pin(): ストレッチなし")
     finally:
-        params.TONE_VERSION, body.BOARD, strings.NONLINEAR, tuning.DEFAULT_STRETCH = 6, "v8", "physical3", 1.0
+        params.TONE_VERSION, body.BOARD, strings.NONLINEAR, tuning.DEFAULT_STRETCH = (
+            defaults.TONE_VERSION, defaults.BOARD, defaults.NONLINEAR, defaults.STRETCH)
 
 
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    test_one_place()
     test_values()
     test_explicit()
     test_n_strings()

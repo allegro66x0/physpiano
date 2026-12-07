@@ -31,7 +31,8 @@
 筐体・蓋: 蓋と側板からの初期反射を数本(2〜11 ms)。蓋を閉じる(lid=0)と弱く暗くなる。
 部屋: 中規模の部屋(RT60 約 1.3 s)。オクターブ帯域ごとに残響時間を変えたノイズで作る。
 
-響板の版(BOARD / to_audio(board=)。既定 "v1" はここまでの説明のとおりで、音は変えていない)
+響板の版(BOARD / to_audio(board=)。"v1" はここまでの説明のとおり(以前の響板。音は変えていない)。今の既定は
+defaults.py の BOARD(v8)。画面で選べるのは v8・v4・v3・v2・v1(docs/schema の enum)で、ほかは候補)
   "v2": 低音が「弦の音そのまま」に聞こえるのを直す実験。実物(Ege ら 2013 など)に寄せて
     - モードの損失係数 η ≈ 2.3 %(Q ≈ 43、ばらつきあり)。低いモードは T60 が 1 s 前後鳴る(ボディの鳴り)
     - 低中音域の山谷を、山は +12 dB まで・谷は −5 dB までの非対称に残す(倍音が1本だけ消えない)
@@ -52,6 +53,7 @@ import numpy as np
 from numba import njit
 from scipy.signal import butter, fftconvolve, sosfilt
 
+import defaults as _defaults
 from params import FS
 
 # 響板・筐体・部屋の IR の表。取り出すたびに後ろへ回す(_cached)ので、前のほうほど長く使っていない。
@@ -85,7 +87,7 @@ WARMTH_DB = 3.0  # 100〜300 Hz のふくらみ [dB](0 で平ら)の既定値。
 #   "v5"〜"v7": v4 + 録音から決めた伝わり方の補正(fix。下の V5_FIX など)
 #   "v8": v4 + 補正を音域で切り替え(A4 までは v7 = Ravel、E5 から v6m = Iowa の中高域。音の大きさは変えない)+ 鍵ごとの
 #         大きさの整音(EVEN_DB × EVEN_AMOUNT)。既定。2026-12-04
-BOARD = "v8"
+BOARD = _defaults.BOARD   # 既定の値は defaults.py に書く。実行中に変えて試すときはこの名前に書く
 
 # --- v2 の定数 ---------------------------------------------------------------
 V2_ETA = 0.023        # モードの損失係数の平均(Ege, Boutillon, Rébillat 2013: 1〜3 %、平均 2.3 %)。Q ≈ 43
@@ -600,7 +602,7 @@ def _soundboard_pair(fs=FS, seed=7, length=None, brightness=0.0, warmth_db=None,
     2) 実測した 1/3 オクターブの包絡が目標 T(f) に合うよう、各モードの振幅を補正する
        (細かい山谷=響板の個性はそのまま残る)
     3) 微分して音圧にする(T(f) は「微分した力」に対する特性なので、全体で力 → 音圧 = T·ω)
-    board: "v1"(None なら BOARD)/ "v2" / "v3"。length は省くと v1 = 1.5 s、v2・v3 = BOARD_SPECS の length
+    board: BOARDS のどれか(None なら BOARD)。length は省くと v1 = 1.5 s、ほかは BOARD_SPECS の length
     """
     board = _board(board)
     if board != "v1":
@@ -1135,7 +1137,7 @@ def bridge_coupling(x, f0, knock=None, fs=FS, board=None):
     高音の駒は響板の端に近く、低いモードの腹から外れている。f0 の半分より下
     (ハンマーが押している間の準静的な力 = ノック音)を knock_gain(f0, knock, board) 倍にする
     (knock の既定は 0.25)。和音を混ぜる前に1音ずつかけ、混ぜたものを to_audio に渡す使い方を想定。
-    v1(既定): f0 が 150 Hz 以下なら何もしない。v2・v3: 倍率は knock_gain(v2 は低音で 1 より大きい)。
+    v1: f0 が 150 Hz 以下なら何もしない。v2・v3: 倍率は knock_gain(v2 は低音で 1 より大きい)。
     v4 から: 高音の弦の力にローパス(treble_lp)をかけてから結合する。打鍵の音(鍵の底・アクション・離鍵)は
     add_action_force などで別に足す。
     """
@@ -1182,7 +1184,7 @@ def to_audio(x, fs=FS, wet=0.3, room_size=1.0, lid=1.0, width=1.0, brightness=0.
                  (ハンマーが押している間の準静的な力 = ノック音)を knock 倍に弱める。
                  和音をまとめて通すとき(f0=None)はかけない
     warmth_db  : 100〜300 Hz のふくらみ [dB](None なら WARMTH_DB = 3)。IR のキャッシュの鍵にも入る
-    board      : 響板の版 "v1" / "v2" / "v3"(None なら BOARD。既定 "v3")。IR のキャッシュの鍵にも入る
+    board      : 響板の版(BOARDS のどれか。None なら BOARD = defaults.py の既定)。IR のキャッシュの鍵にも入る
     """
     board = _board(board)
     x = np.asarray(x, dtype=np.float64)

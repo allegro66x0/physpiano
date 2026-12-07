@@ -59,7 +59,8 @@ export const ITEMS: Record<string, NumberItem> = {
 
 /**
  * 選ぶ項目(tone の中。§8.7「データ」)。選択肢は docs/schema/project.schema.json の enum と同じ(エンジンが鳴らせるもの)。
- * def はエンジンの既定(エンジン 0.4.0)で、選ぶと tone から消す(省けばエンジンの既定)
+ * def はエンジンの既定(エンジン 0.4.0。defaults.py とスキーマの default と同じ。instrument.test.ts が確かめる)で、
+ * 選ぶと tone から消す(省けばエンジンの既定)
  */
 export const CHOICES: Record<string, { key: string; def: string; options: string[]; toData: (s: string) => unknown }> = {
   nonlinear: { key: "nonlinear", def: "physical3", options: ["physical3", "physical", "soft", "off", "tension", "long", "both"], toData: (s) => s },

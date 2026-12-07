@@ -194,7 +194,7 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
                踏んだ瞬間に押さえている鍵だけダンパーを上げたまま保持する(_sostenuto_holds)。
                弾いた音のダンパーの時刻と、共鳴弦のダンパー(engage)の両方に効く。
     nonlinear: 弦の幾何学的な非線形(張力の揺れ・縦振動・ファントム倍音。strings.Nonlinear)。
-               "default"(既定)なら strings.NONLINEAR(= "soft")。False なら以前とビット単位で同じ。
+               "default"(既定)なら strings.NONLINEAR(今の既定は defaults.py の "physical3")。False なら以前とビット単位で同じ。
                True / "both"(両方)、"soft"(両方、縦の重み 0.1)、"long"(縦振動だけ、ピッチグライドなし)、
                "tension"(張力の揺れだけ)、strings.Nonlinear(...)。Note.nonlinear で音ごとにも変えられる。
     中身は「弦(render_note)」「共鳴弦(sympathetic_part)」「響板・部屋(body_part)」の3段。
