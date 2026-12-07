@@ -805,28 +805,31 @@ export class EditorStore {
       else this.emit();
       return;
     }
+    // 別の表に置き換えるので、前の表の項目・ファイル名は引き継がない(引き継ぐのは編集のときだけ)
     const doc = parsePrepDoc(toml);
     if (!doc.error) {
-      this.writePrepDoc(doc, file);
+      this.writePrepDoc(doc, file, true);
       return;
     }
     this.addLog("error", `仕込み表が読めません${file ? `(${file})` : ""}: ${doc.error}`);
-    this.apply({ ...p, preparations: { ...(p.preparations ?? {}), toml, file: file ?? p.preparations?.file ?? "preparation.toml" } });
+    this.apply({ ...p, preparations: { toml, file: file ?? "preparation.toml" } });
   }
 
-  private writePrepDoc(doc: PrepDoc, file?: string): void {
+  /** 表を TOML に書き戻す。fresh = 読み込み(前の表の項目・ファイル名を引き継がない)。そうでなければ編集 */
+  private writePrepDoc(doc: PrepDoc, file?: string, fresh = false): void {
     const p = this.project;
     const empty = doc.items.length === 0 && !doc.name;
     const toml = serializePrepDoc(doc);
-    const fileName = file ?? p.preparations?.file ?? "preparation.toml";
+    const fileName = file ?? (fresh ? undefined : p.preparations?.file) ?? "preparation.toml";
     const cur = p.preparations?.toml ?? null;
     this.prepCache = { toml: empty ? null : toml, doc };
     // 中身が同じなら積まない(ドラッグで動かなかったときなど)
-    if ((empty ? null : toml) === cur && (file === undefined || file === p.preparations?.file)) {
+    if ((empty ? null : toml) === cur && fileName === (p.preparations?.file ?? "preparation.toml")) {
       this.emit();
       return;
     }
-    this.apply({ ...p, preparations: empty ? null : { ...(p.preparations ?? {}), toml, file: fileName } });
+    const keep = fresh ? {} : (p.preparations ?? {});
+    this.apply({ ...p, preparations: empty ? null : { ...keep, toml, file: fileName } });
   }
 
   /** PREP のタブで真ん中に出す鍵(PrepPanel が見て、出したら null に戻す) */

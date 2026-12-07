@@ -235,6 +235,23 @@ describe("仕込み表(TOML)が読めないとき", () => {
     expect(s.project.preparations).toBeNull();
   });
 
+  it("読み込みは前の表の項目・ファイル名を引き継がない(編集はファイル名を残す)", async () => {
+    const s = await makeStore();
+    const old = { toml: good, file: "old.toml", note: "前の表だけのもの" };
+    s.apply({ ...s.project, preparations: old });
+    s.loadPrepToml(good.replace("D4", "E4"));
+    expect(s.project.preparations?.file).toBe("preparation.toml");
+    expect(s.project.preparations).not.toHaveProperty("note");
+    s.apply({ ...s.project, preparations: old });
+    s.loadPrepToml(bad);
+    expect(s.project.preparations).toEqual({ toml: bad, file: "preparation.toml" });
+    // 編集は今までどおりファイル名を残す
+    s.loadPrepToml(good, "mine.toml");
+    const doc = s.prepDoc;
+    s.applyPrepDoc({ ...doc, items: [...doc.items, { id: "x", key: 64, cents: 0, object: "rubber", strings: "all", params: {} }] });
+    expect(s.project.preparations?.file).toBe("mine.toml");
+  });
+
   it("読める表は今までどおり編集できる", async () => {
     const s = await makeStore();
     s.loadPrepToml(good, "good.toml");
