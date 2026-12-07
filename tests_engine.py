@@ -418,6 +418,41 @@ def test_renderer_latest_wins():
         r.close()
 
 
+def test_len_change_under_pedal_matches_fresh():
+    """ペダルを踏んだまま音符の長さを変える → Renderer の本番が、いちから計算した音と同じになる。
+    以前は共鳴弦・響板の段のキャッシュ(sym_sig)に離鍵の時刻が入っておらず、離鍵の音が古い位置のまま残った
+    (ダンパーの時刻はペダルで決まるので、弦の鍵も変わらない)。離鍵の音がある今の既定の響板で確かめる"""
+    with legacy_defaults.current():
+        _len_change_under_pedal()
+
+
+def _len_change_under_pedal():
+    d = load("project_min.json")
+    d["notes"] = [{"id": "a", "beat": 0.0, "len": 1.0, "key": 60, "cents": 0.0, "vel": 90},
+                  {"id": "b", "beat": 0.5, "len": 1.0, "key": 67, "cents": 0.0, "vel": 70}]
+    d["pedals"]["sustain"] = [[0.0, 1.0], [6.0, 0.0]]
+    r = render.Renderer(44100)
+    try:
+        r.submit(1, compile_project(d, 44100))
+        assert r.wait_final(120) and r.final[0] == 1
+        d2 = copy.deepcopy(d)
+        d2["notes"][0]["len"] = 2.0
+        cp2 = compile_project(d2, 44100)
+        r.submit(2, cp2)
+        t0 = time.time()
+        while (r.final is None or r.final[0] != 2) and time.time() - t0 < 120:
+            time.sleep(0.05)
+        assert r.final[0] == 2
+        y_inc = np.asarray(r.final[1], np.float64)
+    finally:
+        r.close()
+    y_fresh, _ = render.render_offline(cp2, 44100)
+    y_fresh = np.asarray(y_fresh, np.float64)
+    n = min(len(y_inc), len(y_fresh))
+    err = float(np.max(np.abs(y_inc[:n] - y_fresh[:n])))
+    assert err <= 1e-6 * float(np.max(np.abs(y_fresh))), err
+
+
 # ----------------------------------------------------------------------------
 # サーバー
 # ----------------------------------------------------------------------------

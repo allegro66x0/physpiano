@@ -281,7 +281,10 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
             perform.mark_held(held, active, nt, jb.td, sf, fs, nb)
     engage = perform.damper_engage(P[:n], held, sos, nb)
     gate = 1.0 - active
-    sym_sig = (fs, n, tuple((jb.key, jb.i0) for jb in jobs), engage.tobytes(), gate.tobytes(),
+    # 離鍵のサンプル(mix_and_finish が離鍵の音を足す位置)も入れる。ペダルを踏んでいるとダンパーの時刻はペダルで決まり、
+    # 弦の鍵(key)が変わらないので、以前は音符の長さを変えても前の F_audio(古い位置の離鍵の音)を使っていた
+    sym_sig = (fs, n, tuple((jb.key, jb.i0, jb.i0 + max(1, int(round(jb.cn.dur * fs)))) for jb in jobs),
+               engage.tobytes(), gate.tobytes(),
                tuple(np.round(sf, 6)), tuple(np.round(cp.string_voicing, 6)), cp.resonance, cp.mistune, cp.bend)
     return Plan(fs, n, jobs, engage, gate, sym_sig)
 
@@ -508,6 +511,7 @@ class Renderer:
         self.buffer = None                   # 再生用のバッファ
         self.buffer_segs = []                # その区間ごとの状態 [(a, b, "final" | "draft" | "stale" | "empty")]
         self.buffer_cp = None                # その版の Compiled
+        self.buffer_complete = False         # その版の本番がそろった(共有バッファで、データより後ろも本番の無音にする)
         self._prev = None                    # 前に本番ができた版 (Compiled, audio)
         self._sym_cache = None               # (sym_sig, F_audio, F_sym, N)
         self.focus_s = 0.0                   # 先に計算したい時刻(再生位置・画面の左端)
@@ -832,6 +836,7 @@ class Renderer:
             buf, ctx.cov = ctx.compose(self.fs)
             self.buffer = buf
             self.buffer_segs = ctx.segs      # [(a, b, 状態)](サンプル。共有バッファのブロックの状態に使う §6.1)
+            self.buffer_complete = ctx.final is not None
             self.buffer_cp = ctx.cp
             self.on_buffer(buf, ctx.rev)
         cov = ctx.cov
@@ -881,7 +886,9 @@ class _Ctx:
         tm = self.cp.tempo
         if self.final is not None:
             n = len(self.final)
-            self.segs = [(0, n, "final" if self.plan.jobs else "empty")]
+            # 共有バッファには、音符のない版も「本番」(無音)として書く。Link のバウンスは本番になるまで待つので、
+            # empty のままだと全部のブロックで止まった。画面に送る coverage は empty のまま
+            self.segs = [(0, n, "final")]
             return self.final, ([[0.0, round(tm.beat(n / fs), 6), "final"]] if self.plan.jobs else
                                 [[0.0, round(tm.beat(n / fs), 6), "empty"]])
         lens = [len(a) for a in (self.draft, self.prev) if a is not None]

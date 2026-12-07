@@ -25,7 +25,7 @@
    brew install cmake node python@3.12
    ```
 
-   Python は 3.10〜3.13 のどれか(3.14 は numba がまだ対応していないことがある)。
+   Python は 3.11〜3.13 のどれか(3.10 は仕込み表の読み込みに使う tomllib がない。3.14 は numba がまだ対応していないことがある)。
 
 ### 入れる
 
@@ -57,7 +57,7 @@ bash tools/install_mac.sh
 ### 要るもの
 
 - Visual Studio 2022 か 2026 の「C++ によるデスクトップ開発」(CMake も入る)
-- Git・Node.js・Python 3.10〜3.13:
+- Git・Node.js・Python 3.11〜3.13:
 
   ```powershell
   winget install Git.Git OpenJS.NodeJS.LTS Python.Python.3.12
@@ -78,7 +78,8 @@ Mac と同じことをして、最後に VST3 を `C:\Program Files\Common Files
 
 - **テンポは DAW とエディタで合わせる。** 違うと Link の窓の上に赤で出る。拍 0 = DAW の 1 小節目。
 - DAW のサンプルレートを変えると、エンジンが計算し直すまで少し無音になる。
-- バウンス(書き出し)は、本番の音ができるまで待つ(最長 30 秒)。
+- バウンス(書き出し)は、本番の音ができるまで待つ(1 回につき最長 30 秒。一度タイムアウトしたら、そのバウンスの残りは待たずに
+  下書きか無音で書き出す)。エンジンが起動中・計算し直し中のときも待つ。
 - Link を挿せるのは今のところ 1 つのソングにつき 1 トラック(2 つ目は「used by another Link」)。
 - 窓の中のエディタで Space を押すと、エディタだけのプレビュー再生(DAW は動かない)。DAW ごと鳴らすときは DAW 側で再生する。
 - 窓の上の「BROWSER」で、エディタをふつうのブラウザでも開ける。

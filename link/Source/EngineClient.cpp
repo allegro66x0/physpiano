@@ -144,6 +144,10 @@ void EngineClient::setSavedProject (const juce::String& json)
 {
     const juce::ScopedLock sl (lock);
     savedProject = json;
+    // DAW から来た中身(ソングを開いた・DAW の undo・プリセット)がいちばん新しい。前にエンジンから取った版を捨てる
+    // (以前は残っていて、エンジンがいない間はずっと古い版を保存していた)
+    latestProject = json;
+    latestRev = -1;
     ++savedVersion;
     needAttach = true;
     notify();
@@ -163,14 +167,16 @@ EngineInfo EngineClient::getInfo() const
 
 SharedBuffer* EngineClient::acquireBuffer() noexcept
 {
-    const int a = active.load (std::memory_order_acquire);
-    inUse.store (a, std::memory_order_release);
+    // inUse を書いてから active を読み直す。switchBuffer は active を書いてから inUse を読む。この「書いてから読む」の
+    // 組み合わせは release / acquire では並べ替わりうる(x86 でも)ので、seq_cst にする(どちらかが必ず相手の書いた値を見る)
+    const int a = active.load (std::memory_order_seq_cst);
+    inUse.store (a, std::memory_order_seq_cst);
     if (a < 0)
         return nullptr;
     // 入れ替わった直後なら、新しいほうを使い直す
-    if (active.load (std::memory_order_acquire) != a)
+    if (active.load (std::memory_order_seq_cst) != a)
     {
-        inUse.store (-1, std::memory_order_release);
+        inUse.store (-1, std::memory_order_seq_cst);
         return nullptr;
     }
     return slots[a].get();
@@ -178,7 +184,7 @@ SharedBuffer* EngineClient::acquireBuffer() noexcept
 
 void EngineClient::releaseBuffer() noexcept
 {
-    inUse.store (-1, std::memory_order_release);
+    inUse.store (-1, std::memory_order_seq_cst);
 }
 
 bool EngineClient::readEngineJson()
@@ -223,18 +229,24 @@ void EngineClient::switchBuffer (const juce::String& path)
     const int a = active.load();
     if (a >= 0 && slots[a] != nullptr && slots[a]->getFile().getFullPathName() == path)
         return;
+    if (a < 0 && path.isEmpty())
+        return;
     const int next = a == 0 ? 1 : 0;
-    // 入れ替える前に、空いている枠がオーディオのスレッドに使われていないことを確かめる
-    for (int i = 0; i < 100 && inUse.load() == next; ++i)
+    // 入れ替える前に、空いている枠がオーディオのスレッドに使われていないことを確かめる。使われていれば今回は入れ替えず、
+    // 次の周回(0.5 秒後)にやり直す。使用中の枠を上書きするとマップが外れ、オーディオのスレッドが落ちる(DAW ごと)。
+    // 以前は 200 ms 待ったあと上書きしていたので、バウンスの待ち(最長 30 秒)の間にエンジンが落ちて起動し直すと落ちた
+    for (int i = 0; i < 100 && inUse.load (std::memory_order_seq_cst) == next; ++i)
         juce::Thread::sleep (2);
+    if (inUse.load (std::memory_order_seq_cst) == next)
+        return;
     slots[next] = path.isNotEmpty() ? SharedBuffer::open (juce::File (path)) : nullptr;
-    active.store (slots[next] != nullptr ? next : -1, std::memory_order_release);
-    // 古い枠は、オーディオのスレッドが使わなくなってから閉じる
+    active.store (slots[next] != nullptr ? next : -1, std::memory_order_seq_cst);
+    // 古い枠は、オーディオのスレッドが使わなくなってから閉じる(使われ続けていれば残し、次に空き枠として選ぶときに閉じる)
     if (a >= 0)
     {
-        for (int i = 0; i < 200 && inUse.load() == a; ++i)
+        for (int i = 0; i < 200 && inUse.load (std::memory_order_seq_cst) == a; ++i)
             juce::Thread::sleep (2);
-        if (inUse.load() != a)
+        if (inUse.load (std::memory_order_seq_cst) != a)
             slots[a].reset();
     }
 }
@@ -264,7 +276,9 @@ void EngineClient::run()
             {
                 const juce::ScopedLock sl (lock);
                 attach = needAttach || ! info.attached;
-                saved = savedProject;
+                // 送るのは手元でいちばん新しい版(エンジンから取った版、DAW から来ればその版)。以前はいつもソングを開いた
+                // 時点の版を送っていたので、エンジンが落ちて起動し直すと、それまでの編集が消えた
+                saved = latestProject.isNotEmpty() ? latestProject : savedProject;
                 ver = savedVersion;
             }
             if (attach)

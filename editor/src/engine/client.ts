@@ -252,6 +252,9 @@ export class EngineClient {
   }
 
   audition(key: number, cents: number, vel: number, len_s: number, final = false): void {
+    // 本番の音の試聴はエンジンが今のプロジェクト(仕込み)で計算するので、待っている変更を先に送る。
+    // 以前は送る前に頼んでいて、仕込みを置いた・外した直後の試聴で、毎回前の仕込みの音が鳴った
+    if (final) this.flush();
     this.send(final ? { type: "audition", key, cents, vel, len_s, final } : { type: "audition", key, cents, vel, len_s });
   }
 
