@@ -57,7 +57,10 @@ export const ITEMS: Record<string, NumberItem> = {
   felt: { id: "felt", where: "tone", key: "mid_felt", def: 0.6 },
 };
 
-/** 選ぶ項目(tone の中。まだエンジンが読まないもの。§8.7「データ」) */
+/**
+ * 選ぶ項目(tone の中。§8.7「データ」)。選択肢は docs/schema/project.schema.json の enum と同じ(エンジンが鳴らせるもの)。
+ * def はエンジンの既定(エンジン 0.4.0)で、選ぶと tone から消す(省けばエンジンの既定)
+ */
 export const CHOICES: Record<string, { key: string; def: string; options: string[]; toData: (s: string) => unknown }> = {
   nonlinear: { key: "nonlinear", def: "physical3", options: ["physical3", "physical", "soft", "off", "tension", "long", "both"], toData: (s) => s },
   tone_version: { key: "version", def: "6", options: ["6", "5", "4", "3", "2", "1"], toData: (s) => Number(s) },
@@ -84,7 +87,7 @@ export const DETAIL: DetailRow[] = [
   },
   {
     g: "弦", id: "long", name: "縦振動", min: 0, max: 3, step: 0.05, fmt: (v) => (v === 0 ? "なし" : "×" + v.toFixed(2)),
-    title: "縦振動(ファントム倍音)の強さ。A4 より下だけに効く(上は C5 あたりのノイズを避けるため、いつもなし)",
+    title: "縦振動(ファントム倍音)の強さ。弦の非線形の縦の重みにかける。physical3・physical・soft では A4 より下だけに効く(上は C5 あたりのノイズを避けるため、いつもなし)",
   },
   { g: "弦", id: "nonlinear", name: "弦の非線形", options: CHOICES.nonlinear.options },
   { g: "版", id: "tone_version", name: "音色の版", options: CHOICES.tone_version.options },

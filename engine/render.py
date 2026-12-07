@@ -25,8 +25,14 @@
   単位エネルギーに正規化するので、中低音が約 9 dB 大きくなる分を戻している。アクションのノイズ・鍵の底の音のピークも含む。
   tests_engine.py の test_calibration が確かめる)。
 
-■ 段のキャッシュ: 音符・ペダル・音律・共鳴が前の版と同じ(部屋・蓋・明るさ・warmth・gain だけ変えた)なら、
-  F_audio・F_sym をそのまま使い、響板・部屋の段だけ計算し直す。そのときはつまみの操作が止まるのを 0.3 秒待つ。
+■ 段のキャッシュ: 音符・ペダル・音律・共鳴が前の版と同じ(部屋・蓋・明るさ・warmth・gain・響板の版だけ変えた)なら、
+  F_sym をそのまま使い、響板・部屋の段だけ計算し直す。そのときはつまみの操作が止まるのを 0.3 秒待つ。F_audio も前の版のまま
+  使うが、響板の版(instrument.tone.board)を変えたときは、駒の結合・アクションの音・1 音ずつの補正が響板の版で変わるので、
+  キャッシュの弦から F_audio・N だけ作り直す(弦・共鳴弦は計算し直さない)。
+
+■ 版(instrument.tone の version・nonlinear・board): 省けば鳴らすときのエンジンの既定。音色の版・弦の非線形は弦にかかる
+  (CNote.tone。弦・共鳴弦・下書き・ストレッチ調律)、響板の版は響板の段にかかる(Compiled.board。駒の結合・アクションの音・
+  鍵の底と離鍵の音・1 音ずつの補正・響板の IR・先触れの長さ)。
 
 ■ 再生用のバッファ(compose): 2 秒の区間ごとに、今の版の本番 > 前の版の本番のうち変更より前の部分(final)>
   下書き(draft)> 前の版の本番(stale)> 無音(empty)の順で選び、切り替わるところは 10 ms のクロスフェード。
@@ -46,7 +52,7 @@ import numpy as np
 
 from . import ENGINE_VERSION, threads
 from .draft import LEVELS, DraftBank, bracket, round_f0
-from .project import Compiled, prep_numbers, sample_of, tone_kwargs, tone_nonlinear, tone_release
+from .project import Compiled, prep_numbers, sample_of, tone_kwargs, tone_nonlinear, tone_release, tone_version
 
 # gain_db = 0 のとき C4・vel 100 の単音のピークが −12 dBFS になる定数(上の docstring)
 # 0.01849 は音色の版 1・響板 v1・非線形なし(エンジン 0.1)の値。0.2 の既定の音は 1.7 dB 小さいので合わせ直した
@@ -316,11 +322,13 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
 _BANKS: OrderedDict = OrderedDict()
 
 
-def string_bank(f0s, voicings, fs, mistune=(1.0, 0)):
+def string_bank(f0s, voicings, fs, mistune=(1.0, 0), tone=None):
     """共鳴弦の並び。整音が鍵ごとに違うときは、1 本ずつ作ってつなぐ(sympathetic.build_bank はスカラーの整音)。
-    mistune: 調律の狂い (強さ, 種)。弾いた弦と同じずれ"""
+    mistune: 調律の狂い (強さ, 種)。弾いた弦と同じずれ
+    tone: 音色の版(instrument.tone.version。None なら params.TONE_VERSION)。弾いた弦と同じ版にする(弦の硬さ B・
+          二段減衰・駒・loss2・sym_tune2 など、版で決まる値がそろう。perform.render_performance と同じ)"""
     from sympathetic import StringBank, build_bank
-    mk = dict(mistune=float(mistune[0]), mistune_seed=int(mistune[1]))
+    mk = dict(mistune=float(mistune[0]), mistune_seed=int(mistune[1]), tone=None if tone is None else int(tone))
     k = (tuple(np.round(f0s, 6)), tuple(np.round(voicings, 6)), fs, tone_sig(), tuple(mk.values()))
     if k in _BANKS:
         _BANKS.move_to_end(k)
@@ -340,11 +348,11 @@ def string_bank(f0s, voicings, fs, mistune=(1.0, 0)):
 
 
 def body_kw(cp: Compiled) -> dict:
-    """響板・部屋のつまみ(IR のキャッシュに当たるよう量子化する)。"""
+    """響板・部屋のつまみ(IR のキャッシュに当たるよう量子化する)と響板の版(None = body.BOARD)。"""
     q = lambda v, s=1e-3: round(round(v / s) * s, 6)
     r = cp.room
     return dict(wet=q(r["wet"]), room_size=q(r["room_size"]), lid=q(r["lid"]), width=q(r["width"]),
-                brightness=q(r["brightness"], 0.01), warmth_db=q(cp.warmth_db, 0.01))
+                brightness=q(r["brightness"], 0.01), warmth_db=q(cp.warmth_db, 0.01), board=cp.board)
 
 
 def ir_len(cp: Compiled, fs: int) -> int:
@@ -352,7 +360,7 @@ def ir_len(cp: Compiled, fs: int) -> int:
     import body
     kw = body_kw(cp)
     return len(body._total_ir(fs, kw["wet"], kw["room_size"], kw["lid"], kw["width"], kw["brightness"], 7,
-                              kw["warmth_db"]))
+                              kw["warmth_db"], kw["board"]))
 
 
 def _trim_ir_cache():
@@ -368,38 +376,52 @@ def _trim_ir_cache():
 
 
 class Mixed(NamedTuple):
-    """mix_and_finish の戻り値(名前でも、4 つに分けても受けられる)。"""
+    """mix_and_finish の戻り値(名前でも、4 つに分けても受けられる)。F_audio・N は響板の版(cp.board)で作ったもの。"""
     y: np.ndarray        # 本番の音(ステレオ float32。CAL_GAIN・gain_db をかけたもの)
     F_audio: np.ndarray  # 音にする力(弦の bridge_coupling の合計 + アクション・鍵の底・離鍵の音)
     F_sym: np.ndarray    # 共鳴弦の力
     N: np.ndarray        # アクションのノイズ(ステレオ。響板を通さない。body.action_noise)
 
 
+def _audio_forces(cp: Compiled, plan: Plan, cache: StringCache, raw=True):
+    """キャッシュの弦 → (F_raw(raw=False なら None), F_audio, N)。F_audio・N は響板の版(cp.board)で作る。"""
+    from body import add_action_force, add_action_noise, add_release_force, bridge_coupling
+    fs, n, board = plan.fs, plan.n, cp.board
+    F_raw = np.zeros(n) if raw else None
+    F_audio = np.zeros(n)
+    N = np.zeros((n, 2))
+    for jb in plan.jobs:
+        x = cache.get(jb.key)
+        if x is None:
+            raise KeyError(f"弦がキャッシュにない(鍵 {jb.cn.key})")
+        x = bend_warp(x.astype(np.float64), jb.i0, cp.bend, fs)
+        m = min(len(x), n - jb.i0)
+        if raw:
+            F_raw[jb.i0:jb.i0 + m] += x[:m]
+        F_audio[jb.i0:jb.i0 + m] += bridge_coupling(x, jb.f0r, fs=fs, board=board, speed=jb.cn.speed)[:m]
+        add_action_force(F_audio, jb.i0, jb.f0r, jb.cn.speed, fs, board)   # 響板 v4: アクションの音(響板を通す分)
+        add_action_noise(N, jb.i0, jb.f0r, jb.cn.speed, fs, board)   # 〃(響板を通さず左右に広がる分)
+        add_release_force(F_audio, jb.i0 + max(1, int(round(jb.cn.dur * fs))), jb.f0r, fs, board)   # 離鍵の音
+    return F_raw, F_audio, N
+
+
 def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None) -> Mixed:
     """キャッシュにそろった弦から、共鳴弦・響板・部屋まで。→ Mixed(y, F_audio, F_sym, N)。
-    以前は 3 つ(y, F_audio, F_sym)を返していて、N を足したときに 3 つで受けていたところ(tests_bend.py)が落ちた。"""
+    以前は 3 つ(y, F_audio, F_sym)を返していて、N を足したときに 3 つで受けていたところ(tests_bend.py)が落ちた。
+    sym_cache: 前の版の (sym_sig, F_audio, F_sym, N, 響板の版)。sym_sig が同じなら共鳴弦の段(F_sym)を使い回し、
+    響板の版も同じなら F_audio・N も使い回す(響板の版だけ違えば、弦のキャッシュから F_audio・N だけ作り直す)。"""
     import perform
-    from body import add_action_force, add_action_noise, add_release_force, bridge_coupling
     fs, n = plan.fs, plan.n
     if sym_cache is not None and sym_cache[0] == plan.sym_sig:
-        F_audio, F_sym, N = sym_cache[1], sym_cache[2], sym_cache[3]
+        F_sym = sym_cache[2]
+        if len(sym_cache) > 4 and sym_cache[4] == cp.board:
+            F_audio, N = sym_cache[1], sym_cache[3]
+        else:
+            _, F_audio, N = _audio_forces(cp, plan, cache, raw=False)
     else:
-        F_raw = np.zeros(n)
-        F_audio = np.zeros(n)
-        N = np.zeros((n, 2))
-        for jb in plan.jobs:
-            x = cache.get(jb.key)
-            if x is None:
-                raise KeyError(f"弦がキャッシュにない(鍵 {jb.cn.key})")
-            x = bend_warp(x.astype(np.float64), jb.i0, cp.bend, fs)
-            m = min(len(x), n - jb.i0)
-            F_raw[jb.i0:jb.i0 + m] += x[:m]
-            F_audio[jb.i0:jb.i0 + m] += bridge_coupling(x, jb.f0r, fs=fs, speed=jb.cn.speed)[:m]
-            add_action_force(F_audio, jb.i0, jb.f0r, jb.cn.speed, fs)   # 響板 v4: アクションの音(響板を通す分)
-            add_action_noise(N, jb.i0, jb.f0r, jb.cn.speed, fs)   # 〃(響板を通さず左右に広がる分)
-            add_release_force(F_audio, jb.i0 + max(1, int(round(jb.cn.dur * fs))), jb.f0r, fs)   # 離鍵の音
+        F_raw, F_audio, N = _audio_forces(cp, plan, cache)
         if len(cp.string_f0s) and plan.jobs:
-            bank = string_bank(cp.string_f0s, cp.string_voicing, fs, cp.mistune)
+            bank = string_bank(cp.string_f0s, cp.string_voicing, fs, cp.mistune, tone_version(cp.tone))
             threads.apply_numba()
             F_sym = perform.sympathetic_part(F_raw, bank, plan.engage, plan.gate, fs, cp.resonance)
         else:
@@ -483,6 +505,11 @@ def change_time(old: Compiled | None, new: Compiled):
       今の既定で最大 53 ms)の分だけ前。以前は打鍵の時刻そのままで、先触れの分だけ前の版の音が残った
     - 置ける高さの格子(pitch_grid)が変わったら全部: 音符の弦(同じ弦の重なりの切り方・仕込み)とソステヌートのつかみ方
       (hold_keys)が変わりうる。以前は比べていなかった
+    - 音色の版・弦の非線形(CNote.tone)が変わったら全部(弦を全部計算し直す)。響板の版(Compiled.board)はつまみと同じ
+      (響板・部屋の段だけ。body_kw に入る)
+    - つまみ(響板・部屋・響板の版・gain)が変わったら全部。音符も変わっていれば、つまみだけの扱い(前の本番を鳴らして
+      操作が止まるのを待つ)にはしない。以前は音符の時刻を返していて、それより前を前の版(古い部屋・響板)の本番のまま
+      final として出していた
     残っている例外: アクションのノイズの部屋の響きの量は曲全体のエネルギーで決める(body.action_audio)ので、後ろの音符を
     変えると前の響きの量もごくわずかに変わる(ここでは数えない)"""
     import body
@@ -496,7 +523,7 @@ def change_time(old: Compiled | None, new: Compiled):
     from collections import Counter
     ca = Counter(n.sig() for n in old.notes)
     cb = Counter(n.sig() for n in new.notes)
-    pre = body.max_pre_s()
+    pre = body.max_pre_s(new.board)   # 響板の版が違えば、下の knobs で全部になる
     for s in (ca - cb) + (cb - ca):
         ts.append(max(0.0, s[1] - pre))
     for a, b in ((old.sustain, new.sustain), (old.soft, new.soft), (old.sostenuto, new.sostenuto)):
@@ -508,10 +535,10 @@ def change_time(old: Compiled | None, new: Compiled):
     if t is not None:
         ts.append(t)
     knobs = body_kw(old) != body_kw(new) or old.gain_db != new.gain_db
+    if knobs:
+        return 0.0, not ts
     if ts:
         return min(ts), False
-    if knobs:
-        return 0.0, True
     return None, False
 
 
@@ -557,7 +584,7 @@ class Renderer:
         self.buffer_cp = None                # その版の Compiled
         self.buffer_complete = False         # その版の本番がそろった(共有バッファで、データより後ろも本番の無音にする)
         self._prev = None                    # 前に本番ができた版 (Compiled, audio)
-        self._sym_cache = None               # (sym_sig, F_audio, F_sym, N)
+        self._sym_cache = None               # (sym_sig, F_audio, F_sym, N, 響板の版)
         self.focus_s = 0.0                   # 先に計算したい時刻(再生位置・画面の左端)
         self.rate = {"strings": 40.0, "sym": 0.06, "body": 0.01}  # 弦: 音の秒 / 壁時計の秒。共鳴弦・響板: 壁時計 / 音の秒
         self.timings = []                    # [(rev, 段, 秒)](測定用)
@@ -635,7 +662,7 @@ class Renderer:
 
     def _render_rev(self, rev, cp: Compiled):
         fs = self.fs
-        self.drafts.mistune, self.drafts.tone = cp.mistune, cp.tone
+        self.drafts.mistune, self.drafts.tone, self.drafts.board = cp.mistune, cp.tone, cp.board
         t_start = time.perf_counter()
         prev_cp, prev_audio = self._prev if self._prev is not None else (None, None)
         t_c, knobs_only = change_time(prev_cp, cp)
@@ -735,7 +762,7 @@ class Renderer:
         self.timings.append((rev, "body" if reuse else "sym+body", dt))
         if self._stale(rev):
             return
-        self._sym_cache = (plan.sym_sig, mixed.F_audio, mixed.F_sym, mixed.N)
+        self._sym_cache = (plan.sym_sig, mixed.F_audio, mixed.F_sym, mixed.N, cp.board)
         self.final = (rev, y)
         self._prev = (cp, y)
         ctx.final = y
@@ -779,6 +806,7 @@ class Renderer:
         from body import add_action_force, add_action_noise, add_release_force
         F = np.zeros(plan.n)
         N = np.zeros((plan.n, 2))
+        board = cp.board
         for jb in plan.jobs:
             x = self.drafts.note_force(jb.cn.f0, jb.cn.vel, jb.cn.voicing, jb.hold_n)
             if x is None:
@@ -786,15 +814,15 @@ class Renderer:
             x = bend_warp(x, jb.i0, cp.bend, self.fs)
             m = min(len(x), plan.n - jb.i0)
             F[jb.i0:jb.i0 + m] += x[:m]
-            add_action_force(F, jb.i0, jb.f0r, jb.cn.speed, self.fs)   # 本番と同じアクションの音
-            add_action_noise(N, jb.i0, jb.f0r, jb.cn.speed, self.fs)
-            add_release_force(F, jb.i0 + max(1, int(round(jb.cn.dur * self.fs))), jb.f0r, self.fs)
+            add_action_force(F, jb.i0, jb.f0r, jb.cn.speed, self.fs, board)   # 本番と同じアクションの音
+            add_action_noise(N, jb.i0, jb.f0r, jb.cn.speed, self.fs, board)
+            add_release_force(F, jb.i0 + max(1, int(round(jb.cn.dur * self.fs))), jb.f0r, self.fs, board)
         y = perform.body_part(F, np.zeros(plan.n), self.fs, N=N, tail=True, **body_kw(cp))
         return (y * (CAL_GAIN * 10 ** (cp.gain_db / 20))).astype(np.float32)
 
     def audition_final(self, cp: Compiled | None, key, cents, vel, len_s):
         """仕込んだ音の試聴(audition の final: true)。下書きではなく、その鍵の本物の弦(仕込み・整音・調律の狂い・
-        tone・音律込み。共鳴弦なし・ソフトペダルなし)をその場で計算し、響板・部屋を通す。弦は self.cache に入れるので、
+        tone(音色の版・弦の非線形も)・音律込み。共鳴弦なし・ソフトペダルなし)をその場で計算し、響板・部屋(響板の版も)を通す。弦は self.cache に入れるので、
         同じ試聴の 2 回目からはすぐ鳴る。計算中に新しい試聴が来たら、古いほうは鳴らさない(None)。鳴らない鍵も None。"""
         import perform
         from midi_io import velocity_to_speed
@@ -831,17 +859,18 @@ class Renderer:
             return None   # もっと新しい試聴が来た
         from body import (action_force, action_noise, add_action_force, add_action_noise, add_release_force,
                           bridge_coupling, key_force)
-        F = bridge_coupling(x.astype(np.float64), f0r, fs=fs, speed=cn.speed)
-        pres = [a[0] for a in (action_noise(f0r, cn.speed, fs), action_force(f0r, cn.speed, fs),
-                               key_force(f0r, cn.speed, fs)) if a is not None]
+        board = cp.board if cp is not None else None   # 響板の版(None = body.BOARD)
+        F = bridge_coupling(x.astype(np.float64), f0r, fs=fs, board=board, speed=cn.speed)
+        pres = [a[0] for a in (action_noise(f0r, cn.speed, fs, board), action_force(f0r, cn.speed, fs, board),
+                               key_force(f0r, cn.speed, fs, board)) if a is not None]
         N = None
         if pres:   # 先触れのぶん前を空ける
             pre = max(pres)
             F = np.concatenate([np.zeros(pre), F])
             N = np.zeros((len(F), 2))
-            add_action_force(F, pre, f0r, cn.speed, fs)
-            add_action_noise(N, pre, f0r, cn.speed, fs)
-            add_release_force(F, pre + int(max(0.02, len_s) * fs), f0r, fs)
+            add_action_force(F, pre, f0r, cn.speed, fs, board)
+            add_action_noise(N, pre, f0r, cn.speed, fs, board)
+            add_release_force(F, pre + int(max(0.02, len_s) * fs), f0r, fs, board)
         kw = body_kw(cp) if cp is not None else {}
         gain = CAL_GAIN * 10 ** ((cp.gain_db if cp is not None else 0.0) / 20)
         y = perform.body_part(F, np.zeros(len(F)), fs, N=N, tail=True, **kw)
@@ -859,7 +888,7 @@ class Renderer:
             return None
         voicing = voicing_at(cp.voicing, key) if cp is not None else 0.0
         if cp is not None:
-            self.drafts.mistune, self.drafts.tone = cp.mistune, cp.tone
+            self.drafts.mistune, self.drafts.tone, self.drafts.board = cp.mistune, cp.tone, cp.board
         f0 = kf * 2 ** (cents / 1200)
         lo, hi, _ = bracket(vel)
         need = [(kf, lv, voicing) for lv in {lo, hi} if not self.drafts.has(kf, lv, voicing)]

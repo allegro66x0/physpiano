@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -389,7 +390,7 @@ def test_tone():
     y0, p0 = render.render_offline(compile_project(d, fs), fs, cache)
     d1 = copy.deepcopy(d)
     d1["instrument"]["tone"] = {"hammer_mass": 1.0, "damper_t60": 0.25, "sustain": 1.0, "strike": 1.0, "inharm": 1.0,
-                                "nonlinear": "soft"}   # 既定の値と、まだ読まない項目
+                                "x_future": "soft"}   # 既定の値と、知らない項目
     y1, p1 = render.render_offline(compile_project(d1, fs), fs, render.StringCache())
     assert np.array_equal(y0, y1)
     for name, v in (("hammer_mass", 1.6), ("damper_t60", 0.8), ("sustain", 0.7), ("prompt", 0.3), ("strike", 1.2),
@@ -446,6 +447,210 @@ def _tone_long(d, fs):
     db2.render(523.25, 70, 0.0)
     assert not np.array_equal(x110, db2.note_force(110.0, 70, 0.0))
     assert np.array_equal(x523, db2.note_force(523.25, 70, 0.0))
+
+
+def test_tone_versions_read():
+    """instrument.tone の音色の版(version)・弦の非線形(nonlinear)・響板の版(board)を読む。省けば None(鳴らすときの
+    エンジンの既定)。知らない値・型が違えば、ほかの項目と同じ invalid_project(path 付き)。"""
+    import strings
+    from engine.project import tone_kwargs, tone_nonlinear, tone_value, tone_version
+    d = load("project_min.json")
+    cp = compile_project(d)
+    assert tone_version(cp.tone) is None and tone_value(cp.tone, "nonlinear") is None and cp.board is None
+    assert tone_kwargs(cp.tone) == {} and tone_nonlinear(cp.tone) == "default"
+    d2 = copy.deepcopy(d)
+    d2["instrument"]["tone"] = {"version": 5, "nonlinear": "soft", "board": "v4"}
+    cp2 = compile_project(d2)
+    assert tone_version(cp2.tone) == 5 and tone_value(cp2.tone, "nonlinear") == "soft" and cp2.board == "v4"
+    assert tone_kwargs(cp2.tone) == {"tone": 5} and tone_nonlinear(cp2.tone) == "soft"
+    d2["instrument"]["tone"]["version"] = 4.0   # JSON の 4.0 も整数(スキーマの integer と同じ)
+    assert tone_version(compile_project(d2).tone) == 4
+    # 縦振動の倍率(long)は、選んだ非線形の縦の重みにかける。縦振動を解かない非線形(off・tension)ならそのまま
+    for nl, g, want in (("soft", 2.0, strings.LONG_GAIN_SOFT * 2.0), ("both", 0.5, 0.5)):
+        cfg = tone_nonlinear(compile_project(dict(d, instrument={**d["instrument"], "tone": {"nonlinear": nl, "long": g}})).tone)
+        assert cfg.longitudinal and cfg.long_gain == want, (nl, cfg)
+        assert cfg.long_fade == strings.nonlinear_config(nl).long_fade
+    for nl in ("off", "tension"):
+        t = compile_project(dict(d, instrument={**d["instrument"], "tone": {"nonlinear": nl, "long": 3.0}})).tone
+        assert tone_nonlinear(t) == nl
+    # 知らない値・型が違う
+    for name, v in (("version", 7), ("version", 0), ("version", "6"), ("version", 5.5), ("version", None), ("version", True),
+                    ("nonlinear", "default"), ("nonlinear", "physical2"), ("nonlinear", False), ("nonlinear", None),
+                    ("board", "v9"), ("board", "V8"), ("board", 8)):
+        dd = copy.deepcopy(d)
+        dd["instrument"]["tone"] = {name: v}
+        expect_error(dd, "invalid_project", f"/instrument/tone/{name}")
+    # スキーマの選択肢はエンジンが鳴らせるもの(画面の選択肢 editor/src/model/instrument.ts の CHOICES と同じ。
+    # 同じことは editor の instrument.test.ts が確かめる)
+    import body
+    import params
+    from engine.project import schema
+    props = schema()["properties"]["instrument"]["properties"]["tone"]["properties"]
+    assert set(props["version"]["enum"]) <= set(params.TONE_PRESETS)
+    assert set(props["board"]["enum"]) <= set(body.BOARDS)
+    for nl in props["nonlinear"]["enum"]:
+        strings.nonlinear_config(nl)   # 知らない名前なら ValueError
+    # ストレッチ調律は選んだ版で計算する(版で弦の硬さ B が変わる)
+    d3 = copy.deepcopy(d)
+    d3["instrument"]["stretch"] = 1.0
+    a = compile_project(d3).tuning
+    d3["instrument"]["tone"] = {"version": 5}
+    b = compile_project(d3).tuning
+    assert a.stretch.tone is None and b.stretch.tone == 5
+    assert a.hz(21) != b.hz(21) and b.hz(69) == 440.0
+
+
+@contextmanager
+def _engine_defaults(values):
+    """エンジンの既定(モジュールの値。{"params.TONE_VERSION": 5} の形)を一時的に変える。"""
+    import importlib
+    saved = {}
+    try:
+        for name, v in values.items():
+            mod, attr = name.split(".")
+            m = importlib.import_module(mod)
+            saved[name] = getattr(m, attr)
+            setattr(m, attr, v)
+        yield
+    finally:
+        for name, v in saved.items():
+            mod, attr = name.split(".")
+            setattr(importlib.import_module(mod), attr, v)
+
+
+# プロジェクトの項目 → それを省いたときに使うエンジンの既定(モジュールの値)
+_VERSION_GLOBALS = {"version": "params.TONE_VERSION", "nonlinear": "strings.NONLINEAR", "board": "body.BOARD"}
+
+
+def _versions_song():
+    """低音(縦振動・ストレッチが大きい)〜高音、ペダルあり(共鳴弦)の短い曲。"""
+    d = load("project_min.json")
+    d["notes"] = [{"id": f"n{i}", "beat": 0.5 * i, "len": 1.0, "key": k, "cents": 0.0, "vel": v}
+                  for i, (k, v) in enumerate([(33, 90), (45, 70), (60, 80), (76, 60), (93, 100)])]
+    d["pedals"]["sustain"] = [[0.0, 1.0], [3.0, 0.0]]
+    return d
+
+
+def _with_tone(d, **tone):
+    return {**d, "instrument": {**d["instrument"], "tone": {**(d["instrument"].get("tone") or {}), **tone}}}
+
+
+def _sounds(d, fs=44100):
+    """書き出し(render_offline)・本番の試聴(audition_final)・下書きの試聴(audition_audio)の音と、鍵の周波数。"""
+    cp = compile_project(d, fs)
+    y, _ = render.render_offline(cp, fs, render.StringCache())
+    r = render.Renderer(fs)
+    try:
+        a = r.audition_final(cp, 40, 0.0, 90, 0.4)
+        a2 = r.audition_final(cp, 81, 0.0, 70, 0.4)   # アクションの音は A3 より上だけ
+        b = r.audition_audio(cp, 64, 0.0, 70, 0.4)
+    finally:
+        r.close()
+    return {"offline": y, "final": a, "final_hi": a2, "draft": b, "keys": np.array([k["f0"] for k in cp.keys])}
+
+
+def _same_sounds(a, b):
+    return {k for k in a if not (a[k].shape == b[k].shape and np.array_equal(a[k], b[k]))}
+
+
+def test_tone_versions_sound():
+    """音色の版・弦の非線形・響板の版を選んで鳴らす(今の既定で)。
+    (1) 省くのと今の既定を明示するのは、書き出し・試聴・下書き・音律がビット単位で同じ
+    (2) 選ぶと音が変わり、エンジンの既定(params.TONE_VERSION・strings.NONLINEAR・body.BOARD)をその値にして省いたときと
+        ビット単位で同じ(弾いた弦・ダンパーが降りないときの長さ・共鳴弦・ストレッチ調律・下書き・駒の結合・アクションの音・
+        鍵の底と離鍵の音・1 音ずつの補正・響板の IR のどれもが選んだ値を使う)
+    (3) 音色の版・非線形を変えると弦を全部計算し直す(change_time が 0、つまみだけではない)。響板の版だけならつまみと同じ"""
+    with legacy_defaults.current():
+        _tone_versions_sound(["version", "nonlinear", "board"], {"version": 5, "nonlinear": "soft", "board": "v3"})
+
+
+def _tone_versions_sound(names, picks, fs=44100):
+    import importlib
+    d = _versions_song()
+    base = _sounds(d, fs)
+    now = {n: getattr(importlib.import_module(_VERSION_GLOBALS[n].split(".")[0]), _VERSION_GLOBALS[n].split(".")[1])
+           for n in names}
+    assert not _same_sounds(base, _sounds(_with_tone(d, **now), fs)), now          # (1)
+    cases = [{n: picks[n]} for n in names] + ([dict(picks)] if len(names) > 1 else [])
+    cp0 = compile_project(d, fs)
+    got = {}
+    for pick in cases:
+        mine = got[tuple(sorted(pick))] = _sounds(_with_tone(d, **pick), fs)
+        diff = _same_sounds(base, mine)
+        assert "offline" in diff, pick
+        with _engine_defaults({_VERSION_GLOBALS[n]: v for n, v in pick.items()}):
+            glob = _sounds(d, fs)
+        assert not _same_sounds(mine, glob), (pick, _same_sounds(mine, glob))   # (2)
+        t, knobs = render.change_time(cp0, compile_project(_with_tone(d, **pick), fs))
+        assert t == 0.0 and knobs == (set(pick) == {"board"}), (pick, t, knobs)   # (3)
+    if "version" in names:
+        # 版で弦の硬さ B が変わるので、ストレッチ調律(鍵の周波数)も変わる
+        assert not np.array_equal(base["keys"], got[("version",)]["keys"])
+    if "nonlinear" in names:
+        # 縦振動の倍率(long)は選んだ非線形にかかる: soft × 2 = 縦の重み 0.2 を既定にしたのと同じ
+        import strings
+        mine = _sounds(_with_tone(d, nonlinear="soft", long=2.0), fs)
+        with _engine_defaults({"strings.NONLINEAR": strings.Nonlinear(long_gain=2 * strings.LONG_GAIN_SOFT,
+                                                                      long_fade=strings.LONG_FADE_SOFT)}):
+            glob = _sounds(d, fs)
+        assert not _same_sounds(mine, glob)
+
+
+def test_tone_versions_pinned():
+    """以前の既定(版 1・非線形なし・響板 v1)のまま、それを明示しても同じ音(省いたときの既定は鳴らすときのエンジンの既定)。"""
+    d = _versions_song()
+    assert not _same_sounds(_sounds(d), _sounds(_with_tone(d, version=1, nonlinear="off", board="v1")))
+
+
+def test_board_change_room_only():
+    """響板の版を変えたら、響板・部屋の段だけ計算し直す(弦も共鳴弦も計算し直さない。画面の ROOM_ONLY と同じ)。
+    本番は、いちから計算した音とビット単位で同じ。音符やほかのつまみと一緒に変えたら全部(つまみだけの扱いにしない)。
+    変わった音符の先触れの長さは、選んだ響板の版で決める。"""
+    with legacy_defaults.current():
+        _board_change()
+
+
+def _board_change(fs=44100):
+    import body
+    d = _versions_song()
+    cp1 = compile_project(d, fs)
+    cp2 = compile_project(_with_tone(d, board="v4"), fs)
+    assert render.change_time(cp1, cp2) == (0.0, True)
+    d3 = _with_tone(d, board="v4")
+    d3["notes"] = copy.deepcopy(d3["notes"])
+    d3["notes"][4]["vel"] = 30
+    assert render.change_time(cp1, compile_project(d3, fs)) == (0.0, False)
+    # 部屋のつまみと音符を一緒に変えても全部(以前は音符の時刻を返し、それより前を古い部屋の本番のまま final にしていた)
+    d4 = copy.deepcopy(d)
+    d4["instrument"]["room"]["wet"] = 0.6
+    d4["notes"][4]["vel"] = 30
+    assert render.change_time(cp1, compile_project(d4, fs)) == (0.0, False)
+    # 先触れ: 今の既定(v8)は鍵の底の音・アクションの音が打鍵より前から鳴るので前にずらす。v3 にはないので音符の時刻のまま
+    d5 = copy.deepcopy(d)
+    d5["notes"][4]["vel"] = 30
+    t_note = compile_project(d5, fs).notes[4].t
+    t8, _ = render.change_time(cp1, compile_project(d5, fs))
+    assert abs(t8 - (t_note - body.max_pre_s())) < 1e-12 and body.max_pre_s() > 0, (t8, t_note)
+    t3, knobs = render.change_time(compile_project(_with_tone(d, board="v3"), fs), compile_project(_with_tone(d5, board="v3"), fs))
+    assert body.max_pre_s("v3") == 0.0 and t3 == t_note and not knobs, (t3, t_note)
+    # Renderer: 響板の版だけ変える → 弦は計算し直さず、共鳴弦の段も使い回す。本番はいちから計算したものと同じ
+    r = render.Renderer(fs)
+    try:
+        for rev, cp in ((1, cp1), (2, cp2)):
+            r.submit(rev, cp)
+            t0 = time.time()
+            while (r.final is None or r.final[0] != rev) and time.time() - t0 < 120:
+                time.sleep(0.05)
+            assert r.final[0] == rev
+            if rev == 1:
+                renders = r.cache.renders
+        assert r.cache.renders == renders, (r.cache.renders, renders)
+        assert any(rv == 2 and k == "body" for rv, k, _ in r.timings), r.timings   # 共鳴弦の段を使い回した
+        y_inc = np.asarray(r.final[1])
+    finally:
+        r.close()
+    y_fresh, _ = render.render_offline(cp2, fs)
+    assert np.array_equal(y_inc, y_fresh), float(np.max(np.abs(y_inc - y_fresh)))
 
 
 def test_calibration():

@@ -11,7 +11,9 @@
 - 共鳴弦・ソフトペダル・仕込みは入らない(下書きの限界)。
 - メモリだけに持つ(LRU)。ディスクに残すのは後回し。
 
-鍵: (f0 を相対 1e-6 で丸めたもの, 段, その鍵の整音, fs, エンジンの版)。
+鍵: (f0 を相対 1e-6 で丸めたもの, 段, その鍵の整音, fs, エンジンの版, 既定の指紋, 調律の狂い, 弦のつまみ(音色の版も),
+     縦振動の倍率, 弦の非線形, 響板の版)。弦の非線形・音色の版・響板の版はプロジェクトで選べる(instrument.tone。
+     省けばエンジンの既定)。力は駒の結合(body.bridge_coupling)のあとなので、響板の版を変えると作り直す。
 """
 from __future__ import annotations
 
@@ -55,17 +57,18 @@ class DraftBank:
         self._lock = threading.Lock()
         self.renders = 0
         self.mistune = (1.0, 0)   # 調律の狂い (強さ, 種)。エンジンが今のプロジェクトの値を入れる
-        self.tone = ()            # 弦の音色のつまみ(project.read_tone)。エンジンが今のプロジェクトの値を入れる
+        self.tone = ()            # 弦の音色のつまみと音色の版・弦の非線形(project.read_tone)。エンジンが今のプロジェクトの値を入れる
+        self.board = None         # 響板の版(Compiled.board。None = body.BOARD)。〃
 
     # --- 鍵と出し入れ -------------------------------------------------------
     def key(self, f0, level, voicing):
-        from .project import tone_kwargs, tone_long
+        from .project import tone_kwargs, tone_long, tone_value
         from .render import tone_sig
         mis = (float(self.mistune[0]), int(self.mistune[1]))
-        # ダンパー(T60_release)は鳴らすときにかけるので、鍵には入れない
+        # ダンパー(T60_release)は鳴らすときにかけるので、鍵には入れない。音色の版は tk に入る(NoteParams の tone)
         tk = tuple(sorted(tone_kwargs(self.tone, release=False).items()))
         return (round_f0(f0), int(level), round(float(voicing), 6), self.fs, ENGINE_VERSION, tone_sig(), mis, tk,
-                tone_long(self.tone))
+                tone_long(self.tone), tone_value(self.tone, "nonlinear"), self.board)
 
     def has(self, f0, level, voicing) -> bool:
         with self._lock:
@@ -99,7 +102,7 @@ class DraftBank:
         f = k[0]
         p = NoteParams(f, voicing=voicing, mistune=k[6][0], mistune_seed=k[6][1], **dict(k[7]))
         x = render_note(f, velocity_to_speed(level), DRAFT_S, fs=self.fs, params=p, nonlinear=tone_nonlinear(self.tone))
-        x = bridge_coupling(x, f, fs=self.fs, speed=velocity_to_speed(level)).astype(np.float32)
+        x = bridge_coupling(x, f, fs=self.fs, board=k[10], speed=velocity_to_speed(level)).astype(np.float32)
         self.renders += 1
         self._put(k, x)
 
