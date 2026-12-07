@@ -179,6 +179,14 @@ describe("DAW の窓の中(host=link)の New・Open・Save", () => {
     expect(s.project).toBe(before);
   });
 
+  it("Open のあと New したら、写しの名前の候補を前の曲の名前のままにしない", async () => {
+    const s = await makeLinkStore();
+    s.openDocument({ ...newProject("other-id"), notes: [note("x", 2)] }, "song.json");
+    expect(s.fileName).toBe("song.json");
+    s.newDocument();
+    expect(s.fileName).toBe("project.json");
+  });
+
   it("Save(Ctrl+S)はファイルに書かず、DAW のソングに保存されると知らせる", async () => {
     const s = await makeLinkStore();
     const { saveProjectFile } = await import("./ui/files");

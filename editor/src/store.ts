@@ -540,6 +540,7 @@ export class EditorStore {
   newDocument(): void {
     if (this.connection.inLink) {
       this.replaceInPlace(newProject(this.project.id));
+      this.fileName = "project.json"; // 写し(Save Copy)の名前の候補に、前に開いた曲の名前を残さない
       this.addLog("info", "このトラックを新しくしました(Ctrl+Z で戻せます。DAW のソングを保存すると残ります)");
       this.emit();
       return;
