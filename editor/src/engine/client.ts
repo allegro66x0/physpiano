@@ -424,4 +424,13 @@ export class EngineClient {
     const req = `exp-${++this.exportCount}`;
     return this.send({ type: "export", req, start_beat, end_beat }) ? req : null;
   }
+
+  /** TAKE(DAW のトラックへ書き出す。§6.2)。end_beat を省くと、エンジンが曲の終わり + 余韻までにする */
+  exportTake(start_beat: number, end_beat?: number): string | null {
+    this.flush();
+    const req = `take-${++this.exportCount}`;
+    const msg: EditorToEngine =
+      end_beat === undefined ? { type: "export", req, start_beat, kind: "take" } : { type: "export", req, start_beat, end_beat, kind: "take" };
+    return this.send(msg) ? req : null;
+  }
 }
