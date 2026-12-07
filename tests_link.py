@@ -5,7 +5,8 @@
 
 共有バッファの形(位置・大きさ・seqlock)、書いた音が読める、generation の切り替えと古いファイルの片付け、Link の状態の読み取り、
 HTTP(attach / status / project / detach / 409 / token)、host_playing と host、サンプルレートを変えたときの作り直し、
-attach したプロジェクトを画面の古い project.set から守る、偽の Link(tools/fake_link.py)で読んで無音でないこと・バウンス。
+attach したプロジェクトを画面の古い project.set から守る、偽の Link(tools/fake_link.py)で読んで無音でないこと・バウンス、
+TAKE(§6.2。POST /link/take・GET /link/status の take の移り変わり・409 busy・画面への export.done)。
 """
 from __future__ import annotations
 
@@ -808,6 +809,143 @@ async def _test_hello_and_set_wait():
     finally:
         linkapi.compile_project = real
         fl.close()
+        await eng.stop()
+
+
+def test_link_take():
+    """TAKE(§6.2)を Link から: GET /link/status の take が idle → rendering → done と移り、POST /link/take は {}、
+    書いている途中は 409 busy(画面の export kind: "take" も busy)。Link から始めても画面に export.progress / export.done
+    (req は link-take-<番号>、take 付き)が届く。name のファイル名に使えない文字は _、同じ名前でも上書きしない。
+    待つ間にプロジェクトが変わったら新しい版を待って書き、take の rev はその版(export と同じ)"""
+    asyncio.run(_test_link_take())
+
+
+async def _test_link_take():
+    import aiohttp
+    import soundfile as sf
+    from engine import take as T
+    from engine.project import sample_of
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", take_dir=tmp / "takes", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    run = lambda f, *a, **k: loop.run_in_executor(None, lambda: f(*a, **k))   # noqa: E731
+    real_write = T.write_take
+    fl = None
+    try:
+        base = f"http://127.0.0.1:{eng.port}"
+        H = {"X-Physpiano-Token": eng.token}
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            await c.recv_until(lambda m: m["type"] == "hello.ok")
+            p = small_project("99999999-9999-4999-8999-999999999999")
+            fl = FakeLink(tmp / "physpiano" / "engine.json")
+            await run(fl.attach, p)
+            m = await c.recv_until(lambda m: m["type"] == "project.load")
+            await _wait_final(c, m["rev"])
+            st = await run(fl.status)
+            assert st["take"] == {"state": "idle", "fraction": 0.0, "path": None, "rev": None, "bar": None,
+                                  "start_beat": None, "start_s": None, "frames": None, "sample_rate": None,
+                                  "error": None}, st["take"]
+
+            async def post(body, headers=H):
+                async with s.post(f"{base}/link/take", json=body, headers=headers) as r:
+                    return r.status, await r.json()
+
+            async def until_done():
+                t0 = time.time()
+                while time.time() - t0 < 120:
+                    tk = (await run(fl.status))["take"]
+                    if tk["state"] in ("done", "error"):
+                        return tk
+                    await asyncio.sleep(0.1)
+                raise TimeoutError
+
+            # 形の違う要求・ほかの Link・token
+            assert (await post({"instance": fl.instance}, headers={}))[0] == 403
+            for bad in ({"name": "x"}, {"instance": fl.instance, "start_beat": -1}, {"instance": fl.instance, "name": 5},
+                        {"instance": fl.instance, "start_beat": 2, "end_beat": 2}):
+                code, j = await post(bad)
+                assert code == 400 and j["error"] == "bad_request", (bad, code, j)
+            code, j = await post({"instance": "other-link"})
+            assert code == 409 and j["error"] == "in_use", (code, j)
+            assert (await run(fl.status))["take"]["state"] == "idle"
+
+            # 書くのを 1 秒遅らせて、書いている途中を見る
+            def slow(*a, **k):
+                time.sleep(1.0)
+                return real_write(*a, **k)
+
+            T.write_take = slow
+            code, j = await post({"instance": fl.instance, "name": "Grand Piano: L/R"})
+            assert code == 200 and j == {}, (code, j)
+            tk = (await run(fl.status))["take"]
+            assert tk["state"] == "rendering" and tk["path"] is None and tk["start_beat"] == 0.0, tk
+            code, j = await post({"instance": fl.instance})
+            assert code == 409 and j["error"] == "busy", (code, j)
+            await c.send(type="export", req="e9", kind="take", start_beat=0.0)
+            m = await c.recv_until(lambda m: m["type"] == "export.error" and m.get("req") == "e9")
+            assert m["code"] == "busy", m
+            done = await c.recv_until(lambda m: m["type"] in ("export.done", "export.error") and m.get("req") == "link-take-1")
+            assert done["type"] == "export.done", done
+            assert any(x["type"] == "export.progress" and x["req"] == "link-take-1" for x in c.got)
+            T.write_take = real_write
+            tk = (await run(fl.status))["take"]
+            assert tk == done["take"] and done["path"] == tk["path"], (tk, done)
+            assert tk["state"] == "done" and tk["fraction"] == 1.0 and tk["rev"] == eng.rev and tk["bar"] == 1
+            assert tk["sample_rate"] == eng.fs and tk["error"] is None
+            path1 = Path(tk["path"])
+            assert path1.parent == tmp / "takes" / p["id"][:8] and path1.name.startswith("Grand Piano_ L_R_bar1_r"), path1
+            x, sr = sf.read(str(path1), dtype="float32", always_2d=True)
+            assert len(x) == tk["frames"] and sr == eng.fs and float(np.max(np.abs(x))) > 1e-3
+
+            # 2 回目: 拍 4(4/4 の 2 小節目)から。前の TAKE は消さない
+            code, _ = await post({"instance": fl.instance, "name": "Grand Piano: L/R", "start_beat": 4.0})
+            assert code == 200
+            tk2 = await until_done()
+            assert tk2["state"] == "done" and tk2["bar"] == 2 and tk2["path"] != str(path1), tk2
+            assert path1.is_file() and Path(tk2["path"]).is_file()
+            await c.recv_until(lambda m: m["type"] == "export.done" and m.get("req") == "link-take-2")
+
+            # 待つ間にプロジェクトが変わる: つまみだけの変更は 0.3 秒待ってから計算するので、その間に TAKE を始め、
+            # もう一度変える → TAKE は最後の版を待って書く
+            rev0 = eng.rev
+            p2 = copy.deepcopy(p)
+            p2["instrument"]["room"]["wet"] = 0.5
+            await c.send(type="project.set", rev=rev0 + 1, project=p2)
+            t0 = time.time()
+            while eng.rev != rev0 + 1 and time.time() - t0 < 10:
+                await asyncio.sleep(0.01)
+            assert eng.rev == rev0 + 1
+            code, _ = await post({"instance": fl.instance, "end_beat": 4.0})
+            assert code == 200
+            p3 = copy.deepcopy(p2)
+            p3["instrument"]["room"]["wet"] = 0.6
+            await c.send(type="project.set", rev=rev0 + 2, project=p3)
+            tk3 = await until_done()
+            assert tk3["state"] == "done" and tk3["rev"] == rev0 + 2, (tk3, eng.rev)
+            x, _ = sf.read(tk3["path"], dtype="float32", always_2d=True)
+            fin = eng.renderer.final_for(rev0 + 2)
+            nf = int(0.010 * eng.fs)
+            assert len(x) == sample_of(eng.cp.tempo.sec(4.0), eng.fs) and np.array_equal(x[:-nf], fin[:len(x) - nf])
+            # そのあと画面で編集 → Link の rev と take の rev が違う(Link は OLD と出す)
+            p4 = copy.deepcopy(p3)
+            p4["notes"][0]["vel"] = 50
+            await c.send(type="project.set", rev=rev0 + 3, project=p4)
+            await asyncio.sleep(0.3)
+            st = await run(fl.status)
+            assert st["rev"] == rev0 + 3 and st["take"]["rev"] == rev0 + 2
+            assert not list((tmp / "takes").rglob("*.partial"))
+            await ws.close()
+    finally:
+        T.write_take = real_write
+        if fl is not None:
+            fl.close()
         await eng.stop()
 
 

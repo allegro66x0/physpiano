@@ -6,6 +6,8 @@
 - 音ごとの弦のキャッシュ(音を動かしただけ・つまみを変えただけでは弦を計算し直さない)、音量の較正
 - サーバー: WebSocket で hello → hello.ok、project.set → tuning.keys と status(最後に全音符が strings_done、
   coverage が final)、token・Origin、エラー、wav の書き出し
+- TAKE(§6.2): 拍 → 小節、BWF の wav(bext の TimeReference を自分で読む・soundfile で読み戻す)、名前と置き場所、
+  .partial が残らない・上書きしない、export の kind: "take"(範囲・余韻・本番と同じ中身)
 --bench: project_full.json 程度と、100 音ほどの曲で、project.set から全部 final になるまでの時間
 """
 from __future__ import annotations
@@ -1294,6 +1296,224 @@ async def _test_export_error_and_pumps():
             await ws.close()
     finally:
         render.ir_len = real_ir_len
+        await eng.stop()
+
+
+# ----------------------------------------------------------------------------
+# TAKE(DAW のトラックへ書き出す。§6.2)
+# ----------------------------------------------------------------------------
+def _riff_chunks(path):
+    """wav の RIFF を自分で読む → ({チャンクの名前: 中身}, 名前の並び)。大きさと並びが正しいかも確かめる"""
+    import struct
+    b = Path(path).read_bytes()
+    assert b[:4] == b"RIFF" and b[8:12] == b"WAVE", b[:12]
+    assert struct.unpack("<I", b[4:8])[0] == len(b) - 8
+    out, order, i = {}, [], 12
+    while i + 8 <= len(b):
+        cid = b[i:i + 4].decode("ascii")
+        size = struct.unpack("<I", b[i + 4:i + 8])[0]
+        out[cid] = b[i + 8:i + 8 + size]
+        order.append(cid)
+        i += 8 + size + (size & 1)
+    assert i == len(b), (i, len(b))
+    return out, order
+
+
+def _time_reference(bext: bytes) -> int:
+    """bext(EBU Tech 3285)の TimeReference(338 バイト目からの u32 2 つ。下位・上位)"""
+    import struct
+    lo, hi = struct.unpack("<II", bext[338:346])
+    return lo | (hi << 32)
+
+
+def test_take_file():
+    """TAKE の wav: 32 bit float + bext(TimeReference = 始まりのサンプル)で、soundfile で読み戻せる。名前は使えない文字を _ に、
+    .partial に書いてから名前を変え、.partial は残さない。同じ名前があれば -2 などを付け、ほかのファイルは上書きも消しもしない"""
+    import struct
+    import soundfile as sf
+    from engine import take
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_take_"))
+    fs = 48000
+    rng = np.random.default_rng(1)
+    y = (rng.standard_normal((fs, 2)) * 0.1).astype(np.float32)
+    nf = int(0.010 * fs)
+
+    # 名前
+    assert take.safe_name(None) == "physpiano" and take.safe_name("  ") == "physpiano" and take.safe_name("") == "physpiano"
+    assert take.safe_name('Piano 1/L:R*?"<>|\\') == "Piano 1_L_R_______"
+    assert take.safe_name("ピアノ 右手") == "ピアノ 右手"
+    assert take.safe_name("a\tb\x00c") == "a_b_c"
+    assert len(take.safe_name("x" * 500)) <= 64
+    when = time.struct_time((2026, 12, 7, 9, 5, 3, 0, 341, -1))
+    stem = take.take_stem("Grand", 3, 12, when)
+    assert stem == "Grand_bar3_r12_20261207-090503"
+
+    # 途中で切る: 中身はそのまま、最後の 10 ms だけフェード(export と同じ)。bext の TimeReference = a
+    folder = tmp / "abcd1234"
+    a, b = 1000, fs // 2
+    p = take.write_take(folder, stem, y, a, b, fs, description="physpiano take", when=when)
+    assert p == folder / f"{stem}.wav"
+    assert sorted(x.name for x in folder.iterdir()) == [p.name]          # .partial が残らない
+    x, sr = sf.read(str(p), dtype="float32", always_2d=True)
+    assert sf.info(str(p)).subtype == "FLOAT"
+    assert sr == fs and x.shape == (b - a, 2)
+    assert np.array_equal(x[:-nf], y[a:b - nf])
+    assert np.array_equal(x[-nf:], y[b - nf:b] * np.linspace(1.0, 0.0, nf, dtype=np.float32)[:, None])
+    ch, order = _riff_chunks(p)
+    assert order[0] == "fmt " and order[-1] == "data" and {"bext", "fact"} <= set(order), order
+    assert struct.unpack("<HHIIHH", ch["fmt "][:16]) == (3, 2, fs, fs * 8, 8, 32)     # WAVE_FORMAT_IEEE_FLOAT
+    assert struct.unpack("<I", ch["fact"])[0] == b - a
+    bx = ch["bext"]
+    assert len(bx) > 602 and _time_reference(bx) == a
+    assert bx[:14] == b"physpiano take" and bx[256:265] == b"physpiano"
+    assert bx[320:338] == b"2026-12-0709:05:03"                         # OriginationDate・Time
+    assert struct.unpack("<H", bx[346:348])[0] == 1                      # Version
+    assert bx[602:].rstrip(b"\0").endswith(b"\r\n") and b"F=48000" in bx[602:]   # CodingHistory
+
+    # 曲の終わりより先まで: 足りないところは無音で埋め、フェードしない
+    p2 = take.write_take(folder, stem, y, fs // 2, fs + 2000, fs, when=when)
+    x2, _ = sf.read(str(p2), dtype="float32", always_2d=True)
+    assert x2.shape == (fs // 2 + 2000, 2)
+    assert np.array_equal(x2[:fs // 2], y[fs // 2:]) and not np.any(x2[fs // 2:])
+    # 同じ名前: -2 を付ける(前のファイルはそのまま)。ほかのファイル(-3・落ちた前の .partial)も上書きしない・消さない
+    assert p2 == folder / f"{stem}-2.wav"
+    assert np.array_equal(sf.read(str(p), dtype="float32", always_2d=True)[0], x)
+    (folder / f"{stem}-3.wav").write_bytes(b"keep")
+    (folder / f"{stem}.wav.partial").write_bytes(b"old")
+    p4 = take.write_take(folder, stem, y, 0, 100, fs, when=when)
+    assert p4 == folder / f"{stem}-4.wav"
+    assert (folder / f"{stem}-3.wav").read_bytes() == b"keep" and (folder / f"{stem}.wav.partial").read_bytes() == b"old"
+    assert sorted(x.name for x in folder.iterdir()) == sorted(
+        [p.name, p2.name, f"{stem}-3.wav", p4.name, f"{stem}.wav.partial"])
+
+    # TimeReference の上位 32 bit
+    bx = take.bext_chunk(2 ** 32 + 5, when, fs)
+    assert len(bx) >= 602 and len(bx) % 2 == 0 and _time_reference(bx) == 2 ** 32 + 5
+
+    # 書いている途中で失敗: 自分の .partial は消し、wav は作らない
+    class Boom:
+        shape = (fs, 2)
+
+        def __len__(self):
+            return fs
+
+        def __getitem__(self, k):
+            raise RuntimeError("途中で失敗したつもり")
+
+    f2 = tmp / "boom"
+    try:
+        take.write_take(f2, "boom", Boom(), 0, 1000, fs, when=when)
+        raise AssertionError("失敗しなかった")
+    except RuntimeError:
+        pass
+    assert list(f2.iterdir()) == []
+    # 4 GB を越える wav(RIFF の大きさに入らない)は書き始める前に断る
+    try:
+        take.write_take(f2, "big", y, 0, 600_000_000, fs, when=when)
+        raise AssertionError("断らなかった")
+    except ValueError:
+        pass
+    assert list(f2.iterdir()) == []
+
+
+def test_take_export():
+    """画面の export(kind: "take"): 本番がそろってから、本番と同じ音を BWF の wav に書く。範囲を渡せばその範囲
+    (最後の 10 ms をフェード)、end_beat を省けばいちばん遅い音符・ペダルの終わり + 余韻(離鍵のあとの弦 + 響板・部屋の IR)まで。
+    export.done に take(state・path・rev・bar・frames など)が付き、置き場所は <takes>/<id の頭 8 文字>/<name>_bar<小節>_r<rev>_<時刻>.wav"""
+    asyncio.run(_test_take_export())
+
+
+async def _test_take_export():
+    import re
+    import aiohttp
+    import soundfile as sf
+    from engine.server import Engine
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_take_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", take_dir=tmp / "takes", static_dir=tmp / "nodist")
+    await eng.start()
+    try:
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            await c.recv_until(lambda m: m["type"] == "hello.ok")
+            assert eng.take["state"] == "idle"
+            d = load("project_min.json")
+            d["id"] = "abcdef12-0000-4000-8000-000000000001"
+            d["meter"] = [{"bar": 1, "num": 3, "den": 4}]          # 3/4: 拍 3 は 2 小節目の頭
+            d["notes"] = [{"id": "a", "beat": 0.0, "len": 1.0, "key": 60, "cents": 0.0, "vel": 90},
+                          {"id": "b", "beat": 3.0, "len": 2.0, "key": 67, "cents": 0.0, "vel": 80}]
+            d["pedals"]["sustain"] = [[0.0, 1.0], [6.0, 0.0]]     # 音より後まで踏む → 終わりはペダル + 余韻
+            await c.send(type="project.set", rev=1, project=d)
+            await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == 1 and m["pending"] == 0
+                               and all(cv[2] == "final" for cv in m["coverage"]))
+            fs = eng.fs
+            nf = int(0.010 * fs)
+
+            async def take_done(req):
+                m = await c.recv_until(lambda m: m["type"] in ("export.done", "export.error") and m.get("req") == req)
+                assert m["type"] == "export.done", m
+                return m
+
+            # 形の違う要求(TAKE の状態は変えない)
+            for bad in ({"kind": "zip", "start_beat": 0.0}, {"kind": "take", "start_beat": 2.0, "end_beat": 2.0},
+                        {"kind": "take", "start_beat": -1.0}):
+                await c.send(type="export", req="bad", **bad)
+                m = await c.recv_until(lambda m: m["type"] in ("export.done", "export.error") and m.get("req") == "bad")
+                assert m["type"] == "export.error" and m["code"] == "bad_request", (bad, m)
+            assert eng.take["state"] == "idle"
+
+            # 範囲を渡す: 拍 3〜5(2 小節目から)
+            await c.send(type="export", req="t1", kind="take", start_beat=3.0, end_beat=5.0)
+            m = await take_done("t1")
+            tk = m["take"]
+            a, b = sample_of(eng.cp.tempo.sec(3.0), fs), sample_of(eng.cp.tempo.sec(5.0), fs)
+            assert tk["state"] == "done" and tk["fraction"] == 1.0 and tk["error"] is None, tk
+            assert tk["rev"] == 1 and tk["bar"] == 2 and tk["start_beat"] == 3.0 and abs(tk["start_s"] - a / fs) < 1e-12
+            assert tk["frames"] == b - a and tk["sample_rate"] == fs and tk["path"] == m["path"]
+            assert any(x["type"] == "export.progress" and x["req"] == "t1" and x["fraction"] == 1.0 for x in c.got)
+            assert eng.take == tk
+            p = Path(m["path"])
+            assert p.parent == tmp / "takes" / "abcdef12", p
+            assert re.fullmatch(r"physpiano_bar2_r1_\d{8}-\d{6}\.wav", p.name), p.name
+            x, sr = sf.read(str(p), dtype="float32", always_2d=True)
+            fin = eng.renderer.final[1]
+            assert sr == fs and x.shape == (b - a, 2)
+            assert np.array_equal(x[:-nf], fin[a:b - nf])
+            assert _time_reference(_riff_chunks(p)[0]["bext"]) == a
+
+            # end_beat を省く → 最後の音符・ペダルの終わり + 余韻まで。そこから先の本番はほとんど無音
+            await c.send(type="export", req="t2", kind="take", start_beat=0.0)
+            m = await take_done("t2")
+            tk = m["take"]
+            x, sr = sf.read(m["path"], dtype="float32", always_2d=True)
+            pedal_end = sample_of(eng.cp.tempo.sec(6.0), fs)
+            want = pedal_end + int(render.release_len_s(eng.cp.tone) * fs) + render.ir_len(eng.cp, fs)
+            assert tk["frames"] == len(x) >= want, (tk["frames"], want)
+            assert len(x) < len(fin)
+            assert tk["bar"] == 1 and tk["start_s"] == 0.0 and _time_reference(_riff_chunks(m["path"])[0]["bext"]) == 0
+            assert np.array_equal(x[:-nf], fin[:len(x) - nf])
+            peak = float(np.max(np.abs(fin)))
+            assert float(np.max(np.abs(fin[len(x):]))) < peak * 1e-4, float(np.max(np.abs(fin[len(x):]))) / peak
+            assert Path(m["path"]) != p and p.is_file()
+
+            # 曲の終わり + 余韻より後から: 書けない(export.error。take は error)。次の TAKE は書ける
+            await c.send(type="export", req="t3", kind="take", start_beat=1000.0)
+            m = await c.recv_until(lambda m: m["type"] in ("export.done", "export.error") and m.get("req") == "t3")
+            assert m["type"] == "export.error" and m["code"] == "bad_request", m
+            assert eng.take["state"] == "error" and eng.take["error"] and eng.take["path"] is None
+            await c.send(type="export", req="t4", kind="take", start_beat=0.0, end_beat=1.0)
+            m = await take_done("t4")
+            assert m["take"]["frames"] == sample_of(eng.cp.tempo.sec(1.0), fs)
+            assert not list((tmp / "takes").rglob("*.partial"))
+            # ふつうの export(kind なし)は今までどおり exports に書く(take は付かない)
+            await c.send(type="export", req="e1", start_beat=0.0, end_beat=4.0)
+            m = await c.recv_until(lambda m: m["type"] in ("export.done", "export.error") and m.get("req") == "e1")
+            assert m["type"] == "export.done" and "take" not in m and Path(m["path"]).parent == tmp / "exports", m
+            await ws.close()
+    finally:
         await eng.stop()
 
 
