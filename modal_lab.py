@@ -10,7 +10,10 @@
 - g2      : G2 を mf で 4 秒(録音にない音。前から「安っぽい」と言われている音)
 - sustain : C4・A4・C6 を 6 秒ずつ(ref_lab.py と同じ)
 - scale   : A0〜C8 の 12 音を mf で(ref_lab.py と同じ)
+- pp_low・pp_mid・pp_high・ff_low・ff_mid・ff_high: 低音(A1・C2・A2)・中音(A3・C4・A4・C5)・高音(F#5・C6・C7)を pp(30)か
+  ff(124)で 2.5 秒ずつ(Iowa に pp・ff のある音。--pieces で選んだときだけ。2026-12-08)
 各曲で RMS を録音(g2 は α = 0)にそろえ、全体に同じ固定ゲイン(全体のピーク −1 dBFS)をかける。
+--no-ravel なら refs/ravel/ を読まず、左端の候補にそろえる(refs/ravel/pieces.wav がないときも同じ)。
 """
 from __future__ import annotations
 
@@ -28,8 +31,13 @@ ROOT = Path(__file__).parent
 OUT = ROOT / "out" / "tone_lab" / "modal"
 FS = ref_lab.FS
 PIECES = ("bass", "g2", "mid", "sustain", "scale", "treble")
+# 強さごとの単音(--pieces で選んだときだけ): 名前 → (強さ, 鍵の列)
+DYN_PIECES = {f"{d}_{r}": (v, ks) for d, v in (("pp", 30), ("ff", 124))
+              for r, ks in (("low", (33, 36, 45)), ("mid", (57, 60, 69, 72)), ("high", (78, 84, 96)))}
 LABEL = {"bass": "低音(A1・C2・A2、pp〜ff)", "g2": "G2(mf、4 秒)", "mid": "A3・C4・A4(mf、3 秒ずつ)", "sustain": "C4・A4・C6(6 秒ずつ)",
          "scale": "A0〜C8 の 12 音(mf)", "treble": "C6・C7・C8(pp〜ff)"}
+LABEL.update({k: f"{ {'low': '低音(A1・C2・A2)', 'mid': '中音(A3・C4・A4・C5)', 'high': '高音(F#5・C6・C7)'}[k[3:]]}、"
+                 f"{k[:2]}、2.5 秒ずつ" for k in DYN_PIECES})
 
 
 VARIANTS = ["版5="]
@@ -77,7 +85,9 @@ def pieces():
     p = ref_lab.pieces()
     p["g2"] = [(0.0, 43, 76, 4.0)]
     p["mid"] = [(0.0, 57, 76, 3.0), (3.5, 60, 76, 3.0), (7.0, 69, 76, 3.0)]
-    return {k: p[k] for k in PIECES}
+    for k, (v, ks) in DYN_PIECES.items():
+        p[k] = [(3.0 * i, m, v, 2.5) for i, m in enumerate(ks)]
+    return {k: p[k] for k in PIECES + tuple(DYN_PIECES)}
 
 
 def main(argv=None):
@@ -85,7 +95,9 @@ def main(argv=None):
     ap.add_argument("--variants", nargs="*", default=VARIANTS)
     ap.add_argument("--tags", nargs="*", default=[], help="物差しの表に並べる partial_lab.py のタグ")
     ap.add_argument("--out", default=str(OUT), help="書き出す場所")
-    ap.add_argument("--pieces", nargs="*", default=None, help=f"書き出す曲(既定は全部: {' '.join(PIECES)})")
+    ap.add_argument("--pieces", nargs="*", default=None, help=f"書き出す曲(既定は全部: {' '.join(PIECES)}。"
+                    f"ほかに {' '.join(DYN_PIECES)})")
+    ap.add_argument("--no-ravel", action="store_true", help="Ravel(refs/ravel/)の録音と物差しを読まない")
     ap.add_argument("--yamaha", action="store_true", help="Salamander(Yamaha C5)の録音の列も足す(録音にある音だけの曲)")
     ap.add_argument("--steinway", action="store_true", help="Iowa(Steinway B、refs/iowa)の録音の列も足す(録音にある音だけの曲)")
     ap.add_argument("--title", default="「弦の音そのまま」感の候補")
@@ -95,11 +107,13 @@ def main(argv=None):
     out_dir = Path(a.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     import ref_midi
-    refs = ref_midi.slice_pieces(ROOT / "refs" / "ravel" / "pieces.wav")
+    rp = ROOT / "refs" / "ravel" / "pieces.wav"
+    refs = {} if a.no_ravel or not rp.exists() else ref_midi.slice_pieces(rp)
     variants = [parse_variant(v) for v in a.variants]
+    chosen = [n for n in pieces() if n in (a.pieces or PIECES)]
     ys = {}
     for name, notes in pieces().items():
-        if a.pieces and name not in a.pieces:
+        if name not in chosen:
             continue
         ref = None
         if name in refs:
@@ -145,13 +159,13 @@ def main(argv=None):
     head = "".join(f"<th>{ {'ravel': '録音(Ravel、Steinway B のモデル)', 'yamaha': '録音(Salamander、Yamaha C5)', 'steinway': '録音(Iowa、Steinway B)'}.get(c, c)}<br><small>"
                    f"{', '.join(f'{k}={v}' for k, v in desc.get(c, {}).items())}</small></th>" for c in cols)
     rows = []
-    for name in [n for n in PIECES if not a.pieces or n in a.pieces]:
+    for name in chosen:
         cells = "".join(f'<td><audio controls preload="none" src="{files[(name, c)]}"></audio></td>'
                         if (name, c) in files else "<td>—</td>" for c in cols)
         rows.append(f"<tr><th>{LABEL[name]}</th>{cells}</tr>")
     pl = ROOT / "analysis" / "ruler"
     stats = []
-    for tag in ["salamander", "ravel", "v5"] + a.tags:
+    for tag in ["salamander"] + ([] if a.no_ravel else ["ravel"]) + ["v5"] + a.tags:
         p = pl / f"partials_{tag}.json"
         if p.exists():
             rs = [r for r in json.loads(p.read_text(encoding="utf-8")) if r["midi"] <= 45]
