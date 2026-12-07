@@ -127,7 +127,7 @@ def test_generation():
         (tmp / "123-dead" / "p9.3.ppbuf").write_bytes(b"x")
         (tmp / "123-dead.lock").write_bytes(b"")                          # ロックしているプロセスはいない
         bm2 = B.BufferManager(tmp)
-        assert [p.name for p in tmp.iterdir()] == sorted([bm2.dir.name, bm2.dir.name + ".lock"])
+        assert sorted(p.name for p in tmp.iterdir()) == sorted([bm2.dir.name, bm2.dir.name + ".lock"])  # 並びは OS による
         bm2.close()
     finally:
         B.RETIRE_S = old_retire
