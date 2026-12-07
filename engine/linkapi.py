@@ -110,19 +110,28 @@ class LinkMixin:
             self._pub_last = snap
             self._link_write_locked()
 
-    def _link_write_locked(self):
-        """_pub_lock を持って呼ぶ。最後に出たバッファを共有バッファに書く。書く人(計算のスレッドと attach)を 1 人にして、
-        いつも最後に出たものを書くので、順番が入れ替わっても古いものが後から上書きしない。"""
+    def _link_write_locked(self) -> bool:
+        """_pub_lock を持って呼ぶ。最後に出たバッファを共有バッファに書く(→ 書いたか)。書く人(計算のスレッドと attach)を
+        1 人にして、いつも最後に出たものを書くので、順番が入れ替わっても古いものが後から上書きしない。
+        今のプロジェクトの音でなければ書かない。今の版(self.rev)より前の音なら、本番を古い本番に下げて書く。"""
         bm, snap = self.buffers, self._pub_last
         if bm is None or self.link is None or snap is None:
-            return
+            return False
         buf, rev, segs, complete, cp, fs = snap
-        if buf is None or cp is None or fs != self.fs:
-            return
+        if buf is None or cp is None or fs != self.fs or cp.project_id != self.project_id:
+            return False
+        if rev != self.rev:
+            # 今の版より前の音(新しい版を受けて、まだその音が出ていない): 本番の印は付けない(古い本番として書く)。
+            # 以前は、同じ id のプロジェクトで attach し直したとき、mark_stale_from で下げた印をここで本番に書き戻し、
+            # バウンス中の DAW が前の版を本番として読みえた
+            segs = [(a, b, "stale" if st == "final" else st) for a, b, st in segs]
+            complete = False
         try:
             bm.publish(cp.project_id, fs, cp.tempo, buf, segs, self._digests.get(rev), complete=complete)
+            return True
         except Exception:  # noqa: BLE001
             traceback.print_exc()
+            return False
 
     def _link_initial_publish(self):
         """attach した直後: 今の音があれば書く。なければ(違うプロジェクトの音しかなければ)空のファイルとテンポ表。"""
@@ -130,11 +139,7 @@ class LinkMixin:
         if self.buffers is None:
             self.buffers = BufferManager()
         with self._pub_lock:
-            snap = self._pub_last
-            if snap is not None and snap[0] is not None and snap[4] is not None and \
-                    snap[4].project_id == self.project_id and snap[5] == self.fs:
-                self._link_write_locked()
-            elif self.cp is not None:
+            if not self._link_write_locked() and self.cp is not None:
                 self.buffers.init_tempo(self.cp.project_id, self.fs, self.cp.tempo)
 
     # --- プロジェクトを入れる(project.set と attach の共通) -----------------------------
@@ -265,7 +270,7 @@ class LinkMixin:
                     cp = await loop.run_in_executor(None, compile_checked, doc, self.fs)
                 except ProjectError as e:
                     return web.json_response(e.to_msg(), status=400)
-                await self._set_project(doc, cp, (self.rev or 0) + 1, self.ws, load=True)
+                await self._set_project(doc, cp, (self.rev or 0) + 1, self._ready_ws(), load=True)
             self.link = {"instance": inst, "seen": now}
             await loop.run_in_executor(None, self._link_initial_publish)
             info = self.buffers.info()
@@ -406,9 +411,21 @@ class LinkMixin:
                     except Exception:  # noqa: BLE001
                         self.player = None
                 if self.project is not None:
-                    cp = await loop.run_in_executor(None, compile_checked, self.project, self.fs)
-                    self.cp = cp
-                    self.renderer.submit(self.rev, cp)
+                    try:
+                        cp = await loop.run_in_executor(None, compile_checked, self.project, self.fs)
+                    except Exception as e:  # noqa: BLE001
+                        # この fs では計算できない。古い fs の Compiled は残さない(以前は残したまま新しい Renderer に
+                        # 何も頼まず、音が出ないうえに書き出しが本番を永遠に待った)。cp がなければ書き出し・再生は
+                        # 「プロジェクトがまだない」になり、次の project.set で計算し直す。画面には理由を送る
+                        traceback.print_exc()
+                        self.cp = None
+                        err = e.to_msg(rev=self.rev) if isinstance(e, ProjectError) else {
+                            "type": "error", "code": "internal", "rev": self.rev,
+                            "message": f"サンプルレート {self.fs} Hz で計算し直せない: {type(e).__name__}: {e}"}
+                        await self._send(self._ready_ws(), err)
+                    else:
+                        self.cp = cp
+                        self.renderer.submit(self.rev, cp)
             print(f"  DAW のサンプルレート {self.fs} Hz で計算し直す")
         finally:
             self._switching = False

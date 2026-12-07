@@ -689,6 +689,8 @@ async def _test_server():
                     body = await r.text()
                     assert r.status == (403 if "token=" in path else 200), (path, r.status)
                     assert "Location" not in r.headers and eng.token not in body, path
+                    # 違う token(エンジンが起動し直したあとに前の画面を読み込み直した)は、開き直す場所を案内する
+                    assert ("起動し直す" in body) == ("token=" in path) and "BROWSER" in body, (path, body)
             # token が正しければ、port がない・違うときは直した URL へ(ほかの項目は残す)。そろっていれば画面
             async with s.get(f"{base}/?token={eng.token}&host=link", allow_redirects=False) as r:
                 assert r.status == 302 and r.headers["Location"] == f"/?token={eng.token}&host=link&port={eng.port}"
@@ -896,6 +898,62 @@ async def _test_audition_nonblocking():
                 await c.send(type="audition", key=k, vel=80, len_s=1.0)
             await asyncio.sleep(0.5)
             assert sorted(fp.voices[1:]) == [60, 64, 67], fp.voices
+            await ws.close()
+    finally:
+        await eng.stop()
+
+
+def test_audition_final_one_at_a_time():
+    """仕込んだ音の試聴(final)を連打しても、計算は 1 つずつで、順番を待つ間に要らなくなったもの(間の試聴)は計算しない。
+    final の計算中も下書きの試聴はすぐ鳴る。以前は既定の executor に全部並んで同時に計算し、compile なども待たされた"""
+    asyncio.run(_test_audition_final_one_at_a_time())
+
+
+async def _test_audition_final_one_at_a_time():
+    import threading
+    import aiohttp
+    from engine.server import Engine
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_srv_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    fp = eng.player = _FakePlayer()
+    lock = threading.Lock()
+    seen = {"now": 0, "max": 0, "keys": []}
+
+    def slow_final(cp, key, cents, vel, len_s):
+        with lock:
+            seen["now"] += 1
+            seen["max"] = max(seen["max"], seen["now"])
+            seen["keys"].append(key)
+        time.sleep(0.5)            # 仕込んだ音をその場で計算しているつもり
+        with lock:
+            seen["now"] -= 1
+        return np.zeros((100, 2), np.float32)
+
+    eng.renderer.audition_final = slow_final
+    eng.renderer.audition_audio = lambda cp, key, cents, vel, len_s: np.zeros((100, 2), np.float32)
+    try:
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            await c.recv_until(lambda m: m["type"] == "hello.ok")
+            for k in range(40, 48):                                   # 8 回連打
+                await c.send(type="audition", key=k, vel=80, len_s=1.0, final=True)
+            await asyncio.sleep(1.6)
+            assert seen["max"] == 1, seen
+            assert seen["keys"][-1] == 47 and len(seen["keys"]) <= 2, seen   # 始まっていたものと最後のものだけ計算する
+            assert fp.voices == [47], fp.voices                        # 鳴るのは最後のもの
+            # final の計算中でも、下書きの試聴はすぐ鳴る
+            await c.send(type="audition", key=50, vel=80, len_s=1.0, final=True)
+            await asyncio.sleep(0.1)
+            await c.send(type="audition", key=60, vel=80, len_s=1.0)
+            await asyncio.sleep(0.2)
+            assert fp.voices == [47, 60], fp.voices
+            await asyncio.sleep(0.6)
+            assert fp.voices == [47, 60], fp.voices                    # 前の final はもう鳴らさない
             await ws.close()
     finally:
         await eng.stop()

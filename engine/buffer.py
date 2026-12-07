@@ -122,6 +122,48 @@ def _unlock(fd: int):
         pass
 
 
+def _owns(fd: int, lp: Path) -> bool:
+    """作った印 lp(開いた fd)のロックを取り、それがまだ lp の場所にある同じファイルか(片付けにきたほかのエンジンに
+    消されていないか)。True なら、このエンジンのもの。"""
+    try:
+        return _try_lock(fd) and lp.exists() and os.path.samestat(os.fstat(fd), os.stat(lp))
+    except OSError:
+        return False
+
+
+def _remove_dead_lock(lp: Path) -> bool:
+    """印 lp を持つエンジンがいなければ、印を消して True。動いている(か、印を作ったばかりでまだロックを取る前の)
+    エンジンのものなら False(そのフォルダには触らない)。
+    Mac・Linux はロックを持ったまま消す(そのあとにロックを取ったエンジンは _owns で印が消えたと分かり、別の名前に)。
+    Windows は開いているファイルを消せないので、ロックを外して閉じてから消し、消せなければ(ほかに開いている人 =
+    印を作ったばかりのエンジンがいる)生きているとみなす。以前はロックを外してから消し、消せなくても死んでいると
+    みなしたので、その隙にロックを取って動きだしたエンジンのフォルダを片付けうった"""
+    try:
+        fd = os.open(lp, os.O_RDWR)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        if not _try_lock(fd):
+            return False
+        try:
+            os.unlink(lp)
+            return True
+        except OSError:
+            pass
+        _unlock(fd)
+    finally:
+        os.close(fd)
+    try:
+        os.unlink(lp)
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
 def _runs(idx: np.ndarray) -> list[tuple[int, int]]:
     """昇順の番号の並び → 続いている区間 [(最初, 最後 + 1), ...]"""
     if not len(idx):
@@ -307,7 +349,7 @@ class BufferManager:
             except FileExistsError:
                 continue
             try:
-                if _try_lock(fd) and lp.exists() and os.path.samestat(os.fstat(fd), os.stat(lp)):
+                if _owns(fd, lp):
                     d = self.root / tag
                     d.mkdir()
                     return fd, d
@@ -329,20 +371,8 @@ class BufferManager:
             d, lp = self.root / tag, self.root / (tag + LOCK_SUFFIX)
             if d == self.dir:
                 continue
-            if lp.exists():
-                try:
-                    fd = os.open(lp, os.O_RDWR)
-                except OSError:
-                    continue
-                if not _try_lock(fd):
-                    os.close(fd)
-                    continue                    # 動いているエンジンのもの
-                _unlock(fd)
-                os.close(fd)                    # Windows は開いたままでは消せない
-                try:
-                    lp.unlink()
-                except OSError:
-                    pass
+            if not _remove_dead_lock(lp):
+                continue                        # 動いているエンジンのもの
             if d.is_dir():
                 self.leftovers += list(d.glob("*.ppbuf"))
                 self.dead_dirs.append(d)

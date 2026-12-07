@@ -170,6 +170,34 @@ def test_two_engines_keep_their_files():
                 m.close()
 
 
+def test_cleanup_races_with_new_engine():
+    """片付けにきたエンジン(_remove_dead_lock)と、印を作ったばかりでまだロックを取る前のエンジン(_claim)がぶつかっても、
+    「片付ける側が死んでいるとみなす」と「作った側が自分のものとして使う」が両方起きない。動いているエンジンの印は消さない。
+    以前はロックを外してから印を消し、消せなくても(Windows)死んでいるとみなしたので、その隙にロックを取って
+    フォルダを作ったエンジンのフォルダを片付けうった"""
+    tmp = Path(tempfile.mkdtemp(prefix="ppbuf_"))
+    # 動いているエンジン: 触らない
+    live = B.BufferManager(tmp)
+    lp_live = tmp / (live.dir.name + B.LOCK_SUFFIX)
+    assert not B._remove_dead_lock(lp_live) and lp_live.is_file()
+    live.close()
+    # 印を作ったばかり(開いているがまだロックしていない)のエンジンとぶつかる
+    lp = tmp / ("999-race" + B.LOCK_SUFFIX)
+    fd = os.open(lp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        dead = B._remove_dead_lock(lp)          # 片付ける側
+        owns = B._owns(fd, lp)                  # 作った側がロックを取って確かめる
+        assert not (dead and owns), (dead, owns)
+        assert dead or owns                     # どちらかには決まる(Windows は owns、Mac・Linux は dead)
+    finally:
+        os.close(fd)
+    # 終わったエンジンの印(誰も開いていない): 消す
+    lp2 = tmp / ("998-dead" + B.LOCK_SUFFIX)
+    lp2.write_bytes(b"")
+    assert B._remove_dead_lock(lp2) and not lp2.exists()
+    assert B._remove_dead_lock(tmp / ("997-none" + B.LOCK_SUFFIX))   # 印がない = 持ち主はいない
+
+
 def test_publish_writes_only_changed_blocks():
     """同じものを書き直しても、ブロックの seq もテンポ表の header_seq も動かない(再生中の Link が読んでいるブロックが
     「書いている途中」を通らない)。音か状態が変わったブロックだけを書く。以前は毎回ファイル全体を書き直した"""
@@ -606,6 +634,180 @@ async def _test_fs_switch_during_set():
             await ws.close()
     finally:
         linkapi.compile_project = real
+        await eng.stop()
+
+
+def test_fs_switch_old_renderer_and_failure():
+    """サンプルレートを切り替えたあと、閉じる途中の古い Renderer の失敗(render_error)は画面に送らない。
+    切り替えた fs で compile できなければ、画面に理由を送り、古い fs の Compiled を残さない(書き出しは待ち続けずに
+    export.error)。以前は古い Renderer の失敗が今の版の render_error として届き、compile の失敗では Compiled が古いまま
+    新しい Renderer に何も頼まず、書き出しが本番を永遠に待った"""
+    asyncio.run(_test_fs_switch_failures())
+
+
+async def _test_fs_switch_failures():
+    import aiohttp
+    from engine import linkapi
+    from engine.project import ProjectError
+    from engine.server import Engine
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    real = linkapi.compile_project
+    try:
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            await c.recv_until(lambda m: m["type"] == "hello.ok")
+            await c.send(type="project.set", rev=1, project=small_project())
+            await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == 1)
+            fs0 = eng.fs
+            fs1 = 48000 if fs0 != 48000 else 44100
+            old = eng.renderer
+            eng._switching = True
+            await eng._switch_fs(fs1)
+            n0 = len(c.got)
+            old.on_error({"type": "error", "code": "render_error", "message": "古い Renderer の失敗", "rev": 1})
+            eng.renderer.on_error({"type": "error", "code": "render_error", "message": "今の Renderer の失敗", "rev": 1})
+            m = await c.recv_until(lambda m: m["type"] == "error")
+            assert m["message"] == "今の Renderer の失敗", m
+            assert not any(x.get("message") == "古い Renderer の失敗" for x in c.got[n0:])
+            # 次の切り替えでは compile できない
+            def fail(doc, fs):
+                if fs == fs0:
+                    raise ProjectError("tuning_error", "この fs では作れないつもり", "/tuning")
+                return real(doc, fs)
+            linkapi.compile_project = fail
+            eng._switching = True
+            await eng._switch_fs(fs0)
+            m = await c.recv_until(lambda m: m["type"] == "error" and m.get("path") == "/tuning", timeout=10)
+            assert eng.fs == fs0 and eng.cp is None
+            await c.send(type="export", req="x", start_beat=0.0, end_beat=4.0)
+            m = await c.recv_until(lambda m: m["type"] in ("export.error", "export.done"), timeout=10)
+            assert m["type"] == "export.error", m
+            await ws.close()
+    finally:
+        linkapi.compile_project = real
+        await eng.stop()
+
+
+def test_reattach_keeps_stale_marks():
+    """同じ id で中身の違うプロジェクトで attach し直したとき(DAW の元に戻す・保存した版を開き直す)、新しい版の音が
+    出るまで、前の版の音は本番(2)ではなく古い本番(3)のまま。以前は attach の最初の書き込みが、mark_stale_from で
+    下げた印を前の版の本番で書き戻し、バウンス中の DAW が前の版を本番として読みえた"""
+    asyncio.run(_test_reattach_stale())
+
+
+async def _test_reattach_stale():
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    fl = FakeLink(tmp / "physpiano" / "engine.json")
+    try:
+        p = small_project("99999999-9999-4999-8999-999999999999")
+        await loop.run_in_executor(None, fl.attach, p)
+        t0 = time.time()
+        while not (eng.renderer.final_for(eng.rev) is not None and eng.renderer.buffer_complete):
+            assert time.time() - t0 < 120
+            await asyncio.sleep(0.2)
+        await asyncio.sleep(0.3)
+        fl.open(eng.buffers.cur.path)
+        assert set(fl.block_states(0, eng.buffers.cur.frames)) == {B.FINAL}
+        eng.renderer.submit = lambda rev, cp: None                     # 新しい版の音がまだ出ていないところで止める
+        p2 = copy.deepcopy(p)
+        p2["notes"][0]["vel"] = 40                                     # 頭から変わる
+        await loop.run_in_executor(None, fl.attach, p2)
+        fl.open(eng.buffers.cur.path)
+        st = set(fl.block_states(0, eng.buffers.cur.frames))
+        assert B.FINAL not in st, st
+    finally:
+        fl.close()
+        await eng.stop()
+
+
+def test_hello_and_set_wait_their_turn():
+    """プロジェクトを変える入口のロックを待っている間に画面が入れ替わっても、
+    (A) attach がロックを持っている間に hello した新しい画面には、hello.ok より先に project.load などが行かない
+    (B) 古い画面の project.set がロックを待つ間に新しい画面が hello したら、古い画面の版は入れない(後から来た画面を優先)。
+    以前は self.ws の入れ替え・確認がロックの外で、(A) は hello.ok の前に project.load が届き、(B) は replaced になった
+    画面の版が入った"""
+    asyncio.run(_test_hello_and_set_wait())
+
+
+async def _test_hello_and_set_wait():
+    import aiohttp
+    from engine import linkapi
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    real = linkapi.compile_project
+    fl = FakeLink(tmp / "physpiano" / "engine.json")
+
+    async def drain(ws, got):
+        try:
+            async for m in ws:
+                if m.type == aiohttp.WSMsgType.TEXT:
+                    got.append(json.loads(m.data))
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            # (B) 古い画面 ws1 の project.set がロックを待つ間に、新しい画面 ws2 が hello する
+            ws1 = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            got1 = []
+            await ws1.send_str(json.dumps({"type": "hello", "client": "editor", "protocol": 1, "project_id": None}))
+            t1 = asyncio.ensure_future(drain(ws1, got1))
+            await asyncio.sleep(0.3)
+            await eng._proj_lock.acquire()                              # ほかの入口が計算しているつもり
+            await ws1.send_str(json.dumps({"type": "project.set", "rev": 5, "project": small_project()}))
+            await asyncio.sleep(0.3)
+            ws2 = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            got2 = []
+            t2 = asyncio.ensure_future(drain(ws2, got2))
+            await ws2.send_str(json.dumps({"type": "hello", "client": "editor", "protocol": 1, "project_id": None}))
+            await asyncio.sleep(0.5)
+            eng._proj_lock.release()
+            await asyncio.sleep(0.8)
+            assert any(m["type"] == "error" and m.get("code") == "replaced" for m in got1), got1
+            assert eng.rev != 5 and eng.project is None, (eng.rev, eng.project and eng.project["id"])
+            assert got2 and got2[0]["type"] == "hello.ok", got2
+            # (A) attach がロックを持って compile している間に、新しい画面 ws3 が hello する
+            linkapi.compile_project = lambda doc, fs: (time.sleep(1.0), real(doc, fs))[1]
+            p = small_project("88888888-8888-4888-8888-888888888888")
+            att = loop.run_in_executor(None, fl.attach, p)
+            await asyncio.sleep(0.3)
+            ws3 = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            got3 = []
+            t3 = asyncio.ensure_future(drain(ws3, got3))
+            await ws3.send_str(json.dumps({"type": "hello", "client": "editor", "protocol": 1, "project_id": None}))
+            await att
+            t0 = time.time()
+            while not any(m["type"] == "project.load" for m in got3) and time.time() - t0 < 10:
+                await asyncio.sleep(0.05)
+            types = [m["type"] for m in got3]
+            assert types and types[0] == "hello.ok", types
+            load = next(m for m in got3 if m["type"] == "project.load")
+            assert load["project"]["id"] == p["id"] and load["rev"] == eng.rev
+            for w in (ws1, ws2, ws3):
+                await w.close()
+            for t in (t1, t2, t3):
+                t.cancel()
+    finally:
+        linkapi.compile_project = real
+        fl.close()
         await eng.stop()
 
 
