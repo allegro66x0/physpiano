@@ -164,7 +164,8 @@ python tools/fake_link.py [--seconds 4] [--sr 48000] [--offline] [--project p.js
                                        # 偽の Link: DAW なしで共有バッファを読んで wav に
 ```
 
-- 起動すると画面の URL(`http://127.0.0.1:<port>/?port=…&token=…`)を表示し、
+- 起動すると画面の URL(`http://127.0.0.1:<port>/?port=…&token=…`)を表示し(token なしの `/` は使い方のページで、
+  token は渡さない。同じ PC のほかのプロセスに token を取られないように)、
   `%LOCALAPPDATA%\physpiano\engine.json` に `{port, pid, token}` を書く。`editor/dist` があれば画面も配る
   (`cd editor && npm run build`)。Vite の開発サーバーからつなぐときは `--allow-origin` でその Origin を許す。
 - プロジェクト(`project.set`)を受けるたびに全体を計算し直す(第1段階)。音ごとの弦はキャッシュするので、
@@ -181,7 +182,7 @@ python tools/fake_link.py [--seconds 4] [--sr 48000] [--offline] [--project p.js
 - スレッドの総数は `--threads`(既定 コア数 − 2)。numba の並列もこの数。プロセスの優先度は下げる。
 - **physpiano Link とのつなぎ**(`docs/app_design.md` §6.1。`engine/linkapi.py`・`engine/buffer.py`):
   - Link が `POST /link/attach` してから、計算した音を共有バッファ
-    `%LOCALAPPDATA%\physpiano\buffers\<project-id>.<generation>.ppbuf` にも書く(下書き 1・本番 2・古い本番 3・空 0 の
+    `%LOCALAPPDATA%\physpiano\buffers\<pid>-<乱数>\<project-id>.<generation>.ppbuf`(エンジンごとのフォルダ)にも書く(下書き 1・本番 2・古い本番 3・空 0 の
     ブロックごとの状態つき)。`project.set` を受けたら、変わったところから後ろの本番を古い本番に下げる。
   - 50 Hz でバッファの「Link の状態」(7168〜)を読む。heartbeat が 0.5 秒止まったら Link なし。Link が再生中はスタンドアロン再生を
     止め(`transport.play` は `error: host_playing`)、画面に `host` を 20 Hz ほどで送る。DAW のサンプルレートが 0.3 秒続けて違えば、

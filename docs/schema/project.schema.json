@@ -80,16 +80,19 @@
                     "description": "ストレッチ調律の強さ(0 = なし、1 = 弦のインハーモニシティから計算したとおり)。省くと 1(tuning.DEFAULT_STRETCH)。tuning の音律にもかかる"},
         "tone": {
           "type": "object",
-          "description": "弦の音色のつまみ(docs/app_design.md §8.7)。どれも省くと既定(params.NoteParams と同じ)。共鳴弦には効かない。知らない項目(nonlinear・version・board など、まだエンジンが読まないもの)は無視する",
+          "description": "弦の音色のつまみと版(docs/app_design.md §8.7)。どれも省くと既定(params.NoteParams と同じ。version・nonlinear・board は読んだときのエンジンの既定)。つまみは共鳴弦には効かない(version は効く)。知らない項目は無視する",
           "properties": {
+            "version": {"type": "integer", "enum": [1, 2, 3, 4, 5, 6], "description": "音色の版(params.TONE_PRESETS)。弾いた弦・共鳴弦・ストレッチ調律(版で弦の硬さ B が変わる)にかかる。省くとエンジンの既定(params.TONE_VERSION。エンジン 0.4.0 は 6)。既定の版が上がると、省いたプロジェクトの音・調律も変わる"},
+            "nonlinear": {"type": "string", "enum": ["physical3", "physical", "soft", "off", "tension", "long", "both"], "description": "弦の幾何学的な非線形(strings.nonlinear_config)。long の倍率はこれの縦の重みにかける。省くとエンジンの既定(strings.NONLINEAR。エンジン 0.4.0 は physical3)"},
+            "board": {"type": "string", "enum": ["v8", "v4", "v3", "v2", "v1"], "description": "響板の版(body.BOARD_SPECS)。響板・アクションの音・1 音ずつの補正にかかる(弦にはかからない)。省くとエンジンの既定(body.BOARD。エンジン 0.4.0 は v8)"},
             "hammer_mass": {"type": "number", "minimum": 0.25, "maximum": 4, "description": "ハンマーの重さの倍率。省くと 1"},
             "damper_t60": {"type": "number", "minimum": 0.02, "maximum": 5, "description": "ダンパーが降りたあとの T60 [s](ダンパーの速さ)。省くと 0.25"},
             "sustain": {"type": "number", "minimum": 0.25, "maximum": 4, "description": "余韻の長さの倍率。省くと 1"},
             "prompt": {"type": "number", "exclusiveMinimum": 0, "maximum": 1.45, "description": "二段減衰の初めの速さ(T60 = prompt × T60_low)。省くと strings.PROMPT(0.6)"},
             "strike": {"type": "number", "minimum": 0.5, "maximum": 2, "description": "打弦位置の倍率。省くと 1"},
             "inharm": {"type": "number", "minimum": 0, "maximum": 5, "description": "弦の硬さ(インハーモニシティ B)の倍率。省くと 1"},
-            "mid_felt": {"type": "number", "minimum": 0.1, "maximum": 3, "description": "中音域(A3〜D#5 で全量、G2・C6 に向けて 0)のフェルトの硬さの倍率。小さいほどやわらかく、上の倍音が減る。1 でやわらかくしない。省くと 0.6(音色の版 6)"},
-            "long": {"type": "number", "minimum": 0, "maximum": 5, "description": "縦振動(ファントム倍音)の強さの倍率。既定の弦の非線形(strings.NONLINEAR)の縦の重みにかける。音域の弱め方(A4 から上はなし)はそのまま。0 で縦振動なし。省くと 1"}
+            "mid_felt": {"type": "number", "minimum": 0.1, "maximum": 3, "description": "中音域(A3〜D#5 で全量、G2・C6 に向けて 0)のフェルトの硬さの倍率。小さいほどやわらかく、上の倍音が減る。1 でやわらかくしない。省くか 0.6 にすると音色の版の値(版 6 は 0.6、版 5 まではやわらかくしない)"},
+            "long": {"type": "number", "minimum": 0, "maximum": 5, "description": "縦振動(ファントム倍音)の強さの倍率。弦の非線形(nonlinear。省けば strings.NONLINEAR)の縦の重みにかける。音域の弱め方(A4 から上はなし)はそのまま。0 で縦振動なし。省くと 1"}
           }
         },
         "resonance": {"type": "number", "minimum": 0, "maximum": 3},

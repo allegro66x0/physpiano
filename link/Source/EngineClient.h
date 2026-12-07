@@ -63,6 +63,9 @@ public:
     /** 画面の窓を出す・エンジンを起動する(メッセージのスレッドから。待たない) */
     void showEditor();
     void startEngine();
+    /** この Link が実際に使われ始めた: エンジンがいなければ、delayMs 後から自動で起動してよい(オーディオのスレッドからは呼ばない)。
+     *  作っただけ(DAW がプラグインを調べるときなど)では起動しない */
+    void wantEngine (double delayMs = 0.0) noexcept;
 
     static juce::File appDataDir();
     /** %LOCALAPPDATA%\physpiano\link.log に 1 行書く(200 KB を超えたら作り直す)。どのスレッドからでもよい(オーディオ以外) */
@@ -93,6 +96,8 @@ private:
     juce::String stickyError;
     double stickyAt = 0.0;
     void setError (const juce::String& e);
+    /** この時刻(ミリ秒)を過ぎたら、エンジンがいないときに自動で起動してよい。wantEngine が呼ばれるまでは起動しない */
+    std::atomic<double> wantAtMs { 1.0e300 };
     /** 最後にエンジンを起動した時刻(ミリ秒)。起動し直しは 20 秒あける */
     std::atomic<double> lastStartMs { -1.0e9 };
     /** 起動したエンジンのプロセス(Windows の HANDLE)。生きている間は起動し直さない。終わったら終わり方を窓に出す */

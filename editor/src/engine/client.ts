@@ -2,9 +2,14 @@
 // - つながったら hello → (hello.ok を受けて)project.set(全体)。
 // - 変更は 100 ms まとめて丸ごと送る。rev は送るたびに 1 ずつ増やす。
 // - status は自分の今の rev と違えば捨てる。full: false は前回に差分として当てる。
-// - 切れたら 1 秒おきにつなぎ直し、hello と project.set を送り直す(rev は続きから)。
+// - 切れたら 1 秒おきにつなぎ直し、hello と project.set を送り直す(rev は続きから)。10 回続けて失敗したら 5 秒おき。
+// - つなぎ直しが続けて失敗するときは、エンジンの HTTP が答えるかを見る(probe)。答えるのにつながらないのは、
+//   エンジンが起動し直して token が変わった(画面の URL の token では断られる)ので、同じ失敗を繰り返さずに止め、
+//   新しい URL で開き直すよう知らせる(エンジンは古い token の / に token を渡さないので、読み込み直しでは戻れない。
+//   DAW の窓の中は、Link が新しいエンジンの URL で開き直す)。
 // - project.load を受けたら置き換え、rev をその値から続ける。
-// - 最初の接続が一度も開かずに切れたら(エンジンがいない)、モックに切り替える。
+// - 最初の接続が一度も開かずに切れたら(エンジンがいない)、モックに切り替える。そのあとも裏で本物を探し、
+//   つながったら本物に切り替える(はじめからモック(?mock=1)なら探さない)。
 
 import type { Project } from "../model/types";
 import type {
@@ -55,11 +60,29 @@ export interface ClientOptions {
   mock: boolean;
   /** 最初の接続が開かなかったときに使うモック */
   fallback?: () => EngineSocket;
+  /** エンジンの HTTP が答えるか(つなぎ直しが続けて失敗するとき、断られているのか、エンジンがいないのかを見分ける) */
+  probe?: () => Promise<boolean>;
+  /** 断られたときの知らせ(省くと REJECTED_TEXT) */
+  rejectedText?: string;
   getProject: () => Project;
   onEvent: (e: ClientEvent) => void;
   sendDelayMs?: number;
   reconnectMs?: number;
 }
+
+/** 続けて何回失敗したら、エンジンの HTTP が答えるかを見るか */
+const PROBE_AFTER = 3;
+/** 続けて何回失敗したら、つなぎ直しの間をあけるか */
+const SLOW_AFTER = 10;
+
+/**
+ * 断られたときの知らせ(画面が ClientOptions.rejectedText で置き換える)。
+ * 読み込み直しは勧めない: エンジンは古い token の / に 403 の使い方のページを返し、新しい token は渡さない
+ * (token が漏れないように)ので、このページを読み込み直しても戻れない
+ */
+export const REJECTED_TEXT =
+  "エンジンに接続を断られました(エンジンが起動し直して token が変わったなど)。このページを読み込み直してもつながりません。" +
+  "エンジンが起動したときに表示した URL か、DAW の physpiano Link の BROWSER から開き直してください";
 
 export class EngineClient {
   /** 最後に送った(または project.load で受けた)rev */
@@ -68,11 +91,15 @@ export class EngineClient {
   mock: boolean;
   status: StatusView = { rev: -1, notes: {}, coverage: [], pending: 0, eta_s: null };
   engineVersion: string | null = null;
+  /** エンジンに断られている(token が古い)。つなぎ直さない。ページを読み込み直せばつながる */
+  rejected = false;
 
   private sock: EngineSocket | null = null;
   private ready = false;
   private everOpened = false;
   private stopped = false;
+  /** つなぎ口が開かずに切れた回数(続けて) */
+  private fails = 0;
   private lastSent: Project | null = null;
   private sendTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -102,6 +129,7 @@ export class EngineClient {
     if (this.sendTimer) clearTimeout(this.sendTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.sendTimer = this.reconnectTimer = null;
+    this.stopLooking();
     const s = this.sock;
     this.sock = null;
     s?.close();
@@ -116,12 +144,21 @@ export class EngineClient {
     this.reconnectTimer = null;
     if (this.stopped) return;
     this.setState(this.mock ? "mock" : "connecting");
-    const s = this.connectFn();
+    this.attach(this.connectFn());
+  }
+
+  /** つなぎ口を今の接続にする。isOpen = もう開いている(裏で探していた本物に切り替えるとき) */
+  private attach(s: EngineSocket, isOpen = false): void {
     this.sock = s;
-    s.onopen = () => {
-      if (this.sock !== s) return;
+    let opened = false;
+    const hello = () => {
+      opened = true;
       this.everOpened = true;
+      this.fails = 0;
       s.send({ type: "hello", client: "editor", protocol: PROTOCOL, project_id: this.opts.getProject().id });
+    };
+    s.onopen = () => {
+      if (this.sock === s) hello();
     };
     s.onmessage = (msg) => {
       if (this.sock === s) this.handle(msg);
@@ -134,15 +171,134 @@ export class EngineClient {
       this.sendTimer = null;
       if (this.stopped) return;
       if (!this.everOpened && !this.mock && this.opts.fallback) {
+        this.realConnect = this.connectFn;
         this.connectFn = this.opts.fallback;
         this.mock = true;
-        this.opts.onEvent({ type: "conn", state: "mock", detail: "エンジンにつながらないのでモックを使います" });
+        this.opts.onEvent({ type: "conn", state: "mock", detail: "エンジンにつながらないのでモックを使います(エンジンが起動したら切り替えます)" });
         this.open();
+        this.lookLater();
         return;
       }
-      this.setState("disconnected", "1 秒おきにつなぎ直します");
-      this.reconnectTimer = setTimeout(() => this.open(), this.reconnectMs);
+      if (!opened) this.fails++;
+      this.retryLater();
     };
+    if (isOpen) hello();
+  }
+
+  // ------------------------------------------------------------ モックの間に本物を探す
+
+  /** モックに替える前の本物のつなぎ口(モックに替えたときだけ。はじめからモックなら null で、探さない) */
+  private realConnect: (() => EngineSocket) | null = null;
+  private lookTimer: ReturnType<typeof setTimeout> | null = null;
+  private lookSock: EngineSocket | null = null;
+  private lookFails = 0;
+
+  /**
+   * 最初の接続でエンジンがいなくてモックに替えたあと、本物を裏で探す(以前はモックのまま固定で、エンジンを後から
+   * 起動してもつながらなかった)。間は 2 秒から少しずつあけて 10 秒まで
+   */
+  private lookLater(): void {
+    if (this.stopped || !this.realConnect) return;
+    const delay = Math.min(this.reconnectMs * 10, this.reconnectMs * 2 * 1.5 ** this.lookFails);
+    this.lookTimer = setTimeout(() => this.look(), delay);
+  }
+
+  private look(): void {
+    this.lookTimer = null;
+    const real = this.realConnect;
+    if (this.stopped || !real || !this.mock) return;
+    const s = real();
+    this.lookSock = s;
+    s.onopen = () => {
+      if (this.lookSock !== s) return;
+      this.lookSock = null;
+      this.switchToReal(s);
+    };
+    s.onmessage = () => {};
+    s.onclose = () => {
+      if (this.lookSock !== s) return;
+      this.lookSock = null;
+      this.lookFails++;
+      if (this.lookFails >= PROBE_AFTER && this.opts.probe) {
+        // エンジンが動いているのに断られる(URL の token が古い)なら、探し続けても同じなのでやめる
+        void this.opts.probe().then(
+          (up) => this.afterLookProbe(up),
+          () => this.afterLookProbe(false),
+        );
+        return;
+      }
+      this.lookLater();
+    };
+  }
+
+  private afterLookProbe(up: boolean): void {
+    if (this.stopped || !this.mock || this.lookTimer || this.lookSock) return;
+    if (!up) {
+      this.lookLater();
+      return;
+    }
+    this.rejected = true;
+    this.realConnect = null;
+    // 状態はモックのまま(モックは使い続けられる)。知らせだけ出す
+    this.setState(this.state, this.opts.rejectedText ?? REJECTED_TEXT);
+  }
+
+  /** 見つけた本物に切り替える(モックの接続は閉じ、本物に hello から送り直す。rev は続きから) */
+  private switchToReal(s: EngineSocket): void {
+    const old = this.sock;
+    this.sock = null; // モックが閉じた知らせでつなぎ直さないように、先に外す
+    old?.close();
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.sendTimer) clearTimeout(this.sendTimer);
+    this.reconnectTimer = this.sendTimer = null;
+    this.connectFn = this.realConnect!;
+    this.realConnect = null;
+    this.mock = false;
+    this.ready = false;
+    this.lastSent = null;
+    this.setState("connecting", "エンジンが見つかったので、モックから切り替えます");
+    this.attach(s, true);
+  }
+
+  private stopLooking(): void {
+    if (this.lookTimer) clearTimeout(this.lookTimer);
+    this.lookTimer = null;
+    const s = this.lookSock;
+    this.lookSock = null;
+    s?.close();
+  }
+
+  /** つなぎ直しを予約する。続けて失敗していれば、断られているのか(止める)、エンジンがいないのか(続ける)を見る */
+  private retryLater(): void {
+    const slow = this.fails >= SLOW_AFTER;
+    const delay = slow ? this.reconnectMs * 5 : this.reconnectMs;
+    const every = `${Math.round(delay / 1000)} 秒おきにつなぎ直します`;
+    const schedule = (detail: string) => {
+      this.setState("disconnected", detail);
+      this.reconnectTimer = setTimeout(() => this.open(), delay);
+    };
+    if (this.mock || !this.opts.probe || this.fails < PROBE_AFTER) {
+      schedule(every);
+      return;
+    }
+    // 見ている間につなぎ直さない(結果を待ってから決める)。知らせは出さない(結果の知らせと交互になって、
+    // 失敗のたびに 2 行ずつログに積まれていた。結果の知らせは毎回同じなので、画面が 1 回だけ出す)
+    this.setState("disconnected");
+    void this.opts.probe().then(
+      (up) => this.afterProbe(up, schedule, every),
+      () => this.afterProbe(false, schedule, every),
+    );
+  }
+
+  private afterProbe(up: boolean, schedule: (detail: string) => void, every: string): void {
+    if (this.stopped || this.sock || this.reconnectTimer) return;
+    if (up) {
+      this.rejected = true;
+      this.stopped = true;
+      this.setState("disconnected", this.opts.rejectedText ?? REJECTED_TEXT);
+      return;
+    }
+    schedule(`エンジンが見つかりません。${every}(エンジンを起動し直したときは、ページを読み込み直してください)`);
   }
 
   private handle(msg: EngineToEditor): void {

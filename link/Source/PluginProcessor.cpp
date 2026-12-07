@@ -29,6 +29,9 @@ void LinkProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     scratchSize = juce::jmax (samplesPerBlock, 4096);
     scratchL.allocate ((size_t) scratchSize, true);
     scratchR.allocate ((size_t) scratchSize, true);
+    // 鳴らす準備ができた: エンジンがいなければ起動してよい。DAW がプラグインを調べるときにも呼ばれることがあるので、
+    // 少し待ってもまだこの Link があれば起動する(調べるだけのインスタンスはすぐ消える)
+    client->wantEngine (2000.0);
 }
 
 void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffer&)
@@ -62,7 +65,7 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
     const auto usable = [hostFs] (SharedBuffer* b) { return b != nullptr && std::abs ((double) b->getSampleRate() - hostFs) < 0.5; };
     auto* buf = client->acquireBuffer();
 
-    if (st.offline && st.playing && n <= scratchSize && ! bounceGaveUp)
+    if (st.offline && st.playing && scratchSize > 0 && ! bounceGaveUp)
     {
         // バウンス: 読む区間が本番になるまで待つ(要る区間をエンジンに知らせる)。
         // - 5 ms ごとにバッファを放して取り直す。待っている間に新しい generation に変われば、そちらを読む
@@ -78,7 +81,7 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
                 st.needStart = buf->beatToSeconds (st.ppq);
                 st.needEnd = st.needStart + (double) n / fs;
                 buf->writeStatus (st); // heartbeat を進め、要る区間を知らせる
-                if (buf->isFinal ((std::int64_t) std::floor (st.needStart * fs), n))
+                if (buf->isFinal ((std::int64_t) std::llround (st.needStart * fs), n))
                     break;
             }
             else if (buf != nullptr)
@@ -106,10 +109,12 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
     const bool rateOk = usable (buf);
     flags.sampleRateMismatch.store (! rateOk);
 
-    if (st.playing && rateOk && n <= scratchSize)
+    if (st.playing && rateOk && scratchSize > 0)
     {
         const auto sec = buf->beatToSeconds (st.ppq);
-        const auto start = (std::int64_t) std::floor (sec * fs);
+        // いちばん近いサンプル。拍 → 秒 → サンプルの丸めの誤差で、切り捨てだと 1 つ手前になることがあり、
+        // そのブロックだけ 1 サンプルずれて、境目で同じサンプルが 2 回出た(バウンスで小さなノイズ)
+        const auto start = (std::int64_t) std::llround (sec * fs);
         // テンポがプロジェクトと違えば警告(拍 → 秒の傾きで見る)
         const auto projBpm = 60.0 / juce::jmax (1.0e-9, buf->beatToSeconds (st.ppq + 1.0) - sec);
         flags.projectBpm.store (projBpm);
@@ -122,10 +127,16 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
         }
         buf->writeStatus (st);
 
-        buf->read (start, n, scratchL.get(), scratchR.get());
-        out.copyFrom (0, 0, scratchL.get(), n);
-        if (out.getNumChannels() > 1)
-            out.copyFrom (1, 0, scratchR.get(), n);
+        // prepareToPlay で聞いたより大きいブロックが来ることがある(DAW による)。以前はそのブロックを黙って無音にしていた。
+        // 作業用の配列の大きさずつ読んで写す
+        for (int off = 0; off < n; off += scratchSize)
+        {
+            const int m = juce::jmin (scratchSize, n - off);
+            buf->read (start + off, m, scratchL.get(), scratchR.get());
+            out.copyFrom (0, off, scratchL.get(), m);
+            if (out.getNumChannels() > 1)
+                out.copyFrom (1, off, scratchR.get(), m);
+        }
     }
     else
         buf->writeStatus (st);

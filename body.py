@@ -46,13 +46,27 @@
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+
 import numpy as np
 from numba import njit
 from scipy.signal import butter, fftconvolve, sosfilt
 
 from params import FS
 
-_CACHE: dict = {}
+# 響板・筐体・部屋の IR の表。取り出すたびに後ろへ回す(_cached)ので、前のほうほど長く使っていない。
+# engine/render.py の _trim_ir_cache が前から捨てる(以前は 1 音ずつの補正の FIR も同じ表に入っていて、先に入れたものから
+# 捨てたので、24 平均律などで FIR が増えると、いちばん重い響板の IR が毎回捨てられて作り直しになった)
+_CACHE: OrderedDict = OrderedDict()
+
+
+def _cached(key):
+    """_CACHE から取り出す(なければ None)。取り出したものは最近使ったものとして後ろへ回す。"""
+    try:
+        _CACHE.move_to_end(key)
+    except KeyError:
+        return None
+    return _CACHE.get(key)
 
 
 # ----------------------------------------------------------------------------
@@ -326,6 +340,12 @@ def _fix_db(points, f):
     return np.interp(np.log(np.maximum(f, 1.0)), np.log([p[0] for p in points]), [p[1] for p in points])
 
 
+# 1 音ずつの補正の FIR の表(IR の表 _CACHE とは分ける。鍵は音の高さを 0.1 Hz に丸めたものなので、微分音の曲では数が増える)。
+# 1 つ 32 KB。使っていない順に捨てる
+_NOTE_FIX_CACHE: OrderedDict = OrderedDict()
+_NOTE_FIX_MAX = 512
+
+
 def note_fix_fir(f0, fs=FS, board=None):
     """1 音ぶんの補正(v8 の note_fix)の最小位相 FIR。かけないなら None"""
     b_ = _board(board)
@@ -339,19 +359,31 @@ def note_fix_fir(f0, fs=FS, board=None):
         return None
     f0r = round(float(f0), 1) if NOTE_FIX_NEUTRAL else None
     key = ("note_fix", b_, fs, w, NOTE_FIX_KEYS, f0r)
-    if key not in _CACHE:
-        hi, lo = nf
-        fr = np.geomspace(20.0, fs / 2, 200)
-        d = w * (_fix_db(hi, fr) - _fix_db(lo, fr)) * (fr >= 250.0)
-        if NOTE_FIX_NEUTRAL:
-            # 音の大きさは変えない: 第 1〜8 倍音(重み 1/n²)でならした補正の dB を引く
-            n = np.arange(1, 9)
-            fn = n * float(f0)
-            fn, wn = fn[fn < 0.45 * fs], (1.0 / n ** 2)[fn < 0.45 * fs]
-            dn = w * (_fix_db(hi, fn) - _fix_db(lo, fn)) * (fn >= 250.0)
-            d = d - 10 * np.log10(np.sum(wn * 10 ** (dn / 10)) / np.sum(wn))
-        _CACHE[key] = _makeup_fir(fs, list(zip(fr, d)), ntaps=4095, grid=4097)
-    return _CACHE[key]
+    h = _NOTE_FIX_CACHE.get(key)
+    if h is not None:
+        try:
+            _NOTE_FIX_CACHE.move_to_end(key)
+        except KeyError:
+            pass
+        return h
+    hi, lo = nf
+    fr = np.geomspace(20.0, fs / 2, 200)
+    d = w * (_fix_db(hi, fr) - _fix_db(lo, fr)) * (fr >= 250.0)
+    if NOTE_FIX_NEUTRAL:
+        # 音の大きさは変えない: 第 1〜8 倍音(重み 1/n²)でならした補正の dB を引く
+        n = np.arange(1, 9)
+        fn = n * float(f0)
+        fn, wn = fn[fn < 0.45 * fs], (1.0 / n ** 2)[fn < 0.45 * fs]
+        dn = w * (_fix_db(hi, fn) - _fix_db(lo, fn)) * (fn >= 250.0)
+        d = d - 10 * np.log10(np.sum(wn * 10 ** (dn / 10)) / np.sum(wn))
+    h = _makeup_fir(fs, list(zip(fr, d)), ntaps=4095, grid=4097)
+    _NOTE_FIX_CACHE[key] = h
+    while len(_NOTE_FIX_CACHE) > _NOTE_FIX_MAX:
+        try:
+            _NOTE_FIX_CACHE.popitem(last=False)
+        except KeyError:
+            break
+    return h
 
 
 def _board(board):
@@ -593,8 +625,9 @@ def _soundboard_pair(fs=FS, seed=7, length=None, brightness=0.0, warmth_db=None,
     length = 1.5 if length is None else length
     warmth_db = WARMTH_DB if warmth_db is None else float(warmth_db)
     key = ("sb", fs, seed, length, brightness, warmth_db)
-    if key in _CACHE:
-        return _CACHE[key]
+    hit = _cached(key)
+    if hit is not None:
+        return hit
     fm, Q = _modes(fs, seed)
     tau = Q / (np.pi * fm)
     density = 0.05
@@ -670,8 +703,9 @@ def _soundboard_pair_v2(fs, seed, length, brightness, warmth_db, board="v2"):
     warmth_db = WARMTH_DB if warmth_db is None else float(warmth_db)
     key = ("sb", board, fs, seed, length, brightness, warmth_db) + (() if STEREO_RHO == (0.9, 0.3) and not MODAL_PHASE
                                                                      else (STEREO_RHO, MODAL_PHASE))
-    if key in _CACHE:
-        return _CACHE[key]
+    hit = _cached(key)
+    if hit is not None:
+        return hit
     fm, Q = _modes(fs, seed, board=board)
     tau = Q / (np.pi * fm)
     density = 0.05
@@ -732,8 +766,9 @@ def soundboard_ir(fs=FS, length=1.5, seed=7):
 # ----------------------------------------------------------------------------
 def _cabinet_pair(fs=FS, lid=1.0):
     key = ("cab", fs, lid)
-    if key in _CACHE:
-        return _CACHE[key]
+    hit = _cached(key)
+    if hit is not None:
+        return hit
     # (遅延 ms, 利得) 蓋の反射は強め、側板・床は弱め
     taps = [
         [(2.3, 0.32), (4.9, 0.22), (7.6, 0.14), (10.8, 0.09)],
@@ -761,8 +796,9 @@ def _cabinet_pair(fs=FS, lid=1.0):
 def _room_pair(fs=FS, room_size=1.0, seed=3):
     """ステレオの部屋のインパルス応答(直接音なし)。単位エネルギーに正規化。"""
     key = ("room", fs, room_size, seed)
-    if key in _CACHE:
-        return _CACHE[key]
+    hit = _cached(key)
+    if hit is not None:
+        return hit
     rng = np.random.default_rng(seed)
     rt_mid = 1.3 * room_size
     length = min(2.2 * rt_mid + 0.1, 6.0)
@@ -806,8 +842,9 @@ def _total_ir(fs, wet, room_size, lid, width, brightness, seed, warmth_db=None, 
     board = _board(board)
     key = ("total", fs, wet, room_size, lid, width, brightness, seed, warmth_db, board) + (
         () if STEREO_RHO == (0.9, 0.3) and not MODAL_PHASE else (STEREO_RHO, MODAL_PHASE))
-    if key in _CACHE:
-        return _CACHE[key]
+    hit = _cached(key)
+    if hit is not None:
+        return hit
     sb = _soundboard_pair(fs, seed, brightness=brightness, warmth_db=warmth_db, board=board)
     cab = _cabinet_pair(fs, lid)
     body = np.stack([fftconvolve(sb[:, c], cab[:, c]) for c in range(2)], axis=1)
@@ -853,6 +890,32 @@ def knock_gain(f0, knock=None, board=None):
 _ACTION_CACHE: dict = {}
 
 
+# アクションのノイズ(action_noise・action_force)の先触れが打鍵より前に出る時間の範囲 [s](遅く弾くほど長い)
+ACTION_PRE_RANGE = (0.008, 0.035)
+
+
+def max_pre_s(board=None) -> float:
+    """打鍵より前から鳴る音(アクションのノイズの先触れ・鍵の底の音の先触れの「カチッ」)の、いちばん長い先触れ [s]。
+    どの音・強さでも、打鍵のこれより前からは鳴らない。響板の版にどちらもなければ 0(v1〜v3)。
+    engine/render.py の change_time が、「変更より前は前の版の本番と同じ」の境目をこの分だけ前にずらすのに使う。"""
+    b_ = _board(board)
+    if b_ == "v1":
+        return 0.0
+    sp = _spec(b_)
+    out = ACTION_PRE_RANGE[1] if (sp.get("action") or sp.get("action_board")) else 0.0
+    k = sp.get("key")
+    if k:
+        # key_force: いちばん早い事象(先触れの「カチッ」か主な音)の時刻 + 主な音のずれ(強く弾くほど前。端の値で止まる)
+        out = max(out, -(min(k["click"][0], 0.0) + min(o for _, o in k["offset"])))
+    return float(out)
+
+
+def _spec_key(d):
+    """版の中身(V4_ACTION などの dict)をキャッシュの鍵にする形: 中身の文字。以前は id(dict) で、dict を作り直して
+    同じ id が使い回されたときや、その場で書き換えたときに、前の中身で作った音を返した"""
+    return repr(d)
+
+
 def _pts(pts, f0):
     return float(np.interp(np.log(f0), np.log([f for f, _ in pts]), [a for _, a in pts]))
 
@@ -867,11 +930,11 @@ def action_noise(f0, speed, fs=FS, board=None):
     lv = _pts(ac["level"], f0)
     if lv <= 0:
         return None
-    key = (b_, round(float(f0), 2), round(float(speed), 4), fs, id(ac))
+    key = (b_, round(float(f0), 2), round(float(speed), 4), fs, _spec_key(ac))
     if key in _ACTION_CACHE:
         return _ACTION_CACHE[key]
     rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000))])
-    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], 0.008, 0.035) * fs)
+    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], *ACTION_PRE_RANGE) * fs)
     nb = int(ac["burst_s"] * 6 * fs)
     tb = np.arange(nb) / fs
     env = (1 - np.exp(-tb / 0.0005)) * np.exp(-tb / ac["burst_s"])
@@ -910,11 +973,11 @@ def action_force(f0, speed, fs=FS, board=None):
     lv = _pts(ac["level"], f0)
     if lv <= 0:
         return None
-    key = ("board", b_, round(float(f0), 2), round(float(speed), 4), fs, id(ac))
+    key = ("board", b_, round(float(f0), 2), round(float(speed), 4), fs, _spec_key(ac))
     if key in _ACTION_CACHE:
         return _ACTION_CACHE[key]
     rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000)), 1])
-    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], 0.008, 0.035) * fs)
+    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], *ACTION_PRE_RANGE) * fs)
     nb = int(ac["burst_s"] * 6 * fs)
     tb = np.arange(nb) / fs
     env = (1 - np.exp(-tb / 0.0005)) * np.exp(-tb / ac["burst_s"])
@@ -961,7 +1024,7 @@ def key_force(f0, speed, fs=FS, board=None):
     k = None if (b_ == "v1" or speed is None or f0 is None) else _spec(b_).get("key")
     if not k or speed <= 0:
         return None
-    key = ("key", b_, round(float(f0), 2), round(float(speed), 4), fs, id(k))
+    key = ("key", b_, round(float(f0), 2), round(float(speed), 4), fs, _spec_key(k))
     if key in _ACTION_CACHE:
         return _ACTION_CACHE[key]
     rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000)), 2])
@@ -989,7 +1052,7 @@ def release_force(f0, fs=FS, board=None):
     r = None if (b_ == "v1" or f0 is None) else _spec(b_).get("release")
     if not r:
         return None
-    key = ("release", b_, round(float(f0), 2), fs, id(r))
+    key = ("release", b_, round(float(f0), 2), fs, _spec_key(r))
     if key in _ACTION_CACHE:
         return _ACTION_CACHE[key]
     rng = np.random.default_rng([int(round(f0 * 100)), 3])

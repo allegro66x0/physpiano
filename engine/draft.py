@@ -6,12 +6,14 @@
     - 強さは近い 2 段を混ぜる(段の外は端の段を音量だけ変えて使う)
     - 周波数が合わないもの(`cents`、音律を変えた直後、まだ下書きのない鍵)は、近い周波数の下書きを
       再生速度で変えて使う(1 オクターブ以内)
-    - ダンパー: 降りるサンプルから先に T60 = 0.25 s(instrument.tone.damper_t60)の減衰をかけ、1 秒で切る。
-      降りなければ最後の 0.5 秒をフェード
+    - ダンパー: 降りるサンプルから先に T60 = 0.25 s(instrument.tone.damper_t60)の減衰をかけ、1 秒か T60 の 1.5 倍
+      (−90 dB)の長いほうで切る(本番と同じ render.release_len_s)。降りなければ最後の 0.5 秒をフェード
 - 共鳴弦・ソフトペダル・仕込みは入らない(下書きの限界)。
 - メモリだけに持つ(LRU)。ディスクに残すのは後回し。
 
-鍵: (f0 を相対 1e-6 で丸めたもの, 段, その鍵の整音, fs, エンジンの版)。
+鍵: (f0 を相対 1e-6 で丸めたもの, 段, その鍵の整音, fs, エンジンの版, 既定の指紋, 調律の狂い, 弦のつまみ(音色の版も),
+     縦振動の倍率, 弦の非線形, 響板の版)。弦の非線形・音色の版・響板の版はプロジェクトで選べる(instrument.tone。
+     省けばエンジンの既定)。力は駒の結合(body.bridge_coupling)のあとなので、響板の版を変えると作り直す。
 """
 from __future__ import annotations
 
@@ -26,7 +28,6 @@ from . import ENGINE_VERSION
 LEVELS = (20, 45, 70, 95, 120)
 DRAFT_S = 4.0
 RELEASE_T60 = 0.25   # params.NoteParams.T60_release と同じ
-RELEASE_S = 1.0
 FADE_S = 0.5
 MAX_RATE_OCT = 1.0   # 再生速度で変えてよい幅 [オクターブ]
 
@@ -56,17 +57,18 @@ class DraftBank:
         self._lock = threading.Lock()
         self.renders = 0
         self.mistune = (1.0, 0)   # 調律の狂い (強さ, 種)。エンジンが今のプロジェクトの値を入れる
-        self.tone = ()            # 弦の音色のつまみ(project.read_tone)。エンジンが今のプロジェクトの値を入れる
+        self.tone = ()            # 弦の音色のつまみと音色の版・弦の非線形(project.read_tone)。エンジンが今のプロジェクトの値を入れる
+        self.board = None         # 響板の版(Compiled.board。None = body.BOARD)。〃
 
     # --- 鍵と出し入れ -------------------------------------------------------
     def key(self, f0, level, voicing):
-        from .project import tone_kwargs, tone_long
+        from .project import tone_kwargs, tone_long, tone_value
         from .render import tone_sig
         mis = (float(self.mistune[0]), int(self.mistune[1]))
-        # ダンパー(T60_release)は鳴らすときにかけるので、鍵には入れない
+        # ダンパー(T60_release)は鳴らすときにかけるので、鍵には入れない。音色の版は tk に入る(NoteParams の tone)
         tk = tuple(sorted(tone_kwargs(self.tone, release=False).items()))
         return (round_f0(f0), int(level), round(float(voicing), 6), self.fs, ENGINE_VERSION, tone_sig(), mis, tk,
-                tone_long(self.tone))
+                tone_long(self.tone), tone_value(self.tone, "nonlinear"), self.board)
 
     def has(self, f0, level, voicing) -> bool:
         with self._lock:
@@ -100,7 +102,7 @@ class DraftBank:
         f = k[0]
         p = NoteParams(f, voicing=voicing, mistune=k[6][0], mistune_seed=k[6][1], **dict(k[7]))
         x = render_note(f, velocity_to_speed(level), DRAFT_S, fs=self.fs, params=p, nonlinear=tone_nonlinear(self.tone))
-        x = bridge_coupling(x, f, fs=self.fs, speed=velocity_to_speed(level)).astype(np.float32)
+        x = bridge_coupling(x, f, fs=self.fs, board=k[10], speed=velocity_to_speed(level)).astype(np.float32)
         self.renders += 1
         self._put(k, x)
 
@@ -169,7 +171,9 @@ class DraftBank:
             y = y * (velocity_to_speed(vel) / velocity_to_speed(ref))
         fs = self.fs
         if hold_n is not None and hold_n < len(y):
-            end = min(len(y), hold_n + int(RELEASE_S * fs))
+            from .render import release_len_s
+            # 以前は 1 秒で切っていて、damper_t60 を長くすると減りきる前に切れた
+            end = min(len(y), hold_n + int(release_len_s(self.tone) * fs))
             t = np.arange(end - hold_n) / fs
             y = y[:end].copy()
             from .project import tone_release

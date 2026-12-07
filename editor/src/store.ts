@@ -1,7 +1,7 @@
 // 画面の状態。プロジェクト(undo / redo つき)・選択・エンジンから来た状態をここに集める。
 // React は useSyncExternalStore で、ピアノロールの Canvas は描くたびにここを読む。
 
-import { EngineClient, type ConnState, type StatusView } from "./engine/client";
+import { EngineClient, REJECTED_TEXT, type ConnState, type StatusView } from "./engine/client";
 import type { EngineSocket, HostMsg, KeyInfo, PrepsKeysMsg } from "./engine/messages";
 import { MockEngine } from "./engine/mock";
 import { TransportClock } from "./engine/transportClock";
@@ -42,6 +42,19 @@ function loadSnapChoice(): { note: number; tuplet: Tuplet } {
 /** 画面のタブ: 譜面(ピアノロール)/ 楽器 */
 export type Tab = "roll" | "instrument" | "prep";
 export type SlotName = "A" | "B";
+
+/**
+ * 元に戻す・やり直すで行き来する中身。プロジェクトに、楽器の A / B(どちらを出しているか・もう片方の設定)を添える。
+ * A / B はプロジェクトの instrument・preparations を入れ替えるので、いっしょに戻さないと、戻したあとの表示と設定が食い違い、
+ * 次に切り替えたときにもう片方の設定が消える
+ */
+export interface EditorDoc {
+  project: Project;
+  /** いまプロジェクトに入っているのはどちらか */
+  slot: SlotName;
+  /** もう片方の設定(画面の中だけに持つ。保存しない)。null = まだ B を作っていない */
+  otherSlot: InstrumentSlot | null;
+}
 
 /** 譜面の下のレーン(Studio One のように + / − とプルダウンで出し入れ・重ねる) */
 export type LaneKind = "velocity" | "sustain" | "soft" | "sostenuto" | "bend";
@@ -116,8 +129,38 @@ export function readConnectionFromUrl(search: string): Connection {
   return { forceMock: q.get("mock") === "1" || !port, port, token: q.get("token"), inLink: q.get("host") === "link" };
 }
 
+/**
+ * DAW の窓の中で断られたとき。Link は新しいエンジンにつなぐと、その URL(新しい token)で窓を開き直す
+ * (link/Source/PluginEditor.cpp の updateWeb: URL が変わったら読み直す)。そのとき、つながっていなかった間の編集は
+ * エンジンに届いていないので残らない(DAW のソングに保存されるのは、Link がエンジンから受け取った版)
+ */
+const REJECTED_IN_LINK =
+  "エンジンに接続を断られました(エンジンが起動し直して token が変わったなど)。Link が新しいエンジンにつなぐと、" +
+  "この窓は自動で開き直します(つながっていなかった間の編集は残りません)";
+
+/**
+ * エンジンの HTTP が答えるか(つなぎ直しが続けて失敗するときに見る)。token なしの /ws はすぐ 403 を返すので軽い。
+ * 画面が別のオリジン(開発サーバー)から開いていても読めるように no-cors にする(中身は見ない。答えたかどうかだけ)
+ */
+async function engineAnswers(port: string): Promise<boolean> {
+  try {
+    await fetch(`http://127.0.0.1:${port}/ws`, { mode: "no-cors", cache: "no-store" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** ids の音符の強さかセントを v にする関数(変わる音符がなければ同じ版を返す。同じ値の確定で 1 段積まない) */
+function setNotesField(ids: ReadonlySet<string>, field: "vel" | "cents", v: number): (p: Project) => Project {
+  return (p) => {
+    const changed = p.notes.filter((n) => ids.has(n.id) && n[field] !== v).map((n) => ({ ...n, [field]: v }));
+    return changed.length ? upsertNotes(p, changed) : p;
+  };
+}
+
 export class EditorStore {
-  readonly history: History<Project>;
+  readonly history: History<EditorDoc>;
   selection: ReadonlySet<string> = new Set();
   /** 吸着の音符の長さと連符(覚えておく) */
   snapNote: number = loadSnapChoice().note;
@@ -143,9 +186,6 @@ export class EditorStore {
   tab: Tab = "roll";
   /** エンジンが読んだ仕込み表(preps.keys)。null = まだ来ていない */
   preps: PrepsKeysMsg | null = null;
-  /** A / B: いまプロジェクトに入っているのはどちらか。もう片方は画面の中だけに持つ(保存しない) */
-  slot: SlotName = "A";
-  otherSlot: InstrumentSlot | null = null;
   /** 試し弾きで鳴っている鍵 */
   readonly lit = new Set<number>();
   trialPlaying = false;
@@ -161,23 +201,39 @@ export class EditorStore {
   private lastGoodTempo = new TempoMap([{ beat: 0, bpm: 120 }]);
   private lastGoodMeter = new MeterMap([{ bar: 1, num: 4, den: 4 }]);
 
-  constructor(readonly connection: Connection, initial: Project = newProject()) {
+  /**
+   * deps.connect: 本物のエンジンへのつなぎ口、deps.probe: エンジンの HTTP が答えるか(テストで差し替える)。
+   * connect を省くと WebSocket、probe を省くと connect も省いたときだけ HTTP で見る
+   */
+  constructor(
+    readonly connection: Connection,
+    initial: Project = newProject(),
+    deps: { connect?: () => EngineSocket; probe?: () => Promise<boolean> } = {},
+  ) {
     const conn = connection;
-    this.history = new History(initial);
+    this.history = new History<EditorDoc>({ project: initial, slot: "A", otherSlot: null });
     this.savedRef = this.project;
     const mock = () => this.getMock().createSocket();
-    const real = (): EngineSocket => new WsSocket(engineUrl(conn.port ?? "47110", conn.token));
+    const port = conn.port ?? "47110";
+    const real = deps.connect ?? ((): EngineSocket => new WsSocket(engineUrl(port, conn.token)));
     this.client = new EngineClient({
       connect: conn.forceMock ? mock : real,
       mock: conn.forceMock,
       fallback: conn.forceMock ? undefined : mock,
+      probe: deps.probe ?? (deps.connect ? undefined : () => engineAnswers(port)),
+      rejectedText: conn.inLink ? REJECTED_IN_LINK : `${REJECTED_TEXT}(保存していない変更は、先に File → Save で保存しておいてください)`,
       getProject: () => this.project,
       onEvent: (e) => {
         switch (e.type) {
           case "conn":
             this.conn = e.state;
             this.connDetail = e.detail ?? "";
-            if (e.detail) this.addLog("info", e.detail);
+            // つなぎ直しのたびに同じ知らせを積まない
+            if (e.detail && e.detail !== this.lastConnLog) this.addLog(this.client.rejected ? "error" : "info", e.detail);
+            if (e.detail) this.lastConnLog = e.detail;
+            if (e.state === "connected") this.lastConnLog = "";
+            // 切れた・つなぎ直す(モックから本物に切り替えるときも)。モックの知らせ(つなぎ直しの断りなど)では止めない
+            if (e.state === "disconnected" || e.state === "connecting") this.connectionLost();
             break;
           case "hello":
             this.engineVersion = e.msg.engine_version;
@@ -193,7 +249,8 @@ export class EditorStore {
             if (e.msg.notices.length) this.addLog("info", `仕込み: ${e.msg.notices.join(" / ")}`);
             break;
           case "load":
-            this.history.reset(e.project);
+            // A / B はそのまま(DAW のソングの版に置き換わっても、画面の中の B は残す。以前から同じ)
+            this.resetTo({ ...this.history.present, project: e.project });
             this.markSaved(); // DAW のソングの版(DAW から見れば保存してある)
             this.pruneSelection();
             this.addLog("info", `エンジンからプロジェクトを読み込みました(rev ${e.rev})`);
@@ -228,6 +285,23 @@ export class EditorStore {
         this.emit();
       },
     });
+  }
+
+  /** 最後にログに出した接続の知らせ */
+  private lastConnLog = "";
+
+  /**
+   * 接続が切れた・つなぎ直している。再生の知らせ(transport・host)はもう来ないので、
+   * 再生中の表示をやめ、DAW の位置を消し、書き出しの途中なら失敗にする(以前は再生中のまま残った)
+   */
+  private connectionLost(): void {
+    this.clock.reset();
+    this.host = null;
+    const ex = this.exportState;
+    if (ex && ex.req !== null && !ex.path && !ex.error) {
+      this.exportState = { ...ex, error: "エンジンとの接続が切れました" };
+      this.addLog("error", "書き出しの途中でエンジンとの接続が切れました");
+    }
   }
 
   private getMock(): MockEngine {
@@ -275,7 +349,17 @@ export class EditorStore {
   // ------------------------------------------------------------ プロジェクト
 
   get project(): Project {
-    return this.history.present;
+    return this.history.present.project;
+  }
+
+  /** A / B: いまプロジェクトに入っているのはどちらか */
+  get slot(): SlotName {
+    return this.history.present.slot;
+  }
+
+  /** もう片方の設定(画面の中だけに持つ。保存しない) */
+  get otherSlot(): InstrumentSlot | null {
+    return this.history.present.otherSlot;
   }
 
   /** 最後に保存した・開いた・新しく作った・エンジン(DAW のソング)から読み込んだ時点のプロジェクト */
@@ -332,30 +416,92 @@ export class EditorStore {
     return this.meterCache.map;
   }
 
+  /**
+   * ドラッグの途中で元に戻す・やり直す・プロジェクトの置き換えが入ったら、ドラッグはそこで終え、離すまでの残りの変更は捨てる。
+   * ドラッグはつかんだときの版から計算し直して apply し続けるので、捨てないと動かすたびに 1 段ずつ積まれ(古い履歴を押し出す)、
+   * 戻した・読み込んだものも上書きしてしまう
+   */
+  private gestureCut = false;
+
   /** 変更を積む(操作の途中なら置き換えるだけ) */
   apply(next: Project): void {
+    if (this.gestureCut) return;
+    this.applyNow(next);
+  }
+
+  private applyNow(next: Project): void {
     if (next === this.project) return;
-    this.history.set(next);
-    this.pruneSelection();
-    this.client.projectChanged();
+    this.setDoc({ ...this.history.present, project: next });
+  }
+
+  /** 履歴に積む(操作の途中なら置き換えるだけ)。プロジェクトか A / B が変わったとき */
+  private setDoc(doc: EditorDoc): void {
+    const before = this.project;
+    this.history.set(doc);
+    if (this.project !== before) {
+      this.pruneSelection();
+      this.client.projectChanged();
+    }
+    this.emit();
+  }
+
+  /**
+   * 1 回きりの変更(ツールバー・下の帯の数値欄の確定)。f は今の版から次の版を作る(同じ値なら同じ版を返す)。
+   * ふつうは押した瞬間(ドラッグが始まる前)に欄を出て確定する(App の leaveFieldBeforePress)ので、ドラッグはこれを含む版から
+   * 計算する。それでもドラッグの途中に来たら(ホイールの途中に Enter など)、ドラッグの前に入れた 1 段として積む。
+   * ドラッグがそのあと同じものを変えたら、ドラッグ(あとの操作)が勝つ(以前は確定をドラッグのたびに当て直していて、
+   * 同じ音符の強さ・同じテンポをドラッグで変えられず、離すまで欄の値に張り付いた)
+   */
+  commit(f: (p: Project) => Project): void {
+    if (!this.history.inGesture) {
+      this.applyNow(f(this.project));
+      return;
+    }
+    const before = this.project;
+    this.history.setOutside((d) => {
+      const p = f(d.project);
+      return p === d.project ? d : { ...d, project: p };
+    });
+    if (this.project !== before) {
+      this.pruneSelection();
+      this.client.projectChanged();
+    }
     this.emit();
   }
 
   beginGesture(): void {
+    this.gestureCut = false;
     this.history.begin();
   }
 
   endGesture(): void {
     this.history.end();
+    this.gestureCut = false;
     this.emit();
   }
 
+  /** ドラッグの途中なら、そこまでを 1 段にして終え、離すまでの残りの変更は捨てる */
+  private cutGesture(): void {
+    if (!this.history.inGesture) return;
+    this.history.end();
+    this.gestureCut = true;
+  }
+
+  /** ボタンを離した(画面のどこでも)。ドラッグを終え損ねていても、捨てる状態を次の操作まで残さない */
+  pointerReleased(): void {
+    if (!this.history.inGesture) this.gestureCut = false;
+  }
+
   undo(): void {
+    this.cutGesture();
     if (this.history.undo()) this.afterJump();
+    else this.emit();
   }
 
   redo(): void {
+    this.cutGesture();
     if (this.history.redo()) this.afterJump();
+    else this.emit();
   }
 
   private afterJump(): void {
@@ -364,18 +510,63 @@ export class EditorStore {
     this.emit();
   }
 
+  /** 置き換えて履歴を消す(ドラッグの途中なら、ドラッグの残りは捨てる) */
+  private resetTo(doc: EditorDoc): void {
+    this.cutGesture();
+    this.history.reset(doc);
+  }
+
   /** ファイルを開いた: 置き換えて履歴を消す */
   replaceProject(p: Project, fileName?: string): void {
-    this.history.reset(p);
+    // B は画面の中だけに持つ設定なので、別のプロジェクトにしたら捨てる
+    this.resetTo({ project: p, slot: "A", otherSlot: null });
     this.markSaved();
     this.selection = new Set();
     if (fileName) this.fileName = fileName;
     this.cursorBeat = 0;
-    // B は画面の中だけに持つ設定なので、別のプロジェクトにしたら捨てる
-    this.slot = "A";
-    this.otherSlot = null;
     this.client.projectChanged();
     this.emit();
+  }
+
+  // ------------------------------------------------------------ 新規・開く(DAW の窓の中では、このトラックの中身を置き換える)
+  //
+  // DAW の窓の中(?host=link)では、プロジェクトは DAW のソングのこのトラックのもので、保存も DAW のソングがする。
+  // そこで新規・開くは、ファイルの切り替えではなく「このトラックの中身を置き換える」にする:
+  // - プロジェクトの id はそのまま(Link・エンジンはトラックのプロジェクトを id で見ている。別の id にすると
+  //   エンジンは DAW から来た版を守るためにしばらく捨て、共有バッファも作り直しになる)
+  // - 元に戻せる 1 段にする(DAW のソングは保存するまで変わらないが、窓の中で取り返せるように)
+
+  /** File → New */
+  newDocument(): void {
+    if (this.connection.inLink) {
+      this.replaceInPlace(newProject(this.project.id));
+      this.fileName = "project.json"; // 写し(Save Copy)の名前の候補に、前に開いた曲の名前を残さない
+      this.addLog("info", "このトラックを新しくしました(Ctrl+Z で戻せます。DAW のソングを保存すると残ります)");
+      this.emit();
+      return;
+    }
+    this.replaceProject(newProject(), "project.json");
+  }
+
+  /** File → Open(読めたプロジェクト) */
+  openDocument(p: Project, fileName: string): void {
+    if (this.connection.inLink) {
+      this.replaceInPlace({ ...p, id: this.project.id });
+      this.fileName = fileName;
+      this.addLog("info", `このトラックに読み込みました: ${fileName}(音符 ${p.notes.length} 個。Ctrl+Z で戻せます)`);
+      this.emit();
+      return;
+    }
+    this.replaceProject(p, fileName);
+    this.addLog("info", `開きました: ${fileName}(音符 ${p.notes.length} 個)`);
+  }
+
+  /** 中身を置き換える(元に戻せる 1 段。A / B も A に戻す) */
+  private replaceInPlace(p: Project): void {
+    this.cutGesture();
+    this.selection = new Set();
+    this.cursorBeat = 0;
+    this.setDoc({ project: p, slot: "A", otherSlot: null });
   }
 
   /** 保存する中身(engine_version を本物のエンジンの版にする) */
@@ -416,12 +607,13 @@ export class EditorStore {
     this.emit();
   }
 
-  /** 選んだ音符の強さを v にする */
-  setSelectedVelocity(v: number): void {
-    const sel = this.selectedNotes();
-    if (sel.length === 0) return;
+  /**
+   * 選んだ音符の強さを v にする(下の帯の数値欄)。ids = 欄を出したときに選んでいた音符
+   * (譜面を押した瞬間に入力欄の確定が来るので、そのとき選び直した音符ではなく、欄に出ていた音符に当てる)
+   */
+  setSelectedVelocity(v: number, ids: Iterable<string> = this.selection): void {
     const vel = clampVel(v);
-    this.apply(upsertNotes(this.project, sel.map((n) => (n.vel === vel ? n : { ...n, vel }))));
+    this.commit(setNotesField(new Set(ids), "vel", vel));
   }
 
   /** 選んだ音符の強さを d だけ変える */
@@ -499,20 +691,36 @@ export class EditorStore {
 
   /** 下の帯の読み出し(ピアノロールでマウスの下にあるもの) */
   readout = "";
+  private readoutVersion = 0;
+  private readoutListeners = new Set<() => void>();
 
+  /**
+   * 読み出しはマウスを動かすたびに変わるので、画面全体(emit)には知らせず、読み出しの欄にだけ知らせる。
+   * 以前は emit していて、動かすたびにアプリ全体を描き直し、Canvas も全部描き直していた
+   * (音符 3000 個で 1 回 約 2 ms + 次のコマで譜面を全部描き直し。測った値は 2026-12-05)
+   */
   setReadout(text: string): void {
     if (text === this.readout) return;
     this.readout = text;
-    this.emit();
+    this.readoutVersion++;
+    for (const fn of this.readoutListeners) fn();
   }
 
-  /** 選んだ音符の強さ・セントを数で決める(数値の欄)。セントは −100〜+100 */
-  setSelectedCents(c: number): void {
-    const sel = this.selectedNotes();
-    if (!sel.length) return;
+  subscribeReadout = (fn: () => void): (() => void) => {
+    this.readoutListeners.add(fn);
+    return () => this.readoutListeners.delete(fn);
+  };
+
+  getReadoutVersion = (): number => this.readoutVersion;
+
+  /** 選んだ音符のセントを数で決める(数値の欄)。−100〜+100。ids は setSelectedVelocity と同じ */
+  setSelectedCents(c: number, ids: Iterable<string> = this.selection): void {
+    const set = new Set(ids);
+    const first = this.project.notes.find((n) => set.has(n.id));
+    if (!first) return;
     const cents = Math.max(-100, Math.min(100, Math.round(c * 1000) / 1000));
-    this.apply(upsertNotes(this.project, sel.map((n) => (n.cents === cents ? n : { ...n, cents }))));
-    this.audition({ ...sel[0], cents, len: Math.min(sel[0].len, 0.5) });
+    this.commit(setNotesField(set, "cents", cents));
+    this.audition({ ...first, cents, len: Math.min(first.len, 0.5) });
   }
 
   setSnap(s: Snap): void {
@@ -569,20 +777,60 @@ export class EditorStore {
     return this.prepCache.doc;
   }
 
-  /** 仕込み表を書き換える(TOML に書き戻して project.preparations に。元に戻せる) */
+  /**
+   * 仕込み表を書き換える(TOML に書き戻して project.preparations に。元に戻せる)。
+   * いまの表が読めないとき(prepDoc.error)は書き換えない: 画面が読めたところだけ(読めなければ空の表)を書き戻すと、
+   * 元のテキストが消えてしまう。直した表を読み込むか、None にしてから置いてもらう
+   */
   applyPrepDoc(doc: PrepDoc, file?: string): void {
-    const p = this.project;
-    const empty = doc.items.length === 0 && !doc.name;
-    const toml = serializePrepDoc(doc);
-    const fileName = file ?? p.preparations?.file ?? "preparation.toml";
-    const cur = p.preparations?.toml ?? null;
-    this.prepCache = { toml: empty ? null : toml, doc };
-    // 中身が同じなら積まない(ドラッグで動かなかったときなど)
-    if ((empty ? null : toml) === cur && (file === undefined || file === p.preparations?.file)) {
+    const cur = this.prepDoc;
+    if (cur.error) {
+      const text = `仕込み表が読めないので編集できません(元の表を残します): ${cur.error}。直した表を読み込むか、None にしてから置いてください`;
+      // ドラッグでは動かすたびに来るので、続けて同じ知らせは積まない
+      if (this.log[this.log.length - 1]?.text !== text) this.addLog("error", text);
       this.emit();
       return;
     }
-    this.apply({ ...p, preparations: empty ? null : { ...(p.preparations ?? {}), toml, file: fileName } });
+    this.writePrepDoc(doc, file);
+  }
+
+  /**
+   * 仕込み表を読み込む(PREP の表の一覧・Load・None)。null = 仕込みなし。
+   * 読めれば 1 鍵 1 行の形に整えて入れ、読めなければ元のテキストのまま入れる(エンジンが読めないところを知らせ、画面は編集を止める)
+   */
+  loadPrepToml(toml: string | null, file?: string): void {
+    const p = this.project;
+    if (toml === null) {
+      this.prepSel = null;
+      if (p.preparations) this.apply({ ...p, preparations: null });
+      else this.emit();
+      return;
+    }
+    // 別の表に置き換えるので、前の表の項目・ファイル名は引き継がない(引き継ぐのは編集のときだけ)
+    const doc = parsePrepDoc(toml);
+    if (!doc.error) {
+      this.writePrepDoc(doc, file, true);
+      return;
+    }
+    this.addLog("error", `仕込み表が読めません${file ? `(${file})` : ""}: ${doc.error}`);
+    this.apply({ ...p, preparations: { toml, file: file ?? "preparation.toml" } });
+  }
+
+  /** 表を TOML に書き戻す。fresh = 読み込み(前の表の項目・ファイル名を引き継がない)。そうでなければ編集 */
+  private writePrepDoc(doc: PrepDoc, file?: string, fresh = false): void {
+    const p = this.project;
+    const empty = doc.items.length === 0 && !doc.name;
+    const toml = serializePrepDoc(doc);
+    const fileName = file ?? (fresh ? undefined : p.preparations?.file) ?? "preparation.toml";
+    const cur = p.preparations?.toml ?? null;
+    this.prepCache = { toml: empty ? null : toml, doc };
+    // 中身が同じなら積まない(ドラッグで動かなかったときなど)
+    if ((empty ? null : toml) === cur && fileName === (p.preparations?.file ?? "preparation.toml")) {
+      this.emit();
+      return;
+    }
+    const keep = fresh ? {} : (p.preparations ?? {});
+    this.apply({ ...p, preparations: empty ? null : { ...keep, toml, file: fileName } });
   }
 
   /** PREP のタブで真ん中に出す鍵(PrepPanel が見て、出したら null に戻す) */
@@ -821,22 +1069,24 @@ export class EditorStore {
     this.emit();
   }
 
-  /** A / B を切り替える(今の設定をしまい、もう片方をプロジェクトに入れる。元に戻せる) */
+  /** A / B を切り替える(今の設定をしまい、もう片方をプロジェクトに入れる。どちらを出しているかも含めて 1 段で元に戻せる) */
   switchSlot(s: SlotName): void {
     if (s === this.slot) return;
     const mine = slotOf(this.project);
     const other = this.otherSlot ?? mine; // 初めて B にしたときは今の設定と同じところから
-    this.otherSlot = mine;
-    this.slot = s;
-    this.apply(applySlot(this.project, other));
-    this.emit();
+    this.setDoc({ project: applySlot(this.project, other), slot: s, otherSlot: mine });
   }
 
-  /** 今の設定をもう片方に写す */
+  /** 今の設定をもう片方に写す(元に戻せる。プロジェクトは変えないので、保存していない変更にはしない) */
   copySlot(): void {
-    this.otherSlot = slotOf(this.project);
+    const mine = slotOf(this.project);
+    const o = this.otherSlot;
     this.addLog("info", `設定 ${this.slot} を ${this.slot === "A" ? "B" : "A"} に写しました`);
-    this.emit();
+    if (o && o.instrument === mine.instrument && o.preparations === mine.preparations) {
+      this.emit(); // もう同じ
+      return;
+    }
+    this.setDoc({ ...this.history.present, otherSlot: mine });
   }
 
   /** 試し弾き(決まったフレーズを audition で時刻どおりに鳴らす)。鳴っていれば止める */

@@ -58,6 +58,7 @@ LinkEditor::LinkEditor (LinkProcessor& p) : AudioProcessorEditor (&p), proc (p)
     addAndMakeVisible (startButton);
     browserButton.onClick = [this] { proc.getClient().showEditor(); };
     startButton.onClick = [this] { proc.getClient().startEngine(); };
+    proc.getClient().wantEngine(); // 窓を開いた: エンジンがいなければ起動する
 
     webAvailable = juce::WebBrowserComponent::areOptionsSupported (webOptions());
     if (! webAvailable)

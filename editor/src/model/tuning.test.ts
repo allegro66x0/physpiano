@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { newProject, upsertNotes, validateProject } from "./project";
+import { newProject, upsertNotes, validateProject, withRoot, withTuning } from "./project";
 import { notePitch, pitchContext, placePitch, rowStringOf, snapPitch, stringAt, stringIdOf } from "./pitchGrid";
 import {
   TUNING_PRESETS, canPickRoot, identifyTuning, presetSetting, rootedKbm, setRoot, setTuningSetting, settingFromScl, tuningHz,
@@ -130,5 +130,37 @@ describe("譜面の高さの軸(pitchGrid)", () => {
     expect(rowStringOf(60, 51, ji)).toMatchObject({ key: 61, cents: 0 });
     expect(rowStringOf(60, 50, pitchContext(withSetting("24edo")))).toMatchObject({ key: 60, cents: 50 });
     expect(stringIdOf(note("x", 60, 50), pitchContext(withSetting("24edo")))).not.toBe(stringIdOf(note("y", 60, 0), pitchContext(withSetting("24edo"))));
+  });
+});
+
+describe("音律を替えたときの重なり(§2.3・§8.13)", () => {
+  const n = (id: string, key: number, cents: number, beat: number, len: number): Note => ({ id, beat, len, key, cents, vel: 80 });
+
+  it("24 平均律で別の弦だった C4 と C4+50 は、12 平均律にすると同じ鍵なので、音符を動かしたときと同じ規則で前の音を切る", () => {
+    let p = upsertNotes(withSetting("24edo"), [n("a", 60, 0, 0, 2), n("b", 60, 50, 1, 2)]);
+    expect(p.notes.map((x) => x.len)).toEqual([2, 2]); // 24 平均律では重ならない
+    p = withTuning(p, presetSetting("12edo"));
+    expect(p.tuning).toBeNull();
+    expect(p.pitch_grid).toBeUndefined();
+    expect(p.notes).toEqual([n("a", 60, 0, 0, 1), n("b", 60, 50, 1, 2)]);
+  });
+
+  it("同じ拍に重なったら、並びの後の音が勝つ(§8.5 の 1 と同じ)", () => {
+    const p = upsertNotes(withSetting("24edo"), [n("a", 60, 0, 0, 1), n("b", 60, 50, 0, 1)]);
+    expect(withTuning(p, presetSetting("12edo")).notes).toEqual([n("b", 60, 50, 0, 1)]);
+  });
+
+  it("重ならなければ音符はそのまま(同じ版を返す)", () => {
+    const p = upsertNotes(withSetting("24edo"), [n("a", 60, 0, 0, 1), n("b", 60, 50, 1, 1)]);
+    const q = withTuning(p, presetSetting("12edo"));
+    expect(q.notes).toBe(p.notes);
+    expect(withTuning(q, presetSetting("12edo"))).toBe(q);
+  });
+
+  it("主音を替えるときも同じ関数を通す(鍵ごとの調律では弦 = 鍵なので、重なりは増えない)", () => {
+    const p = upsertNotes(withSetting("ji"), [n("a", 60, 0, 0, 1), n("b", 62, 0, 0, 1)]);
+    const q = withRoot(p, 2);
+    expect(identifyTuning(q).root).toBe(2);
+    expect(q.notes).toBe(p.notes);
   });
 });

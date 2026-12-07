@@ -9,6 +9,7 @@ import {
 } from "../../model/instrument";
 import type { Instrument, Project } from "../../model/types";
 import type { EditorStore } from "../../store";
+import { sliderGesture } from "../sliderGesture";
 import { InstrumentView } from "./instrumentView";
 
 function useStore(store: EditorStore): number {
@@ -241,11 +242,10 @@ function Detail({ store, open, onClose }: { store: EditorStore; open: boolean; o
                     max={r.max}
                     step={r.step}
                     value={Number(v)}
-                    onPointerDown={() => {
-                      // スライダーのドラッグは 1 段(指を離したのがスライダーの外でも終える)
-                      store.beginGesture();
-                      window.addEventListener("pointerup", () => store.endGesture(), { once: true });
-                    }}
+                    onPointerDown={() =>
+                      // スライダーのドラッグは 1 段(外で離しても・取り消されても終える)
+                      sliderGesture(() => store.beginGesture(), () => store.endGesture())
+                    }
                     onChange={(e) => store.apply(setDetail(store.project, r.id, Number(e.target.value)))}
                   />
                   <span className="v">{r.fmt!(Number(v))}</span>
@@ -258,8 +258,8 @@ function Detail({ store, open, onClose }: { store: EditorStore; open: boolean; o
       })}
       <div className="hint">
         部屋・低音のふくらみ・響板の版は響板と部屋の段だけ計算し直す(すぐ)。弦にかかるもの(余韻・二段減衰・打弦位置・硬さ・縦振動・
-        非線形・音色の版・ストレッチ)は全部の音の弦を計算し直す。縦振動は A4 より下の音だけに効く。弦の非線形・音色の版・響板の版は、
-        まだエンジンが読まない。
+        非線形・音色の版・ストレッチ)は全部の音の弦を計算し直す。縦振動は選んだ非線形の縦の重みにかかる(physical3・physical・soft では A4 より下の音だけ)。
+        音色の版を変えると、弦の硬さが変わるのでストレッチ調律も変わる。
       </div>
     </aside>
   );

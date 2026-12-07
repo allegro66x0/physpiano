@@ -1,7 +1,11 @@
 // 確かめる用の小さい VST3 ホスト(DAW なしで Link を動かす)。
-//   LinkHost <physpiano Link.vst3> <out.wav> [--project p.json] [--seconds 4] [--sr 44100] [--bpm 120] [--offline]
-// Link を読み込み、--project があれば DAW のソングから読んだつもりで setStateInformation し、
+//   LinkHost <physpiano Link.vst3> <out.wav> [--load-state s.bin] [--save-state s.bin] [--seconds 4] [--sr 44100] [--bpm 120]
+//            [--offline] [--wait 4] [--block 512] [--scan 3]
+// Link を読み込み、--load-state があれば DAW のソングを開いたつもりで setStateInformation し、
 // 偽の再生位置(拍 0 から bpm で進む)で processBlock を回して、出てきた音を wav に書く。最後に保存の中身を確かめる。
+// --block: 再生で渡すブロックの大きさ(prepareToPlay にもその大きさを伝える。伝えたより大きいブロックを渡すと、
+//          VST3 の約束違反になり、JUCE のホストの側が落ちる)
+// --scan: DAW がプラグインを調べるときのつもりで、作るだけで何秒か置いて消す(prepareToPlay も再生もしない)
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -41,7 +45,8 @@ int main (int argc, char* argv[])
         a.add (juce::String::fromUTF8 (argv[i]));
     if (a.size() < 2)
     {
-        std::cout << "LinkHost <physpiano Link.vst3> <out.wav> [--project p.json] [--seconds 4] [--sr 44100] [--bpm 120] [--offline]\n";
+        std::cout << "LinkHost <physpiano Link.vst3> <out.wav> [--load-state s.bin] [--save-state s.bin] [--seconds 4] [--sr 44100] [--bpm 120]"
+                     " [--offline] [--wait 4] [--block 512] [--scan 3]\n";
         return 2;
     }
     const juce::File plugin (a[0]), out (a[1]);
@@ -49,7 +54,8 @@ int main (int argc, char* argv[])
     const double bpm = arg (a, "--bpm", "120").getDoubleValue();
     const double seconds = arg (a, "--seconds", "4").getDoubleValue();
     const bool offline = a.contains ("--offline");
-    const int block = 512;
+    const int playBlock = juce::jmax (1, arg (a, "--block", "512").getIntValue());
+    const int block = juce::jmax (512, playBlock);
 
     juce::VST3PluginFormat fmt;
     juce::OwnedArray<juce::PluginDescription> descs;
@@ -67,6 +73,14 @@ int main (int argc, char* argv[])
         return 1;
     }
     std::cout << "読み込んだ: " << inst->getName() << "\n";
+
+    if (a.contains ("--scan"))
+    {
+        juce::Thread::sleep ((int) (1000.0 * arg (a, "--scan", "3").getDoubleValue()));
+        inst.reset();
+        std::cout << "作って消した(調べるだけ)\n";
+        return 0;
+    }
 
     FakePlayHead ph;
     ph.bpm = bpm;
@@ -103,9 +117,9 @@ int main (int argc, char* argv[])
     const int total = (int) (seconds * sr);
     juce::AudioBuffer<float> all (2, total);
     all.clear();
-    for (int pos = 0; pos < total; pos += block)
+    for (int pos = 0; pos < total; pos += playBlock)
     {
-        const int n = juce::jmin (block, total - pos);
+        const int n = juce::jmin (playBlock, total - pos);
         juce::AudioBuffer<float> b (2, n);
         b.clear();
         ph.samples = pos;
