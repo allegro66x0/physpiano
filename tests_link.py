@@ -637,6 +637,44 @@ async def _test_fs_switch_during_set():
         await eng.stop()
 
 
+def test_reattach_keeps_stale_marks():
+    """同じ id で中身の違うプロジェクトで attach し直したとき(DAW の元に戻す・保存した版を開き直す)、新しい版の音が
+    出るまで、前の版の音は本番(2)ではなく古い本番(3)のまま。以前は attach の最初の書き込みが、mark_stale_from で
+    下げた印を前の版の本番で書き戻し、バウンス中の DAW が前の版を本番として読みえた"""
+    asyncio.run(_test_reattach_stale())
+
+
+async def _test_reattach_stale():
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    fl = FakeLink(tmp / "physpiano" / "engine.json")
+    try:
+        p = small_project("99999999-9999-4999-8999-999999999999")
+        await loop.run_in_executor(None, fl.attach, p)
+        t0 = time.time()
+        while not (eng.renderer.final_for(eng.rev) is not None and eng.renderer.buffer_complete):
+            assert time.time() - t0 < 120
+            await asyncio.sleep(0.2)
+        await asyncio.sleep(0.3)
+        fl.open(eng.buffers.cur.path)
+        assert set(fl.block_states(0, eng.buffers.cur.frames)) == {B.FINAL}
+        eng.renderer.submit = lambda rev, cp: None                     # 新しい版の音がまだ出ていないところで止める
+        p2 = copy.deepcopy(p)
+        p2["notes"][0]["vel"] = 40                                     # 頭から変わる
+        await loop.run_in_executor(None, fl.attach, p2)
+        fl.open(eng.buffers.cur.path)
+        st = set(fl.block_states(0, eng.buffers.cur.frames))
+        assert B.FINAL not in st, st
+    finally:
+        fl.close()
+        await eng.stop()
+
+
 def test_hello_and_set_wait_their_turn():
     """プロジェクトを変える入口のロックを待っている間に画面が入れ替わっても、
     (A) attach がロックを持っている間に hello した新しい画面には、hello.ok より先に project.load などが行かない
