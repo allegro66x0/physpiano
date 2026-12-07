@@ -73,7 +73,8 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | tests_speed.py | 高速化の前後で音が変わっていないことの確認と、前後の時間 |
 | bass_measure.py / bass_strings.py | 低音の倍音ごとの T60・倍音レベル・アタックの帯域の測り方 / 音色の版の聴き比べ(`out/bass_strings/`)と report.md |
 | tests_tone_version.py | 音色の版: 既定が版を足す前(3fe7ce3)とビット単位で同じこと、切り替え、版 2・3 の音程・単調な減衰・アタック |
-| tests_defaults.py / legacy_defaults.py | 今の既定(版 5・響板 v4・非線形 physical・ストレッチ 1)の確認 / 以前の既定に戻す `pin()`(以前のコミットとビット単位で比べるテストが頭で呼ぶ) |
+| tests_defaults.py / legacy_defaults.py | 今の既定(版 6・響板 v8・非線形 physical3・ストレッチ 1)の確認 / 以前の既定に戻す `pin()`(以前のコミットとビット単位で比べるテストが頭で呼ぶ) |
+| tests_golden.py / golden/default_sound.json | 今の既定の音のゴールデン: エンジンの書き出しで A0〜C8 の pp・ff、ペダルの和音、仕込みの 1 音を鳴らし、音量の時間変化・帯域・左右の相関を比べる(幅つき。7 秒ほど)。**既定の音をわざと変えたら、聴いて確かめてから `python tests_golden.py --update`** |
 
 ## 音律(Scala)
 

@@ -44,6 +44,7 @@ jobs:
         run: |
           python tests_engine.py
           python tests_defaults.py
+          python tests_golden.py
           python tests_link.py
           python tests_prep_table.py
           python tests_micro_strings.py
