@@ -55,6 +55,7 @@ from scipy.signal import butter, fftconvolve, sosfilt
 
 import defaults as _defaults
 from params import FS
+import action as _action   # 打鍵・離鍵の音の部品の中身
 
 # 響板・筐体・部屋の IR の表。取り出すたびに後ろへ回す(_cached)ので、前のほうほど長く使っていない。
 # engine/render.py の _trim_ir_cache が前から捨てる(以前は 1 音ずつの補正の FIR も同じ表に入っていて、先に入れたものから
@@ -897,154 +898,61 @@ def _spec_key(d):
     return repr(d)
 
 
-def _pts(pts, f0):
-    return float(np.interp(np.log(f0), np.log([f for f, _ in pts]), [a for _, a in pts]))
+def _remember(key, make, limit=True):
+    """_ACTION_CACHE から key の音を返す。なければ make() で作って入れる(limit なら、入れる前に 2048 個を超えていたら空にする。
+    離鍵の音は以前から limit なし)。"""
+    if key in _ACTION_CACHE:
+        return _ACTION_CACHE[key]
+    out = make()
+    if limit and len(_ACTION_CACHE) > 2048:
+        _ACTION_CACHE.clear()
+    _ACTION_CACHE[key] = out
+    return out
 
 
 def action_noise(f0, speed, fs=FS, board=None):
     """アクションのノイズ(V4_ACTION)→ (pre, ステレオの音 (n, 2))。音は打鍵の pre サンプル前から始まる(響板を通さない)。
-    響板の版に action がない(v3 まで)か、その音域で量が 0 なら None。乱数は (f0, 速さ) で決まる(同じ音はいつも同じ)。"""
+    響板の版に action がない(v3 まで)か、その音域で量が 0 なら None。乱数は (f0, 速さ) で決まる(同じ音はいつも同じ)。
+    中身は action.noise。"""
     b_ = _board(board)
     ac = None if (b_ == "v1" or speed is None or f0 is None) else _spec(b_).get("action")
-    if not ac or speed <= 0:
-        return None
-    lv = _pts(ac["level"], f0)
-    if lv <= 0:
+    if not ac or speed <= 0 or _action.curve(ac["level"], f0) <= 0:
         return None
     key = (b_, round(float(f0), 2), round(float(speed), 4), fs, _spec_key(ac))
-    if key in _ACTION_CACHE:
-        return _ACTION_CACHE[key]
-    rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000))])
-    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], *ACTION_PRE_RANGE) * fs)
-    nb = int(ac["burst_s"] * 6 * fs)
-    tb = np.arange(nb) / fs
-    env = (1 - np.exp(-tb / 0.0005)) * np.exp(-tb / ac["burst_s"])
-    fc = min(_pts(ac["corner"], f0), 0.4 * fs)
-    t_lo, t_hi = ac["t60"]
-    n_ir = int(t_lo * 1.2 * fs)
-    t = np.arange(n_ir) / fs
-    lp = butter(int(ac.get("lp_order", 2)), fc, "lowpass", fs=fs, output="sos")
-    hp = butter(2, 60.0, "highpass", fs=fs, output="sos")
-    split = butter(2, 0.5 * fc, "lowpass", fs=fs, output="sos")
-    chans = []
-    for _ in range(2):   # 左右で別々の雑音(左右の相関を小さく)
-        e = np.zeros(pre + nb)
-        e[:nb] += ac["pre_gain"] * rng.standard_normal(nb) * env
-        e[pre:pre + nb] += rng.standard_normal(nb) * env
-        w = rng.standard_normal(n_ir)
-        low = sosfilt(split, w)
-        ir = low * np.exp(-t * 6.91 / t_lo) + (w - low) * np.exp(-t * 6.91 / t_hi)
-        ir = sosfilt(hp, sosfilt(lp, ir))
-        ir /= np.sqrt(np.sum(ir ** 2))
-        chans.append(fftconvolve(e, ir))
-    y = np.stack(chans, axis=1) * (ac["gain"] * lv * (speed / 2.26) ** ac["speed_exp"])
-    if len(_ACTION_CACHE) > 2048:
-        _ACTION_CACHE.clear()
-    _ACTION_CACHE[key] = (pre, y)
-    return pre, y
+    return _remember(key, lambda: _action.noise(f0, speed, fs, ac, ACTION_PRE_RANGE))
 
 
 def action_force(f0, speed, fs=FS, board=None):
     """アクションのノイズのうち響板を通す分(V4_ACTION_BOARD)→ (pre, 駒の力の列)。力の列は打鍵の pre サンプル前から。
-    響板の版に action_board がないか、その音域で量が 0 なら None。乱数は (f0, 速さ) で決まる。"""
+    響板の版に action_board がないか、その音域で量が 0 なら None。乱数は (f0, 速さ) で決まる。中身は action.noise_force。"""
     b_ = _board(board)
     ac = None if (b_ == "v1" or speed is None or f0 is None) else _spec(b_).get("action_board")
-    if not ac or speed <= 0:
-        return None
-    lv = _pts(ac["level"], f0)
-    if lv <= 0:
+    if not ac or speed <= 0 or _action.curve(ac["level"], f0) <= 0:
         return None
     key = ("board", b_, round(float(f0), 2), round(float(speed), 4), fs, _spec_key(ac))
-    if key in _ACTION_CACHE:
-        return _ACTION_CACHE[key]
-    rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000)), 1])
-    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], *ACTION_PRE_RANGE) * fs)
-    nb = int(ac["burst_s"] * 6 * fs)
-    tb = np.arange(nb) / fs
-    env = (1 - np.exp(-tb / 0.0005)) * np.exp(-tb / ac["burst_s"])
-    e = np.zeros(pre + nb)
-    e[:nb] += ac["pre_gain"] * rng.standard_normal(nb) * env
-    e[pre:pre + nb] += rng.standard_normal(nb) * env
-    n = int(max(b[3] for b in ac["bands"]) * 1.2 * fs)
-    t = np.arange(n) / fs
-    w = rng.standard_normal(n)
-    ir = np.zeros(n)
-    for lo, hi, db, t60 in ac["bands"]:
-        ir += 10 ** (db / 20) * sosfilt(butter(2, [lo, min(hi, 0.45 * fs)], "bandpass", fs=fs, output="sos"), w) \
-            * np.exp(-t * 6.91 / t60)
-    if ac.get("lp"):
-        fc, order = ac["lp"]
-        ir = sosfilt(butter(order, min(fc, 0.45 * fs), "lowpass", fs=fs, output="sos"), ir)
-    ir /= np.sqrt(np.sum(ir ** 2))
-    y = fftconvolve(e, ir) * (ac["gain"] * lv * (speed / 2.26) ** ac["speed_exp"])
-    if len(_ACTION_CACHE) > 2048:
-        _ACTION_CACHE.clear()
-    _ACTION_CACHE[key] = (pre, y)
-    return pre, y
-
-
-def _events_force(events, fs, thud_s, tick, rng, jitter):
-    """[(時刻 [s], 振幅)] の事象(「ゴトッ」+「コツ」)を並べた力の列(時刻 0 = 列の先頭)。"""
-    L = max(3, int(thud_s * fs))
-    Lt = max(3, int(tick[0] * fs))
-    thud = np.hanning(L)
-    tk = tick[1] * np.hanning(Lt)
-    end = max(t for t, _ in events)
-    out = np.zeros(int(end * fs) + L + 2)
-    for t, a in events:
-        i = int(round(t * fs))
-        out[i:i + L] += a * thud
-        out[i:i + Lt] += a * tk
-    return out
+    return _remember(key, lambda: _action.noise_force(f0, speed, fs, ac, ACTION_PRE_RANGE))
 
 
 def key_force(f0, speed, fs=FS, board=None):
     """鍵の底の音(V4_KEY。先触れの「カチッ」・主な「ゴトッ」・跳ね返り)→ (pre, 駒の力の列)。列は弦の打鍵の pre サンプル前から。
-    響板の版に key がないか speed が None なら None。ゆらぎは (f0, 速さ) で決まる。"""
+    響板の版に key がないか speed が None なら None。ゆらぎは (f0, 速さ) で決まる。中身は action.key_force。"""
     b_ = _board(board)
     k = None if (b_ == "v1" or speed is None or f0 is None) else _spec(b_).get("key")
     if not k or speed <= 0:
         return None
     key = ("key", b_, round(float(f0), 2), round(float(speed), 4), fs, _spec_key(k))
-    if key in _ACTION_CACHE:
-        return _ACTION_CACHE[key]
-    rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000)), 2])
-    sp, of = zip(*k["offset"])
-    t_main = float(np.interp(speed, sp, of))
-    jt, ja = k["jitter"]
-    ev = [(k["click"][0], k["click"][1]), (0.0, 1.0)]
-    t = 0.0
-    for gap, db in k["bounces"]:
-        t += max(0.005, gap + rng.normal(0.0, jt))
-        ev.append((t, 10 ** ((db + rng.normal(0.0, ja)) / 20)))
-    t0 = min(et for et, _ in ev) + t_main            # いちばん早い事象の、弦の打鍵に対する時刻(負 = 前)
-    ev = [(et + t_main - t0, a) for et, a in ev]
-    y = _events_force(ev, fs, k["thud_s"], k["tick"], rng, k["jitter"]) * k["amp"] * (speed / 2.26) ** k["speed_exp"]
-    pre = int(round(-t0 * fs))
-    if len(_ACTION_CACHE) > 2048:
-        _ACTION_CACHE.clear()
-    _ACTION_CACHE[key] = (pre, y)
-    return pre, y
+    return _remember(key, lambda: _action.key_force(f0, speed, fs, k))
 
 
 def release_force(f0, fs=FS, board=None):
-    """離鍵の音(V4_RELEASE)→ 駒の力の列(列の先頭 = 鍵を離した瞬間)。響板の版に release がなければ None。"""
+    """離鍵の音(V4_RELEASE)→ 駒の力の列(列の先頭 = 鍵を離した瞬間)。響板の版に release がなければ None。
+    中身は action.release_force。"""
     b_ = _board(board)
     r = None if (b_ == "v1" or f0 is None) else _spec(b_).get("release")
     if not r:
         return None
     key = ("release", b_, round(float(f0), 2), fs, _spec_key(r))
-    if key in _ACTION_CACHE:
-        return _ACTION_CACHE[key]
-    rng = np.random.default_rng([int(round(f0 * 100)), 3])
-    jt, ja = r["jitter"]
-    ev, t = [], 0.0
-    for gap, db in r["events"]:
-        t += max(0.0, gap + (rng.normal(0.0, jt) if gap > 0 else 0.0))
-        ev.append((t, 10 ** ((db + rng.normal(0.0, ja)) / 20)))
-    y = _events_force(ev, fs, r["thud_s"], r["tick"], rng, r["jitter"]) * r["amp"]
-    _ACTION_CACHE[key] = y
-    return y
+    return _remember(key, lambda: _action.release_force(f0, fs, r), limit=False)
 
 
 def add_release_force(F, i_off, f0, fs=FS, board=None):

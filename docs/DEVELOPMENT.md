@@ -58,6 +58,7 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | defaults.py | エンジンの既定(音色の版・響板の版・弦の非線形・ストレッチ)。値を書くのはここだけ(起動時に params・body・strings・tuning の名前にコピーする。実行中に変えて試すときはそちらに書く)。既定を変えるときに一緒に直すものの一覧つき |
 | strings.py | 複弦の FDTD、ハンマー・プリペアドとの接触、駒の連成。出力 = 駒の力 [N] |
 | body.py | 響板(モード合成)・筐体・蓋・部屋。to_audio はステレオを返す(`warmth_db=` で低音のふくらみ) |
+| action.py | 打鍵・離鍵の音の部品(アクションのノイズ・鍵の底の音・離鍵の音)の中身。版の中身(spec)→ 音・駒の力の列。版から spec を選ぶこと・キャッシュ・足す位置は body(`action_noise` などと `add_note_parts`)。部品を足す手順は action.py の先頭 |
 | analyze.py | 音色の数値チェック(`--tag v2 --ref v1` で比較図) |
 | v5_lab.py | 以前(音色の版 4・響板 v3)と今(版 5・響板 v4)の聴き比べ(`out/tone_lab/v5/`) |
 | ref_lab.py | 参考の録音(Salamander)と今の physpiano を同じ音・同じ強さで並べる(`out/tone_lab/ref/`。録音は [ruler.md](ruler.md) の手順で落とす。`--source ravel` で手元の音源の書き出しと) |
