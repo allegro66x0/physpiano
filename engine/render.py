@@ -398,7 +398,7 @@ def _audio_forces(cp: Compiled, plan: Plan, cache: StringCache, raw=True):
         m = min(len(x), n - jb.i0)
         if raw:
             F_raw[jb.i0:jb.i0 + m] += x[:m]
-        F_audio[jb.i0:jb.i0 + m] += bridge_coupling(x, jb.f0r, fs=fs, board=board, speed=jb.cn.speed)[:m]
+        F_audio[jb.i0:jb.i0 + m] += bridge_coupling(x, jb.f0r, fs=fs, board=board)[:m]
         add_action_force(F_audio, jb.i0, jb.f0r, jb.cn.speed, fs, board)   # 響板 v4: アクションの音(響板を通す分)
         add_action_noise(N, jb.i0, jb.f0r, jb.cn.speed, fs, board)   # 〃(響板を通さず左右に広がる分)
         add_release_force(F_audio, jb.i0 + max(1, int(round(jb.cn.dur * fs))), jb.f0r, fs, board)   # 離鍵の音
@@ -860,7 +860,7 @@ class Renderer:
         from body import (action_force, action_noise, add_action_force, add_action_noise, add_release_force,
                           bridge_coupling, key_force)
         board = cp.board if cp is not None else None   # 響板の版(None = body.BOARD)
-        F = bridge_coupling(x.astype(np.float64), f0r, fs=fs, board=board, speed=cn.speed)
+        F = bridge_coupling(x.astype(np.float64), f0r, fs=fs, board=board)
         pres = [a[0] for a in (action_noise(f0r, cn.speed, fs, board), action_force(f0r, cn.speed, fs, board),
                                key_force(f0r, cn.speed, fs, board)) if a is not None]
         N = None

@@ -175,12 +175,10 @@ def test_board_v8():
 
 
 def test_board_v4():
-    """響板 v4: 打鍵の衝撃は speed を渡したときだけ・低音のローパスは A3 くらいまで・高域の持ち上げは v3 より小さい。"""
+    """響板 v4: 打鍵の音は鍵の底・アクション・離鍵の音で足す・高域の持ち上げは v3 より小さい。"""
     x = render_note(523.25, 2.5, 0.3)
     check(same(body.bridge_coupling(x, 523.25, board="v4"), body.bridge_coupling(x, 523.25, board="v3")),
-          "v4: C5・speed なしでは v3 と同じ(ローパスも衝撃もなし)")
-    check(same(body.bridge_coupling(x, 523.25, board="v4", speed=2.26), body.bridge_coupling(x, 523.25, board="v4")),
-          "v4: C5 の bridge_coupling は速さによらない(低い打鍵の音は鍵の底の音 key_force に置き換えた)")
+          "v4: C5 の bridge_coupling は v3 と同じ(高音のローパスは C6 から。打鍵の音は鍵の底の音 key_force で別に足す)")
     # 鍵の底の音: 先触れの「カチッ」が主な音の約 50 ms 前、mf では主な音が弦の打鍵と同時。弱いと主な音が遅れる。同じ音は同じ
     pre, k = body.key_force(523.25, 2.26)
     pre_pp, _ = body.key_force(523.25, 1.0)
@@ -203,8 +201,6 @@ def test_board_v4():
     body.add_action_noise(N, 100, 2093.0, 2.26)
     check(np.array_equal(N[:100 + len(y) - pre], y[pre - 100:]) and np.all(N[100 + len(y) - pre:] == 0),
           "v4: add_action_noise は打鍵のサンプルの前から足し、配列の外は切る")
-    check(body.bass_lp_cutoff(65.41) is None and body.bass_lp_cutoff(65.41, board="v3") is None,
-          "v4: 低音のローパスはかけない(縦振動まで消してこもったため外した)")
     t3, t4 = body._target_db(np.array([1000.0, 5000.0]), board="v3"), body._target_db(np.array([1000.0, 5000.0]), board="v4")
     check((t4[1] - t4[0]) < (t3[1] - t3[0]) - 3, "v4: 1 kHz → 5 kHz の持ち上げが v3 より 3 dB 以上小さい")
 
