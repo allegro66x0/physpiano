@@ -281,8 +281,9 @@ export class EngineClient {
       schedule(every);
       return;
     }
-    // 見ている間につなぎ直さない(結果を待ってから決める)
-    this.setState("disconnected", "つなぎ直せません。エンジンが動いているか確かめています");
+    // 見ている間につなぎ直さない(結果を待ってから決める)。知らせは出さない(結果の知らせと交互になって、
+    // 失敗のたびに 2 行ずつログに積まれていた。結果の知らせは毎回同じなので、画面が 1 回だけ出す)
+    this.setState("disconnected");
     void this.opts.probe().then(
       (up) => this.afterProbe(up, schedule, every),
       () => this.afterProbe(false, schedule, every),

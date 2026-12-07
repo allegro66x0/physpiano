@@ -321,6 +321,20 @@ describe("エンジンとの接続が切れたとき", () => {
     s.dispose();
   });
 
+  it("エンジンがいないかを確かめながらつなぎ直すときも、失敗のたびにログを積まない", async () => {
+    const { s, sockets, k } = await makeConnectedStore({ probe: async () => false });
+    k.close();
+    for (let i = 0; i < 20; i++) {
+      await vi.advanceTimersByTimeAsync(5000);
+      sockets[sockets.length - 1].close();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets.length).toBeGreaterThan(15); // つなぎ直しは続けている
+    // 「1 秒おき」→「見つかりません(1 秒おき)」→「見つかりません(5 秒おき)」の 3 つまで
+    expect(s.log.length).toBeLessThanOrEqual(3);
+    s.dispose();
+  });
+
   /** 切れて、起動し直したエンジン(新しい token)に断られ続ける */
   async function restartedEngine(sockets: FakeSocket[], k: FakeSocket) {
     k.close();
