@@ -265,7 +265,7 @@ class LinkMixin:
                     cp = await loop.run_in_executor(None, compile_checked, doc, self.fs)
                 except ProjectError as e:
                     return web.json_response(e.to_msg(), status=400)
-                await self._set_project(doc, cp, (self.rev or 0) + 1, self.ws, load=True)
+                await self._set_project(doc, cp, (self.rev or 0) + 1, self._ready_ws(), load=True)
             self.link = {"instance": inst, "seen": now}
             await loop.run_in_executor(None, self._link_initial_publish)
             info = self.buffers.info()

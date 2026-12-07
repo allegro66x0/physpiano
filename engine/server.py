@@ -363,23 +363,34 @@ class Engine(LinkMixin):
             return await self._bad(ws, "client は \"editor\" か \"link\"")
         state["hello"] = True
         state["client"] = client
-        self._sent_preps = 0   # 新しい画面には、次の project.set で仕込みを送り直す
-        self._tempo_warned = False   # テンポの点が多すぎることも知らせ直す
         if client == "editor":
             old, self.ws = self.ws, ws
             if old is not None and old is not ws and not old.closed:
                 await self._send(old, {"type": "error", "code": "replaced", "message": "別の画面が接続した"})
                 await old.close()
         async with self._proj_lock:   # _link_on_hello が rev を上げる(ほかの入口と同じく 1 つずつ)
+            # 新しい画面には、次の project.set で仕込み・テンポの点の多すぎも送り直す(ロックの中で戻す。外で戻すと、
+            # ロックを待つ間に入った attach などが、まだ hello.ok を送っていないこの画面のつもりで印を付け直す)
+            self._sent_preps = 0
+            self._tempo_warned = False
             pid = self.project_id if self.project_id is not None else msg.get("project_id")
             await self._send(ws, {"type": "hello.ok", "engine_version": ENGINE_VERSION, "protocol": PROTOCOL,
                                   "project_id": pid, "sample_rate": self.fs})
+            state["ready"] = True   # hello.ok を送った(ほかの入口がこの画面に project.load などを送ってよい)
             # 接続したときの鍵の表(プロジェクトがまだなければ 12 平均律)
             keys = self.cp.keys if self.cp is not None else tuning_keys(make_tuning(None, fs=self.fs))
             await self._send(ws, {"type": "tuning.keys", "rev": self.rev if self.rev is not None else 0, "keys": keys})
             if ws is self.ws:
                 self._last_status.pop(ws, None)
                 await self._link_on_hello(ws)   # Link がつながっていれば、DAW のソングの版を画面に渡す
+
+    def _ready_ws(self):
+        """今の画面の接続。まだ hello.ok を送っていなければ None(hello がロックを待っている間に、ほかの入口が
+        project.load などを hello.ok より先に送らないように)"""
+        ws = self.ws
+        if ws is None or ws.closed or not self._ws_state.get(ws, {}).get("ready"):
+            return None
+        return ws
 
     async def on_project_set(self, ws, msg):
         rev, doc = msg.get("rev"), msg.get("project")
@@ -393,6 +404,8 @@ class Engine(LinkMixin):
         # compile を待つ間に attach・サンプルレートの切り替えが割り込まないように、入口のロックを持ったまま入れ替える
         # (fs もこの間は変わらない)
         async with self._proj_lock:
+            if ws is not self.ws:
+                return   # ロックを待つ間に別の画面が hello した(この画面は replaced。後から来た画面を優先する)
             if self._guard_set(ws, doc, rev):
                 return   # project.load より前に画面が送っていたプロジェクト(DAW のソングの版を守る)
             try:

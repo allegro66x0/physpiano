@@ -637,6 +637,85 @@ async def _test_fs_switch_during_set():
         await eng.stop()
 
 
+def test_hello_and_set_wait_their_turn():
+    """プロジェクトを変える入口のロックを待っている間に画面が入れ替わっても、
+    (A) attach がロックを持っている間に hello した新しい画面には、hello.ok より先に project.load などが行かない
+    (B) 古い画面の project.set がロックを待つ間に新しい画面が hello したら、古い画面の版は入れない(後から来た画面を優先)。
+    以前は self.ws の入れ替え・確認がロックの外で、(A) は hello.ok の前に project.load が届き、(B) は replaced になった
+    画面の版が入った"""
+    asyncio.run(_test_hello_and_set_wait())
+
+
+async def _test_hello_and_set_wait():
+    import aiohttp
+    from engine import linkapi
+    from engine.server import Engine
+    from fake_link import FakeLink
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    loop = asyncio.get_running_loop()
+    real = linkapi.compile_project
+    fl = FakeLink(tmp / "physpiano" / "engine.json")
+
+    async def drain(ws, got):
+        try:
+            async for m in ws:
+                if m.type == aiohttp.WSMsgType.TEXT:
+                    got.append(json.loads(m.data))
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            # (B) 古い画面 ws1 の project.set がロックを待つ間に、新しい画面 ws2 が hello する
+            ws1 = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            got1 = []
+            await ws1.send_str(json.dumps({"type": "hello", "client": "editor", "protocol": 1, "project_id": None}))
+            t1 = asyncio.ensure_future(drain(ws1, got1))
+            await asyncio.sleep(0.3)
+            await eng._proj_lock.acquire()                              # ほかの入口が計算しているつもり
+            await ws1.send_str(json.dumps({"type": "project.set", "rev": 5, "project": small_project()}))
+            await asyncio.sleep(0.3)
+            ws2 = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            got2 = []
+            t2 = asyncio.ensure_future(drain(ws2, got2))
+            await ws2.send_str(json.dumps({"type": "hello", "client": "editor", "protocol": 1, "project_id": None}))
+            await asyncio.sleep(0.5)
+            eng._proj_lock.release()
+            await asyncio.sleep(0.8)
+            assert any(m["type"] == "error" and m.get("code") == "replaced" for m in got1), got1
+            assert eng.rev != 5 and eng.project is None, (eng.rev, eng.project and eng.project["id"])
+            assert got2 and got2[0]["type"] == "hello.ok", got2
+            # (A) attach がロックを持って compile している間に、新しい画面 ws3 が hello する
+            linkapi.compile_project = lambda doc, fs: (time.sleep(1.0), real(doc, fs))[1]
+            p = small_project("88888888-8888-4888-8888-888888888888")
+            att = loop.run_in_executor(None, fl.attach, p)
+            await asyncio.sleep(0.3)
+            ws3 = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            got3 = []
+            t3 = asyncio.ensure_future(drain(ws3, got3))
+            await ws3.send_str(json.dumps({"type": "hello", "client": "editor", "protocol": 1, "project_id": None}))
+            await att
+            t0 = time.time()
+            while not any(m["type"] == "project.load" for m in got3) and time.time() - t0 < 10:
+                await asyncio.sleep(0.05)
+            types = [m["type"] for m in got3]
+            assert types and types[0] == "hello.ok", types
+            load = next(m for m in got3 if m["type"] == "project.load")
+            assert load["project"]["id"] == p["id"] and load["rev"] == eng.rev
+            for w in (ws1, ws2, ws3):
+                await w.close()
+            for t in (t1, t2, t3):
+                t.cancel()
+    finally:
+        linkapi.compile_project = real
+        fl.close()
+        await eng.stop()
+
+
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     for name, fn in list(globals().items()):
