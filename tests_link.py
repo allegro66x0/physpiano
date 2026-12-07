@@ -170,6 +170,34 @@ def test_two_engines_keep_their_files():
                 m.close()
 
 
+def test_cleanup_races_with_new_engine():
+    """片付けにきたエンジン(_remove_dead_lock)と、印を作ったばかりでまだロックを取る前のエンジン(_claim)がぶつかっても、
+    「片付ける側が死んでいるとみなす」と「作った側が自分のものとして使う」が両方起きない。動いているエンジンの印は消さない。
+    以前はロックを外してから印を消し、消せなくても(Windows)死んでいるとみなしたので、その隙にロックを取って
+    フォルダを作ったエンジンのフォルダを片付けうった"""
+    tmp = Path(tempfile.mkdtemp(prefix="ppbuf_"))
+    # 動いているエンジン: 触らない
+    live = B.BufferManager(tmp)
+    lp_live = tmp / (live.dir.name + B.LOCK_SUFFIX)
+    assert not B._remove_dead_lock(lp_live) and lp_live.is_file()
+    live.close()
+    # 印を作ったばかり(開いているがまだロックしていない)のエンジンとぶつかる
+    lp = tmp / ("999-race" + B.LOCK_SUFFIX)
+    fd = os.open(lp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        dead = B._remove_dead_lock(lp)          # 片付ける側
+        owns = B._owns(fd, lp)                  # 作った側がロックを取って確かめる
+        assert not (dead and owns), (dead, owns)
+        assert dead or owns                     # どちらかには決まる(Windows は owns、Mac・Linux は dead)
+    finally:
+        os.close(fd)
+    # 終わったエンジンの印(誰も開いていない): 消す
+    lp2 = tmp / ("998-dead" + B.LOCK_SUFFIX)
+    lp2.write_bytes(b"")
+    assert B._remove_dead_lock(lp2) and not lp2.exists()
+    assert B._remove_dead_lock(tmp / ("997-none" + B.LOCK_SUFFIX))   # 印がない = 持ち主はいない
+
+
 def test_publish_writes_only_changed_blocks():
     """同じものを書き直しても、ブロックの seq もテンポ表の header_seq も動かない(再生中の Link が読んでいるブロックが
     「書いている途中」を通らない)。音か状態が変わったブロックだけを書く。以前は毎回ファイル全体を書き直した"""
