@@ -25,6 +25,7 @@ import socket
 import sys
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -102,6 +103,11 @@ class Engine(LinkMixin):
         self._aud_seq = 0          # 試聴の通し番号(届いた順)
         self._aud_cut = 0          # この番号までの試聴は鳴らさない(audition.stop を受けた)
         self._aud_key = {}         # 鍵 → その鍵の最後の試聴の番号
+        # 試聴の計算は専用のスレッドで 1 つずつ(final と下書きで別。final の計算中も下書きの試聴はすぐ鳴る)。
+        # 以前は既定の executor に出していたので、final を連打すると要らなくなったものまで並んで計算し、同じ executor を
+        # 使う compile・mark_stale_from などが待たされた
+        self._aud_pool = {True: ThreadPoolExecutor(1, thread_name_prefix="audition-final"),
+                          False: ThreadPoolExecutor(1, thread_name_prefix="audition")}
         self._bg: set = set()      # 待たない仕事の task(_spawn)
         self.runner = None
         self.state_path = state_dir() / "engine.json"
@@ -463,8 +469,14 @@ class Engine(LinkMixin):
         r = self.renderer
         # final: true = 仕込んだ音(本物の弦をその場で計算。2 回目からはキャッシュ)。なければ下書き
         fn = r.audition_final if final else r.audition_audio
+        def run():
+            # 始める前に確かめる: 順番を待つ間に新しい試聴・stop が来ていれば計算しない(連打したとき、間のものは飛ばす)
+            if not self._audition_live(seq, key, final):
+                return None
+            return fn(cp, key, cents, vel, len_s)
+
         try:
-            y = await asyncio.get_running_loop().run_in_executor(None, fn, cp, key, cents, vel, len_s)
+            y = await asyncio.get_running_loop().run_in_executor(self._aud_pool[final], run)
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             return await self._send(ws, {"type": "error", "code": "internal",
@@ -633,6 +645,8 @@ class Engine(LinkMixin):
     async def stop(self):
         for t in getattr(self, "_tasks", []) + list(self._bg):
             t.cancel()
+        for pool in self._aud_pool.values():
+            pool.shutdown(wait=False, cancel_futures=True)
         for ws in list(self.conns):
             await ws.close()
         if self.runner is not None:
