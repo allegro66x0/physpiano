@@ -5,10 +5,20 @@
 - Scala の音律にもかかる(基準の鍵は動かない)、共鳴弦の並びも同じストレッチ
 - 和音のうなり(オクターブ・5度・4度)が減る。書き出した音で測っても減る
 
-形・うなり・書き出した音で測る倍音のテストは、ストレッチの計算のテストとして、このテストを書いたときの既定の音色の版 4
-(弦の硬さ B は版 1 と同じ)で回す(TEST_TONE_VERSION)。版 5・6 は弦の硬さ B を変えたので Δ が変わり、今の既定(版 6)では
-C4 の手前で曲線が 0.01〜0.02 セント下がる(単調でない)・C2–C3 の 6:3 が −0.29 セントずれる・書き出した C6–C7 の 4:2 が
-計算と 0.39 セント違う。版を上げたときにすべてのプロジェクトの調律が変わってよいかは決めていないので、期待値は変えない。
+どれも今の既定の音色の版(params.TONE_VERSION)で回す。プロジェクトが版を書いていなければエンジンはこの版で鳴らし、
+ストレッチもこの版の弦の硬さ B で計算するので、既定の版を上げると調律も変わってよい(2026-12 にユーザーが決めた)。
+確かめているのはストレッチの計算そのもの(Stretch の docstring)で、版によらず成り立つものと、版の B で値が動くものがある:
+- 版によらない: 強さ 0 はビット単位でなし、A4 = 440 Hz、どのオクターブもちょうど Δ(下の音)だけ広い、強さに比例、
+  Scala の音律の基準の鍵は動かない、和音のうなりがストレッチなしより減る
+- 版の B で動くので幅を持たせたもの(しきい値。括弧は版 6 の値 / このテストを書いたときの版 4 の値):
+  - 鍵盤の上へ増える。ただし 1/3 オクターブでならした Δ は B が急に変わるところで少し戻るので、0.05 セントまでの
+    下がりは許す(版 6 は低音〜中低音の B を Steinway B に寄せたので、B3・C4 で −0.013・−0.020 / 版 4 は下がりなし)
+  - 両端が Railsback の範囲(A0 −11.3・C8 +27.9 / −10.8・+20.9)、C4 と C5 のずれはわずか
+  - 合わせた倍音がほぼ一致する: C2–C3 の 6:3 は 0.4 セント以内(−0.29 / −0.07。Δ をならした分。F2〜A#2 の B が
+    大きく変わる版 6 で大きい)、C6–C7 の 2:1 は 0.5 セント以内(−0.08 / +0.41)
+  - 書き出した音で測った倍音が計算と 0.5 セント以内(C6–C7 の 4:2 で −0.39 / +0.14。版 5 からは複弦の弦ごとに B が
+    ばらつく(b_spread)ので、測る山が計算の倍音からずれる)
+- 鍵盤全体のオクターブのうなりは半分より小さく(0.36 倍 / 0.33 倍)
 """
 from __future__ import annotations
 
@@ -18,7 +28,6 @@ import os
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -30,19 +39,7 @@ from tuning import KeyMap, Stretch, Tuning, equal_temperament, load_tuning, stre
 
 HERE = Path(__file__).resolve().parent
 SC = HERE / "scales"
-TEST_TONE_VERSION = 4   # 上の docstring
-
-
-@contextmanager
-def tone_version(v=TEST_TONE_VERSION):
-    """音色の版を一時的に v にする(弦の硬さ B が変わるので、ストレッチの Δ も変わる)。"""
-    import params
-    saved = params.TONE_VERSION
-    params.TONE_VERSION = v
-    try:
-        yield
-    finally:
-        params.TONE_VERSION = saved
+DIP_CENTS = 0.05   # 鍵盤の上へ向かって許す下がり(上の docstring)
 
 
 def cents_from_et(tu, m):
@@ -62,15 +59,12 @@ def test_default_unchanged():
 
 
 def test_shape():
-    with tone_version():
-        _shape()
-
-
-def _shape():
     tu = tuning_for(1.0)
     assert tu.hz(69) == 440.0
     c = [cents_from_et(tu, m) for m in range(21, 109)]
-    assert all(b >= a - 1e-9 for a, b in zip(c, c[1:])), "単調でない"
+    dips = [(m, b - a) for m, (a, b) in enumerate(zip(c, c[1:]), start=22) if b < a]
+    assert all(d > -DIP_CENTS for _, d in dips), ("上へ増えない", dips)
+    assert c[-1] - c[0] > 25 and c[60 - 21] < c[72 - 21] < c[84 - 21] < c[-1], "鍵盤の上へ増えていない"
     a0, c8 = c[0], c[-1]
     # Railsback(実物): A0 で −20〜−30、C8 で +20〜+40。この弦は低音の B が小さい(A2 で 1.0e-4)ので、
     # 低音のずれは実物より浅い(A0 で約 −11)
@@ -113,11 +107,6 @@ def test_scala_and_strings():
 
 
 def test_chords_beat_less():
-    with tone_version():
-        _chords_beat_less()
-
-
-def _chords_beat_less():
     t0, t1 = tuning_for(0), tuning_for(1.0)
     for nm, ch in CHORDS:
         b0, b1 = perfect_beat(chord_rows(ch, t0)), perfect_beat(chord_rows(ch, t1))
@@ -125,24 +114,19 @@ def _chords_beat_less():
     assert keyboard_octave_score(t1) < 0.5 * keyboard_octave_score(t0)
     # 合わせた倍音はほぼ一致する(Δ をならした分だけずれる): C2–C3 の 6:3、C6–C7 の 2:1
     r = {(lo, hi, p, q): c for lo, hi, p, q, c, b in chord_rows([36, 48], t1) + chord_rows([84, 96], t1)}
-    assert abs(r[(36, 48, 6, 3)]) < 0.2 and abs(r[(84, 96, 2, 1)]) < 0.5, r
+    assert abs(r[(36, 48, 6, 3)]) < 0.4 and abs(r[(84, 96, 2, 1)]) < 0.5, r
 
 
 def test_measured():
     """書き出した音(響板・部屋まで)の倍音で測っても、C6–C7 と C4–C5 のうなりが減る。"""
-    with tone_version():
-        _measured()
-
-
-def _measured():
     cache = {}
     for ch in ([84, 96], [60, 72]):
         m0 = measured_rows(ch, tuning_for(0), cache)
         m1 = measured_rows(ch, tuning_for(1.0), cache)
         c1 = chord_rows(ch, tuning_for(1.0))
         assert perfect_beat(m1) < perfect_beat(m0), (ch, perfect_beat(m0), perfect_beat(m1))
-        for a, b in zip(m1, c1):                               # 計算とも 0.3 セント以内で合う
-            assert abs(a[4] - b[4]) < 0.3, (a, b)
+        for a, b in zip(m1, c1):                               # 計算とも 0.5 セント以内で合う
+            assert abs(a[4] - b[4]) < 0.5, (a, b)
 
 
 def _cli(mid, wav, *extra):
