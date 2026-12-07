@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { readSchemaFile } from "../testutil";
 import {
-  applySlot, choiceValue, defaultInstrument, freq12, isDefault, nStrings, numValue, resetItem, setChoice, setNum, setPreparations,
-  setVoicing, slotOf, stringCents, voicingAt,
+  CHOICES, applySlot, choiceValue, defaultInstrument, freq12, isDefault, nStrings, numValue, resetItem, setChoice, setNum,
+  setPreparations, setVoicing, slotOf, stringCents, voicingAt,
 } from "./instrument";
 import { stringCount } from "./prepDoc";
 import { newProject } from "./project";
@@ -45,6 +46,23 @@ describe("楽器の設定(model/instrument.ts)", () => {
     expect(p.instrument.tone?.version).toBe(2);
     p = resetItem(p, "tone_version");
     expect(p.instrument.tone?.version).toBeUndefined();
+  });
+
+  it("版の 3 つ(音色の版・弦の非線形・響板の版): 選択肢はスキーマ(エンジンが読むもの)と同じ。既定を選ぶと消す", () => {
+    const tone = JSON.parse(readSchemaFile("project.schema.json")).properties.instrument.properties.tone.properties;
+    for (const id of Object.keys(CHOICES)) {
+      const c = CHOICES[id];
+      const en = tone[c.key].enum as unknown[];
+      expect(new Set(c.options.map(c.toData)), id).toEqual(new Set(en)); // 並びは画面の順(新しいものから)
+      expect(c.options, id).toContain(c.def);
+      let p = newProject();
+      expect(choiceValue(p.instrument, id)).toBe(c.def);
+      const other = c.options.find((o) => o !== c.def)!;
+      p = setChoice(p, id, other);
+      expect(p.instrument.tone?.[c.key]).toEqual(c.toData(other)); // version は数で書く(スキーマは integer)
+      p = setChoice(p, id, c.def);
+      expect(p.instrument.tone && c.key in p.instrument.tone, id).toBe(false); // 既定は書かない(省けばエンジンの既定)
+    }
   });
 
   it("instrument・room の項目を書く。同じ値なら同じ Project を返す", () => {

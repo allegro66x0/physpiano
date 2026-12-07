@@ -49,9 +49,11 @@ export interface Tone extends Extra {
   inharm?: number;
   long?: number;
   mid_felt?: number;
-  /** まだエンジンが読まない(エンジン全体の設定) */
+  /** 弦の非線形(physical3 など)。省くとエンジンの既定(strings.NONLINEAR) */
   nonlinear?: string;
+  /** 音色の版 1〜6。省くとエンジンの既定(params.TONE_VERSION)。共鳴弦・ストレッチ調律にもかかる */
   version?: number;
+  /** 響板の版(v8 など)。省くとエンジンの既定(body.BOARD)。響板・部屋の段だけにかかる */
   board?: string;
 }
 
