@@ -192,7 +192,7 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 | `transport.stop` | — | |
 | `audition` | `key`, `cents`, `vel`, `len_s`, `final?` | 1 音の試聴(下書きの音ですぐ鳴らす)。同じ鍵の前の試聴は切る。再生中でも混ぜて鳴らす。`final: true` なら下書きではなく、その鍵の本物の弦(仕込み・整音・調律の狂い・tone・音律込み。共鳴弦・ソフトペダルなし)をその場で計算して鳴らす(§8.12)。計算はエンジンの試聴用のスレッドで 1 つずつ(final と下書きで別)して、その間も受信は止めない。順番を待つ間に要らなくなった試聴は計算しない。できたときに、同じ鍵の新しい試聴か `audition.stop` が来ていれば鳴らさない(`final` は別の鍵の新しい試聴でも鳴らさない) |
 | `audition.stop` | — | 試聴を全部止める(計算中の試聴も、できても鳴らさない) |
-| `export` | `req`, `start_beat`, `end_beat`, `kind?` | 本番の音が全部できるのを待って wav(32 bit float、正規化なし)を書く。場所はエンジンが決める。`kind: "take"` なら DAW のトラックに置く用(§6.2。`end_beat` を省くと曲の終わり + 余韻まで) |
+| `export` | `req`, `start_beat`, `end_beat`, `kind?` | 本番の音が全部できるのを待って wav(32 bit float、正規化なし)を書く。場所はエンジンが決める。`kind: "take"` なら DAW のトラックに置く用(§6.2。`end_beat` を省くと曲の終わり + 余韻まで。TAKE を書いている途中なら `export.error`(`busy`)) |
 | `link.host` | `playing`, `ppq`, `bpm`, `sample_rate`, `offline` | Link → エンジン(再生中は 50 ms ごと) |
 | `link.need` | `start_s`, `end_s` | Link → エンジン(バウンス中に、この区間の本番の音が要る) |
 | `link.state` | `project` | Link → エンジン(DAW がソングを読み直した。この版が勝つ) |
@@ -229,7 +229,7 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 
 ### 4.4 エラーのコード
 `bad_request`(形が違う)、`invalid_project`(`path` 付き)、`unsupported_format`、`tuning_error`、`prep_error`、
-`render_error`、`auth`、`replaced`、`host_playing`、`internal`。
+`render_error`、`auth`、`replaced`、`host_playing`、`busy`(TAKE を書いている途中。§6.2)、`internal`。
 `invalid_project` は、計算はするが DAW に正しく渡せないこと(テンポの点が 256 個を越えた。§2.1)を知らせるのにも使う。
 
 ## 5. 共有オーディオバッファ(エンジン → Link、第2段階)
@@ -330,7 +330,7 @@ Link の状態(7168〜):
 |---|---|---|
 | `POST /link/attach` | `{instance, project}`(project は DAW のソングに保存してあったもの。なければ null) | `{project_id, rev, buffer, generation, engine_version}`。project があればそれに置き換え(Link の版が勝つ。画面には `project.load`)、null なら今のプロジェクト(なければ新しく作る) |
 | `GET /link/status?instance=` | | `{project_id, rev, buffer, generation, sample_rate, editor, pending, eta_s, attached, take}`。Link は 0.5 秒ごとに読み、buffer が変われば開き直す。`take` は §6.2 |
-| `POST /link/take` | `{instance, name?, start_beat?, end_beat?}` | `{}`。TAKE を書き始める(§6.2)。書いている途中なら 409 `{"error": "busy"}` |
+| `POST /link/take` | `{instance, name?, start_beat?, end_beat?}` | `{}`。TAKE を書き始める(§6.2)。書いている途中なら 409 `{"error": "busy"}`。ほかの Link が attach していれば 409 `in_use`、形が違う・プロジェクトがなければ 400 `bad_request` |
 | `GET /link/project` | | `{rev, project}`(最新。Link は rev が変わったら取り直して、DAW に保存する中身として持っておく) |
 | `POST /link/detach` | `{instance}` | `{}` |
 | `POST /app/show` | | `{}`(エディタの窓を前に出す。窓がなければ開く) |
@@ -390,16 +390,33 @@ DAW のトラックへ渡す。調べたこと・先行例は Vault の「プラ
 
 **範囲**: `start_beat`(省くと 0)〜 `end_beat`。`end_beat` を省くと、いちばん遅い音符・ペダルの終わり + 余韻
 (離鍵のあとの弦の長さ + 響板・部屋の IR の長さ)。エディタはループがオンならループの範囲を渡す。
+- `end_beat` を渡したときはそこで切る(鳴っている途中なら最後の 10 ms をフェード。ふつうの `export` と違って IR の長さは足さない。
+  ループの範囲どおりの長さにするため)。始まりはフェードしない(`start_beat` より前の音の続きもそのまま入る)。
+- 省いたとき: 余韻は `engine/render.py` の `release_len_s`(ダンパーが降りてから弦を計算する長さ)と `ir_len`。ペダルを踏んだまま
+  終わる音・ダンパーより長い音はダンパーが降りないので、弦を計算した長さ(−90 dB。`free_len_s`)のほうが長ければそこまで
+  (`engine/take.py` の `auto_end`)。`start_beat` がその終わりより後なら `bad_request`。
 
 **エンジン**
-- 本番の音が全部そろってから書く(`export` と同じ待ち方)。サンプルレートは今のエンジンの値(Link がつながっていれば DAW の値)。
+- 本番の音が全部そろってから書く(`export` と同じ待ち方。`engine/server.py` の `_await_final`)。待つ間にプロジェクトが変わったら
+  新しい版を待ち直し、そろった版の音を書く(書き始めてから来た版は次の TAKE で)。サンプルレートは今のエンジンの値(Link が
+  つながっていれば DAW の値)。始めた画面が切れても最後まで書く(Link の窓から使える)。
   形式は 32 bit float の wav に、BWF の `bext` チャンク(`TimeReference` = 始まりのサンプル位置。拍 0 = DAW の 1 小節目 = 0)。
+  soundfile は bext を書けないので RIFF を自分で書く: `fmt `(WAVE_FORMAT_IEEE_FLOAT、18 バイト)・`bext`(EBU Tech 3285 の
+  602 バイト。Version 1、Originator は `physpiano`、CodingHistory 付き)・`fact`・`data` の順。ふつうの wav として読める。
 - 置き場所: `<書類>/physpiano/takes/<project-id の頭 8 文字>/<name>_bar<小節>_r<rev>_<YYYYMMDD-HHMMSS>.wav`。
   `name` は Link が渡したトラック名(ファイル名に使えない文字は `_`。省くと `physpiano`)。小節は `start_beat` のある小節(1 から)。
-  `.partial` に書いてから名前を変える。**上書きしない・消さない**(DAW は元の場所のファイルを参照するため)。同じ名前があれば `-2` などを付ける。
+  `.partial`(`<名前>.wav.partial`)に書いてから名前を変える。**上書きしない・消さない**(DAW は元の場所のファイルを参照するため)。
+  同じ名前があれば `-2` などを付ける。書いている途中で失敗したら、自分の `.partial` だけ消す。`<書類>/physpiano/takes` は
+  ふつうの `export` の `exports` の隣。
 - 同時に書く TAKE は 1 つ。最後の TAKE の情報をエンジンが持つ:
-  `take = {state: "idle" | "rendering" | "done" | "error", fraction, path, rev, start_beat, start_s, frames, sample_rate, error}`
-  (`rev` は書いた音のプロジェクトの版。`frames` は wav の長さ)。`GET /link/status` と、`kind: "take"` の `export.done` に付ける。
+  `take = {state: "idle" | "rendering" | "done" | "error", fraction, path, rev, bar, start_beat, start_s, frames, sample_rate, error}`
+  (`rev` は書いた音のプロジェクトの版。`bar` は `start_beat` のある小節(1 から。ファイル名の `bar<小節>` と同じ。Link は拍子を
+  知らないので、チップの「BAR 1」にこれを使う)。`start_s` は始まりのサンプル位置 / `sample_rate`(= `TimeReference` / `sample_rate`)。
+  `frames` は wav の長さ)。`GET /link/status` と、`kind: "take"` の `export.done` に付ける。書いたことがなければ `state: "idle"`・
+  `fraction: 0` で、ほかは null。書き始めたら `rendering`(`start_beat` だけ入る)、できたら `done`(全部入る。`fraction: 1`)、
+  失敗したら `error`(`error` に理由。`path` などは null)。例:
+  `{"state": "done", "fraction": 1.0, "path": "C:\\Users\\…\\physpiano\\takes\\1a2b3c4d\\Piano_bar1_r12_20261207-153000.wav",
+  "rev": 12, "bar": 1, "start_beat": 0.0, "start_s": 0.0, "frames": 441000, "sample_rate": 44100, "error": null}`
 - 画面からの `export`(`kind: "take"`)と Link からの `POST /link/take` は同じ仕事。どちらから始めても、画面には `export.progress` /
   `export.done` / `export.error` を送る(Link から始めたときの `req` は `"link-take-<番号>"`)。
 
@@ -419,7 +436,8 @@ DAW のトラックへ渡す。調べたこと・先行例は Vault の「プラ
 - FILE ▸ Export take(Ctrl+Shift+E)。`export` に `kind: "take"` を付けて送る(ループがオンならその範囲、オフなら `start_beat: 0` で
   `end_beat` を省く)。できたら、Link の中なら「Link の窓の上の TAKE を DAW のトラックへドラッグ」と知らせ、ブラウザでは場所を知らせる。
 
-**まだ**: 24 bit の選択、Studio Pro で確かめること(落とした位置・BWF の位置で戻せるか・Alt で差し替え・192 kHz で 5 分の大きいファイル)。
+**まだ**: 24 bit の選択、4 GB を越える wav(RF64。192 kHz のステレオで約 46 分。今は書く前に断る)、
+Studio Pro で確かめること(落とした位置・BWF の位置で戻せるか・Alt で差し替え・192 kHz で 5 分の大きいファイル)。
 
 ## 7. 画面(第1段階で作る範囲)
 
