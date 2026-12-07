@@ -46,7 +46,7 @@ import numpy as np
 
 from . import ENGINE_VERSION, threads
 from .draft import LEVELS, DraftBank, bracket, round_f0
-from .project import Compiled, prep_numbers, sample_of, tone_kwargs, tone_nonlinear, tone_release
+from .project import Compiled, prep_numbers, sample_of, tone_kwargs, tone_nonlinear, tone_release, tone_version
 
 # gain_db = 0 のとき C4・vel 100 の単音のピークが −12 dBFS になる定数(上の docstring)
 # 0.01849 は音色の版 1・響板 v1・非線形なし(エンジン 0.1)の値。0.2 の既定の音は 1.7 dB 小さいので合わせ直した
@@ -316,11 +316,13 @@ def make_plan(cp: Compiled, fs: int) -> Plan:
 _BANKS: OrderedDict = OrderedDict()
 
 
-def string_bank(f0s, voicings, fs, mistune=(1.0, 0)):
+def string_bank(f0s, voicings, fs, mistune=(1.0, 0), tone=None):
     """共鳴弦の並び。整音が鍵ごとに違うときは、1 本ずつ作ってつなぐ(sympathetic.build_bank はスカラーの整音)。
-    mistune: 調律の狂い (強さ, 種)。弾いた弦と同じずれ"""
+    mistune: 調律の狂い (強さ, 種)。弾いた弦と同じずれ
+    tone: 音色の版(instrument.tone.version。None なら params.TONE_VERSION)。弾いた弦と同じ版にする(弦の硬さ B・
+          二段減衰・駒・loss2・sym_tune2 など、版で決まる値がそろう。perform.render_performance と同じ)"""
     from sympathetic import StringBank, build_bank
-    mk = dict(mistune=float(mistune[0]), mistune_seed=int(mistune[1]))
+    mk = dict(mistune=float(mistune[0]), mistune_seed=int(mistune[1]), tone=None if tone is None else int(tone))
     k = (tuple(np.round(f0s, 6)), tuple(np.round(voicings, 6)), fs, tone_sig(), tuple(mk.values()))
     if k in _BANKS:
         _BANKS.move_to_end(k)
@@ -399,7 +401,7 @@ def mix_and_finish(cp: Compiled, plan: Plan, cache: StringCache, sym_cache=None)
             add_action_noise(N, jb.i0, jb.f0r, jb.cn.speed, fs)   # 〃(響板を通さず左右に広がる分)
             add_release_force(F_audio, jb.i0 + max(1, int(round(jb.cn.dur * fs))), jb.f0r, fs)   # 離鍵の音
         if len(cp.string_f0s) and plan.jobs:
-            bank = string_bank(cp.string_f0s, cp.string_voicing, fs, cp.mistune)
+            bank = string_bank(cp.string_f0s, cp.string_voicing, fs, cp.mistune, tone_version(cp.tone))
             threads.apply_numba()
             F_sym = perform.sympathetic_part(F_raw, bank, plan.engage, plan.gate, fs, cp.resonance)
         else:

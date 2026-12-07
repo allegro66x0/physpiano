@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -497,6 +498,106 @@ def test_tone_versions_read():
     b = compile_project(d3).tuning
     assert a.stretch.tone is None and b.stretch.tone == 5
     assert a.hz(21) != b.hz(21) and b.hz(69) == 440.0
+
+
+@contextmanager
+def _engine_defaults(values):
+    """エンジンの既定(モジュールの値。{"params.TONE_VERSION": 5} の形)を一時的に変える。"""
+    import importlib
+    saved = {}
+    try:
+        for name, v in values.items():
+            mod, attr = name.split(".")
+            m = importlib.import_module(mod)
+            saved[name] = getattr(m, attr)
+            setattr(m, attr, v)
+        yield
+    finally:
+        for name, v in saved.items():
+            mod, attr = name.split(".")
+            setattr(importlib.import_module(mod), attr, v)
+
+
+# プロジェクトの項目 → それを省いたときに使うエンジンの既定(モジュールの値)
+_VERSION_GLOBALS = {"version": "params.TONE_VERSION", "nonlinear": "strings.NONLINEAR", "board": "body.BOARD"}
+
+
+def _versions_song():
+    """低音(縦振動・ストレッチが大きい)〜高音、ペダルあり(共鳴弦)の短い曲。"""
+    d = load("project_min.json")
+    d["notes"] = [{"id": f"n{i}", "beat": 0.5 * i, "len": 1.0, "key": k, "cents": 0.0, "vel": v}
+                  for i, (k, v) in enumerate([(33, 90), (45, 70), (60, 80), (76, 60), (93, 100)])]
+    d["pedals"]["sustain"] = [[0.0, 1.0], [3.0, 0.0]]
+    return d
+
+
+def _with_tone(d, **tone):
+    return {**d, "instrument": {**d["instrument"], "tone": {**(d["instrument"].get("tone") or {}), **tone}}}
+
+
+def _sounds(d, fs=44100):
+    """書き出し(render_offline)・本番の試聴(audition_final)・下書きの試聴(audition_audio)の音と、鍵の周波数。"""
+    cp = compile_project(d, fs)
+    y, _ = render.render_offline(cp, fs, render.StringCache())
+    r = render.Renderer(fs)
+    try:
+        a = r.audition_final(cp, 40, 0.0, 90, 0.4)
+        b = r.audition_audio(cp, 64, 0.0, 70, 0.4)
+    finally:
+        r.close()
+    return {"offline": y, "final": a, "draft": b, "keys": np.array([k["f0"] for k in cp.keys])}
+
+
+def _same_sounds(a, b):
+    return {k for k in a if not (a[k].shape == b[k].shape and np.array_equal(a[k], b[k]))}
+
+
+def test_tone_versions_sound():
+    """音色の版・弦の非線形を選んで鳴らす(今の既定で)。
+    (1) 省くのと今の既定を明示するのは、書き出し・試聴・下書き・音律がビット単位で同じ
+    (2) 選ぶと音が変わり、エンジンの既定(params.TONE_VERSION・strings.NONLINEAR)をその値にして省いたときと
+        ビット単位で同じ(弾いた弦・ダンパーが降りないときの長さ・共鳴弦・ストレッチ調律・下書きのどれもが選んだ値を使う)
+    (3) 変えると弦を全部計算し直す(change_time が 0、つまみだけではない)"""
+    with legacy_defaults.current():
+        _tone_versions_sound(["version", "nonlinear"], {"version": 5, "nonlinear": "soft"})
+
+
+def _tone_versions_sound(names, picks, fs=44100):
+    import importlib
+    d = _versions_song()
+    base = _sounds(d, fs)
+    now = {n: getattr(importlib.import_module(_VERSION_GLOBALS[n].split(".")[0]), _VERSION_GLOBALS[n].split(".")[1])
+           for n in names}
+    assert not _same_sounds(base, _sounds(_with_tone(d, **now), fs)), now          # (1)
+    cases = [{n: picks[n]} for n in names] + ([dict(picks)] if len(names) > 1 else [])
+    cp0 = compile_project(d, fs)
+    got = {}
+    for pick in cases:
+        mine = got[tuple(sorted(pick))] = _sounds(_with_tone(d, **pick), fs)
+        diff = _same_sounds(base, mine)
+        assert "offline" in diff, pick
+        with _engine_defaults({_VERSION_GLOBALS[n]: v for n, v in pick.items()}):
+            glob = _sounds(d, fs)
+        assert not _same_sounds(mine, glob), (pick, _same_sounds(mine, glob))   # (2)
+        t, knobs = render.change_time(cp0, compile_project(_with_tone(d, **pick), fs))
+        assert t == 0.0 and knobs == (set(pick) == {"board"}), (pick, t, knobs)   # (3)
+    if "version" in names:
+        # 版で弦の硬さ B が変わるので、ストレッチ調律(鍵の周波数)も変わる
+        assert not np.array_equal(base["keys"], got[("version",)]["keys"])
+    if "nonlinear" in names:
+        # 縦振動の倍率(long)は選んだ非線形にかかる: soft × 2 = 縦の重み 0.2 を既定にしたのと同じ
+        import strings
+        mine = _sounds(_with_tone(d, nonlinear="soft", long=2.0), fs)
+        with _engine_defaults({"strings.NONLINEAR": strings.Nonlinear(long_gain=2 * strings.LONG_GAIN_SOFT,
+                                                                      long_fade=strings.LONG_FADE_SOFT)}):
+            glob = _sounds(d, fs)
+        assert not _same_sounds(mine, glob)
+
+
+def test_tone_versions_pinned():
+    """以前の既定(版 1・非線形なし)のまま、それを明示しても同じ音(省いたときの既定は鳴らすときのエンジンの既定)。"""
+    d = _versions_song()
+    assert not _same_sounds(_sounds(d), _sounds(_with_tone(d, version=1, nonlinear="off")))
 
 
 def test_calibration():
