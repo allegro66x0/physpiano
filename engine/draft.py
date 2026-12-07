@@ -27,7 +27,6 @@ from . import ENGINE_VERSION
 
 LEVELS = (20, 45, 70, 95, 120)
 DRAFT_S = 4.0
-RELEASE_T60 = 0.25   # params.NoteParams.T60_release と同じ
 FADE_S = 0.5
 MAX_RATE_OCT = 1.0   # 再生速度で変えてよい幅 [オクターブ]
 
@@ -102,7 +101,7 @@ class DraftBank:
         f = k[0]
         p = NoteParams(f, voicing=voicing, mistune=k[6][0], mistune_seed=k[6][1], **dict(k[7]))
         x = render_note(f, velocity_to_speed(level), DRAFT_S, fs=self.fs, params=p, nonlinear=tone_nonlinear(self.tone))
-        x = bridge_coupling(x, f, fs=self.fs, board=k[10], speed=velocity_to_speed(level)).astype(np.float32)
+        x = bridge_coupling(x, f, fs=self.fs, board=k[10]).astype(np.float32)
         self.renders += 1
         self._put(k, x)
 

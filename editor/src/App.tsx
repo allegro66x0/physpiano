@@ -181,6 +181,14 @@ function FileMenu({ store, onOpen }: { store: EditorStore; onOpen: () => void })
       title: link ? "このトラックの写しを .json に書き出す" : undefined,
     },
     { label: "Export WAV", run: () => store.exportWav(), sep: true, title: "wav(32 bit float)をエンジンに書き出してもらう" },
+    {
+      label: "Export Take",
+      key: "Ctrl+Shift+E",
+      run: () => store.exportTake(),
+      title: link
+        ? "DAW のトラックに置く wav を書き出す(ループがオンならその範囲)。できたら Link の窓の上の TAKE をトラックへドラッグ"
+        : "DAW のトラックに置く wav(曲の位置つき)を書き出す(ループがオンならその範囲)",
+    },
   ];
   return (
     <div className="menu" ref={ref}>
@@ -438,6 +446,11 @@ export function App({ store }: { store: EditorStore }) {
       if (mod && k === "s") {
         e.preventDefault();
         void saveProjectFile(store, e.shiftKey);
+        return;
+      }
+      if (mod && e.shiftKey && k === "e") {
+        e.preventDefault();
+        store.exportTake();
         return;
       }
       if (mod && k === "o") {

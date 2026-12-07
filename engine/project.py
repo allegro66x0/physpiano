@@ -297,6 +297,23 @@ def bar_start_beats(meter, bars):
     return out
 
 
+def bar_of_beat(meter, beat: float) -> int:
+    """拍 → その拍のある小節の番号(1 始まり。bar_start_beats の逆)。小節の頭ちょうどはその小節に数える
+    (浮動小数で 1e-9 拍だけ手前になっても)。TAKE のファイル名と take の bar(§6.2)に使う。"""
+    last = {}
+    for m in meter:
+        last[m["bar"]] = m
+    pts = [last[b] for b in sorted(last)]
+    start, bar = 0.0, 1
+    per = pts[0]["num"] * 4 / pts[0]["den"]
+    for m in pts[1:]:
+        nxt = start + (m["bar"] - bar) * per    # この拍子の点の小節の頭
+        if beat < nxt - 1e-9:
+            break
+        start, bar, per = nxt, m["bar"], m["num"] * 4 / m["den"]
+    return bar + max(0, int(math.floor((beat - start) / per + 1e-9)))
+
+
 # ----------------------------------------------------------------------------
 # ペダル(§2.4)
 # ----------------------------------------------------------------------------

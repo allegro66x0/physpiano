@@ -65,7 +65,8 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
     const auto usable = [hostFs] (SharedBuffer* b) { return b != nullptr && std::abs ((double) b->getSampleRate() - hostFs) < 0.5; };
     auto* buf = client->acquireBuffer();
 
-    if (st.offline && st.playing && scratchSize > 0 && ! bounceGaveUp)
+    const bool mute = muted.load();
+    if (st.offline && st.playing && scratchSize > 0 && ! bounceGaveUp && ! mute)
     {
         // バウンス: 読む区間が本番になるまで待つ(要る区間をエンジンに知らせる)。
         // - 5 ms ごとにバッファを放して取り直す。待っている間に新しい generation に変われば、そちらを読む
@@ -109,7 +110,7 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& out, juce::MidiBuffe
     const bool rateOk = usable (buf);
     flags.sampleRateMismatch.store (! rateOk);
 
-    if (st.playing && rateOk && scratchSize > 0)
+    if (st.playing && rateOk && scratchSize > 0 && ! mute)
     {
         const auto sec = buf->beatToSeconds (st.ppq);
         // いちばん近いサンプル。拍 → 秒 → サンプルの丸めの誤差で、切り捨てだと 1 つ手前になることがあり、
@@ -155,6 +156,8 @@ void LinkProcessor::getStateInformation (juce::MemoryBlock& destData)
     auto* o = new juce::DynamicObject();
     o->setProperty ("format", "physpiano-link/1");
     o->setProperty ("instance", instanceId);
+    if (muted.load())
+        o->setProperty ("muted", true);
     if (editorWidth.load() > 0 && editorHeight.load() > 0)
     {
         auto* win = new juce::DynamicObject();
@@ -177,6 +180,7 @@ void LinkProcessor::setStateInformation (const void* data, int sizeInBytes)
         EngineClient::log ("setState: unknown format (" + juce::String (sizeInBytes) + " bytes, head: " + text.substring (0, 40).quoted() + ")");
         return;
     }
+    muted.store ((bool) v.getProperty ("muted", false));
     // 窓の大きさ(前の版の "ui" は小さすぎたので読まない)
     const auto win = v.getProperty ("window", juce::var());
     if (win.isObject() && (int) win.getProperty ("w", 0) > 0 && (int) win.getProperty ("h", 0) > 0)
@@ -188,6 +192,18 @@ void LinkProcessor::setStateInformation (const void* data, int sizeInBytes)
     EngineClient::log ("setState: " + juce::String (sizeInBytes) + " bytes, project " + (project.isObject() ? "present" : "none"));
     if (project.isObject())
         client->setSavedProject (juce::JSON::toString (project, true));
+}
+
+void LinkProcessor::updateTrackProperties (const TrackProperties& properties)
+{
+    const juce::ScopedLock sl (trackLock);
+    trackName = properties.name.value_or (juce::String());
+}
+
+juce::String LinkProcessor::getTrackName() const
+{
+    const juce::ScopedLock sl (trackLock);
+    return trackName;
 }
 
 } // namespace physpiano

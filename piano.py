@@ -24,4 +24,4 @@
 #   body.py    … 響板・筐体・部屋
 from params import FS, NoteParams, Prep  # noqa: F401
 from strings import render_note, tune_scheme, Scheme  # noqa: F401
-from body import bridge_coupling, soundboard_ir, to_audio, save_wav  # noqa: F401
+from body import bridge_coupling, to_audio, save_wav  # noqa: F401

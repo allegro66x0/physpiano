@@ -8,6 +8,8 @@
     draft.py    下書き(鍵 × 強さ 5 段 × 4 秒の力)。本番がない区間と試聴で使う
     player.py   スタンドアロン再生(sounddevice)
     server.py   HTTP + WebSocket(aiohttp)。§4 のメッセージ
+    linkapi.py  physpiano Link とのつなぎ(共有バッファ + HTTP。§6.1)
+    take.py     TAKE(DAW のトラックに置く BWF の wav を書く。§6.2)
     threads.py  スレッドの総数を1か所で決める(numba の set_num_threads も)
 
 リポジトリの直下のモジュール(perform・strings・body …)を import するので、リポジトリの直下から起動する

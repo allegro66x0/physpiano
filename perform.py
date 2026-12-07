@@ -256,7 +256,7 @@ def render_performance(notes, pedal=(), length=None, fs=FS, voicing=0.0, resonan
     for i0, f0, speed, i_off, fut in pending:
         x = fut.result()
         F_raw[i0:i0 + len(x)] += x
-        F_audio[i0:i0 + len(x)] += bridge_coupling(x, f0, fs=fs, board=audio_kw.get("board"), speed=speed)
+        F_audio[i0:i0 + len(x)] += bridge_coupling(x, f0, fs=fs, board=audio_kw.get("board"))
         add_action_force(F_audio, i0, f0, speed, fs, audio_kw.get("board"))
         add_action_noise(N, i0, f0, speed, fs, audio_kw.get("board"))
         add_release_force(F_audio, i_off, f0, fs, audio_kw.get("board"))

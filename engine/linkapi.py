@@ -4,7 +4,8 @@
 - 50 Hz でバッファの「Link の状態」を読む: heartbeat が 0.5 秒止まったら Link なし。playing の間はスタンドアロン再生を止め、
   画面に host を 20 Hz で送る(止まったら 1 回)。DAW の sample_rate がエンジンの fs と 0.3 秒続けて違えば、その fs で計算し直す
   (Renderer・下書き・再生を作り直す。新しい generation のファイルになる)。offline で need があればその時刻を先に計算する。
-- HTTP: POST /link/attach・GET /link/status・GET /link/project・POST /link/detach・POST /app/show。
+- HTTP: POST /link/attach・GET /link/status・GET /link/project・POST /link/detach・POST /app/show・
+  POST /link/take(TAKE を書き始める。§6.2。中身は take.py。status には最後の TAKE の情報 take も付ける)。
   token は X-Physpiano-Token ヘッダか ?token=。Link は 1 つだけ(2 つ目の attach は 409)。
 - attach で来た project は画面に project.load で渡す。そのあと 3 秒の間に画面から届く「別の id の」project.set は捨てる
   (つないだ直後の画面が、読み込む前の自分のプロジェクトを送ってきて、DAW のソングの版を上書きしないように)。
@@ -290,7 +291,7 @@ class LinkMixin:
             "project_id": self.project_id, "rev": self.rev, "buffer": info["buffer"], "generation": info["generation"],
             "sample_rate": self.fs, "editor": self.ws is not None and not self.ws.closed,
             "pending": st.pending if st.rev == self.rev else None, "eta_s": st.eta_s if st.rev == self.rev else None,
-            "attached": attached})
+            "attached": attached, "take": dict(self.take)})
 
     async def handle_link_project(self, request):
         if not self._token_ok(request):
@@ -322,6 +323,7 @@ class LinkMixin:
         app.router.add_get("/link/status", self.handle_link_status)
         app.router.add_get("/link/project", self.handle_link_project)
         app.router.add_post("/link/detach", self.handle_link_detach)
+        app.router.add_post("/link/take", self.handle_link_take)   # take.py
         app.router.add_post("/app/show", self.handle_app_show)
 
     # --- Link の状態を読む ----------------------------------------------------------

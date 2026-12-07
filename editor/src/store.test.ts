@@ -526,3 +526,44 @@ describe("ドラッグの途中の元に戻す・数値欄の確定", () => {
     expect(countUndo(s)).toBe(1);
   });
 });
+
+describe("TAKE(DAW のトラックへ書き出す。§6.2)", () => {
+  it("ループがオフなら頭から、end_beat を省いて(曲の終わり + 余韻はエンジンが決める)kind: take で頼む", async () => {
+    const { s, k } = await makeConnectedStore();
+    s.exportTake();
+    const m = k.sent.filter((x) => x.type === "export");
+    expect(m).toHaveLength(1);
+    expect(m[0]).toMatchObject({ type: "export", start_beat: 0, kind: "take" });
+    expect("end_beat" in m[0]).toBe(false);
+    s.dispose();
+  });
+
+  it("ループがオンならその範囲で頼む", async () => {
+    const { s, k } = await makeConnectedStore();
+    s.setLoop(8, 24, true);
+    s.exportTake();
+    expect(k.sent.filter((x) => x.type === "export")[0]).toMatchObject({ start_beat: 8, end_beat: 24, kind: "take" });
+    s.dispose();
+  });
+
+  it("書き終えたら、Link の中ではドラッグを、ブラウザでは場所を知らせる", async () => {
+    const take = { state: "done" as const, path: "C:/x/physpiano_bar1_r7.wav", rev: 7, start_beat: 0, start_s: 0, frames: 48000 * 75, sample_rate: 48000 };
+    for (const inLink of [true, false]) {
+      const { s, k } = await makeConnectedStore({ inLink });
+      s.exportTake();
+      const req = (k.sent.find((x) => x.type === "export") as { req: string }).req;
+      k.onmessage!({ type: "export.done", req, path: take.path, take });
+      const text = s.log[s.log.length - 1].text;
+      expect(text).toMatch(/r7・1 小節目から・1:15/);
+      expect(text).toMatch(inLink ? /ドラッグ/ : /physpiano_bar1_r7\.wav/);
+      expect(s.exportState?.take?.rev).toBe(7);
+      s.dispose();
+    }
+  });
+
+  it("エンジンがなければ知らせる(モック)", async () => {
+    const s = await makeStore();
+    s.exportTake();
+    expect(s.exportState?.error).toBeTruthy();
+  });
+});

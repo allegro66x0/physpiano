@@ -29,7 +29,7 @@ import numpy as np
 from numba import get_num_threads, njit, prange
 
 from params import FS, NoteParams
-from strings import default_bridge, internal_params, string_cents, unison_layout, _loss_coeffs
+from strings import default_bridge, internal_params, string_cents, _loss_coeffs
 
 BLOCK = 64  # ダンパーの状態を更新する間隔 [サンプル]
 PAR_MIN_THREADS = 4  # numba のスレッドがこれ以上あれば _run_coupled_par(モードを組に分けて並列)を使う

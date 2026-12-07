@@ -2,7 +2,7 @@
 // React は useSyncExternalStore で、ピアノロールの Canvas は描くたびにここを読む。
 
 import { EngineClient, REJECTED_TEXT, type ConnState, type StatusView } from "./engine/client";
-import type { EngineSocket, HostMsg, KeyInfo, PrepsKeysMsg } from "./engine/messages";
+import type { EngineSocket, HostMsg, KeyInfo, PrepsKeysMsg, TakeInfo } from "./engine/messages";
 import { MockEngine } from "./engine/mock";
 import { TransportClock } from "./engine/transportClock";
 import { WsSocket, engineUrl } from "./engine/wsSocket";
@@ -112,6 +112,21 @@ export interface ExportState {
   fraction: number;
   path?: string;
   error?: string;
+  /** TAKE のとき(§6.2) */
+  take?: TakeInfo;
+}
+
+/** TAKE を書き終えたときの知らせ。Link の中なら、窓の上からドラッグすることを伝える */
+export function takeDoneText(t: TakeInfo, path: string, inLink: boolean, meter: MeterMap): string {
+  const parts: string[] = [];
+  if (t.rev != null) parts.push(`r${t.rev}`);
+  if (t.start_beat != null) parts.push(`${meter.barAt(t.start_beat).bar} 小節目から`);
+  if (t.frames != null && t.sample_rate) {
+    const s = Math.round(t.frames / t.sample_rate);
+    parts.push(`${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);
+  }
+  const what = `TAKE を書き出しました(${parts.join("・")})`;
+  return inLink ? `${what}。Link の窓の上の TAKE を、DAW のトラックへドラッグしてください` : `${what}: ${path}`;
 }
 
 export interface Connection {
@@ -268,8 +283,8 @@ export class EditorStore {
             const m = e.msg;
             if (m.type === "export.progress") this.exportState = { req: m.req, fraction: m.fraction };
             else if (m.type === "export.done") {
-              this.exportState = { req: m.req, fraction: 1, path: m.path };
-              this.addLog("info", `wav を書き出しました: ${m.path}`);
+              this.exportState = { req: m.req, fraction: 1, path: m.path, take: m.take };
+              this.addLog("info", m.take ? takeDoneText(m.take, m.path, !!this.connection.inLink, this.meter) : `wav を書き出しました: ${m.path}`);
             } else {
               this.exportState = { req: m.req, fraction: 0, error: m.message };
               this.addLog("error", `書き出しの失敗: ${m.message}`);
@@ -1125,6 +1140,20 @@ export class EditorStore {
     if (silence) this.client.auditionStop();
     this.trialPlaying = false;
     this.lit.clear();
+    this.emit();
+  }
+
+  /** TAKE(DAW のトラックへ書き出す。§6.2)。ループがオンならその範囲、オフなら頭から曲の終わり + 余韻まで(エンジンが決める) */
+  exportTake(): void {
+    const lp = this.loop;
+    const req = lp.on ? this.client.exportTake(lp.a, lp.b) : this.client.exportTake(0);
+    if (req === null) {
+      this.addLog("error", "TAKE の書き出しにはエンジンが必要です(つながっていません)");
+      this.exportState = { req: null, fraction: 0, error: "エンジンが必要" };
+    } else {
+      this.exportState = { req, fraction: 0 };
+      this.addLog("info", lp.on ? "TAKE の書き出しを頼みました(ループの範囲)" : "TAKE の書き出しを頼みました");
+    }
     this.emit();
   }
 
