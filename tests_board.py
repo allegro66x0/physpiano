@@ -116,7 +116,7 @@ def main():
         body.BOARD = "v1"
     check(same(body.to_audio(xg), outs["G2 既定"]), "BOARD を戻すと v1 に戻る")
     try:
-        body.to_audio(xg, board="v9")
+        body.to_audio(xg, board="v99")
         check(False, "知らない board はエラー")
     except ValueError:
         check(True, "知らない board はエラー")

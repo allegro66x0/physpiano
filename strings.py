@@ -66,12 +66,16 @@ def two_stage_ratios(p, prompt: float | None = None) -> tuple[float, float]:
     初期は余韻の 0.95 倍より短くする。"""
     if prompt is None:
         prompt = getattr(p, "prompt", None)
+    # after_mul(NoteParams。2026-12-03 の候補): 余韻の比(弦の内部損失の T60 / T60_low)にかける倍率。初期の段の T60 は
+    # 変えずに、駒の受け持つ損失を増やす(内部損失が小さくなる分、default_bridge の R が小さくなる)
+    am = float(getattr(p, "after_mul", None) or 1.0)
     if getattr(p, "two_stage5", False):
-        from params import _AFTER5, _PROMPT5
-        af = _AFTER5(p.f0)
-        pr = _PROMPT5(p.f0) * (1.0 if prompt is None else float(prompt) / PROMPT)
+        import params as _pm
+        t6 = bool(getattr(p, "two_stage6", False))      # 版 6(params._PROMPT6・_AFTER6。C6 より上がゆるやか)
+        af = (_pm._AFTER6 if t6 else _pm._AFTER5)(p.f0) * am
+        pr = (_pm._PROMPT6 if t6 else _pm._PROMPT5)(p.f0) * (1.0 if prompt is None else float(prompt) / PROMPT)
         return min(pr, 0.95 * af), af
-    return (PROMPT if prompt is None else float(prompt)), AFTER
+    return (PROMPT if prompt is None else float(prompt)), AFTER * am
 
 
 def internal_params(p: NoteParams) -> NoteParams:
@@ -240,6 +244,82 @@ def end_loss_modal(p: NoteParams, br: Bridge, gamma, kappa, s0, s1):
     return max(s0 + A * a0, 0.0), max(s1 - A * a1, 0.0), (lambda nn: A * float(u_of(nn)))
 
 
+# ----------------------------------------------------------------------------
+# 駒から見た響板のモード(NoteParams.board_modal。2026-12-03)
+# ----------------------------------------------------------------------------
+# 版 5 までの駒は 1 つの質量・ばね・抵抗で、弦から見たアドミタンス Y(f) が周波数になめらか。弦の倍音 n の駒での
+# 減衰は σ_n = 2 f0 Z0 Re Y(f_n)、周波数のずれは Δf_n = −f0 Z0 Im Y(f_n) / π なので、倍音の減り方も番号に沿って
+# なめらかになり、複弦のうなり(駒のリアクタンスで弦どうしが結合する強さ)もどの倍音でも同じになる。
+# 録音は隣り合う倍音で T60 が 1.5〜1.7 倍違い(A1〜A2。partial_lab.py の step)、揺れない倍音と大きく揺れる倍音が
+# 入り混じる。実物の響板の駆動点アドミタンスは 1 kHz くらいまでモードの山と谷が並ぶ(モードの重なり n·f·η が 1 より小さい)。
+# そこで Y にモードの和を足す:
+#     Y(f) = Y_駒(f) / (1+α) + Σ_m φ_m² · jω / (m (ω_m² − ω² + j ω ω_m / Q_m))
+#   - Y_駒 / (1+α) は駒の振動子の M・K・R をそろって (1+α) 倍にしたもの(R だけを大きくすると、質量のリアクタンスが
+#     R より大きい高音の駒では Re Y がかえって増える)
+#   - ω_m・Q_m は放射の響板(body._modes、seed は body._soundboard_pair と同じ 7)と同じ。よく鳴る倍音ほど早く減る
+#   - φ_m² = 2 sin²(π κ_m x + θ_m): 駒の上の位置 x(f0 の対数で 0〜1)でのモードの形の 2 乗(平均 1)。
+#     κ_m = MODAL_KAPPA √(f_m / 100 Hz)(板の曲げ波の波数は √f に比例)。隣の鍵どうしでは低いモードの重みがほぼ同じで、
+#     遠い鍵ほど違う(f0 の連続関数なので微分音でもそのまま)
+#   - m は、モードの和のコンダクタンスの周波数での平均 n(f)·φ²/(4m) が α/(1+α) · Re Y_駒(f) になる値。
+#     つまり周波数でならしたコンダクタンス(二段減衰の較正)は版 5 と同じで、山と谷だけが入る。α = モードが受け持つ割合
+MODAL_FMAX = 3000.0   # これより上のモードは入れない(重なりが 1 を大きく超えて、アドミタンスはほぼなめらか)
+MODAL_FMIN = 0.5      # f0 のこの倍より下のモードは入れない
+MODAL_KAPPA = 3.0     # 100 Hz のモードが駒の上につくる半波長の数
+MODAL_SEED = 7        # body._soundboard_pair の seed
+MODAL_DENSITY = 0.05  # body._modes のモード密度 [1/Hz]
+MODAL_PHI_MIN = 0.02  # φ² がこれより小さいモードは駒をほとんど動かさないので入れない
+
+
+@dataclass
+class BridgeModes:
+    base: Bridge        # 残りのなめらかな駒(M・K・R を (1+α) 倍)
+    m: np.ndarray       # モードの質量 [kg]
+    k: np.ndarray       # ばね [N/m]
+    c: np.ndarray       # 抵抗 [N·s/m]
+    f: np.ndarray       # 周波数 [Hz]
+
+
+def _bridge_Y(f, M, K, R):
+    w = 2 * np.pi * np.asarray(f, dtype=float)
+    return 1j * w / (K - M * w * w + 1j * w * R)
+
+
+def bridge_position(f0):
+    """駒の上の位置 0(A0)〜1(C8)。f0 の対数で"""
+    return float(np.clip(math.log(f0 / 27.5) / math.log(4186.0 / 27.5), 0.0, 1.0))
+
+
+def bridge_modes(p: NoteParams, br: Bridge, alpha: float, board=None) -> BridgeModes:
+    """駒から見た響板のモード(上の説明)。alpha > 0"""
+    import body
+    fm, Q = body._modes(FS, MODAL_SEED, board=board or body.BOARD)
+    rng = np.random.default_rng(MODAL_SEED + 1000)
+    theta = rng.random(len(fm)) * np.pi                      # モードごとに決まった位相(全部の鍵で同じ)
+    x = bridge_position(p.f0)
+    phi2 = 2.0 * np.sin(np.pi * MODAL_KAPPA * np.sqrt(fm / 100.0) * x + theta) ** 2
+    sel = (fm >= MODAL_FMIN * p.f0) & (fm <= MODAL_FMAX) & (phi2 >= MODAL_PHI_MIN)
+    fm, Q, phi2 = fm[sel], Q[sel], phi2[sel]
+    a1 = 1.0 + alpha
+    dG = alpha / a1 * np.real(_bridge_Y(fm, br.M, br.K, br.R))
+    m = MODAL_DENSITY / (4.0 * dG * phi2)    # 駒の位置での有効質量(モードの形の 2 乗が大きいほど軽い)
+    wm = 2 * np.pi * fm
+    return BridgeModes(base=Bridge(M=a1 * br.M, K=a1 * br.K, R=a1 * br.R), m=m, k=m * wm * wm, c=m * wm / Q, f=fm)
+
+
+def bridge_admittance(f, br: Bridge, bm: BridgeModes | None = None):
+    """駒から見たアドミタンス Y(f) [m/(N·s)](bm があればモードの和を足す)"""
+    if bm is None:
+        return _bridge_Y(f, br.M, br.K, br.R)
+    w = 2 * np.pi * np.asarray(f, dtype=float)[..., None]
+    Ym = (1j * w / (bm.k - bm.m * w * w + 1j * w * bm.c)).sum(axis=-1)
+    return _bridge_Y(f, bm.base.M, bm.base.K, bm.base.R) + Ym
+
+
+# ユニゾンのずれの下限 [Hz](unison_layout)。0.1 だと G3 より下でセントの曲線より広くなり、A1 で 3 セント・A2 で 1.6 セント。
+#   低音の第 1〜3 倍音が録音より深く(揺れ 3〜6 dB、録音 0.6〜1.8 dB)うなり、基音が 2〜3 s で急に落ちた(2026-12-04)
+DETUNE_FLOOR_HZ = 0.1
+
+
 def unison_layout(f0: float, n: int | None = None, detune: float = 1.0) -> list[float]:
     """各弦のデチューン [セント]。本数 n を省くとグランドピアノの張り方に合わせて
     E1(41 Hz)未満は1本、G2(約 100 Hz)未満は2本、それより上は3本。
@@ -249,7 +329,7 @@ def unison_layout(f0: float, n: int | None = None, detune: float = 1.0) -> list[
     3本は対称にせず少しずらす(実際の調律でも完全にはそろわない)。
     detune : 上で決めた d にかける倍率(NoteParams.detune)。0 で全弦が完全にそろう(うなりなし)。"""
     d = float(np.clip(1.0 + 0.3 * math.log2(f0 / 261.63), 0.5, 2.0))
-    d_floor = 1200 * math.log2(1 + 0.1 / f0)
+    d_floor = 1200 * math.log2(1 + DETUNE_FLOOR_HZ / f0)
     d = min(max(d, d_floor), 3.0) * detune
     if n is None:
         n = 1 if f0 < 41.0 else (2 if f0 < 100.0 else 3)
@@ -345,22 +425,48 @@ class Scheme:
     f1_discrete: float
 
 
-def _tune_at(p: NoteParams, fs, os, f_target=None, top=None) -> Scheme:
+# 差分法の数値分散の直し(2026-12-03 の候補。どちらも既定はオフ = 以前とビット単位で同じ)。
+# 弦の格子の点の数 N は安定条件のぎりぎりから弦ごとに決まるので、複弦の弦どうしで 1 つずれる(A3 は 74 と 75)。
+# 高い倍音ほど格子の周波数は連続の式より低く(A3 の第 30 倍音で −264 Hz、A4 の第 20 倍音で −661 Hz)、そのずれ方が
+# N で違うので、同じ鍵の弦の高い倍音が 10〜90 Hz 開いて速くうなる(A3 の第 14 倍音で 12 Hz、A4 で 76 Hz)。
+# 録音の高い倍音は 1 本の線なのに、physpiano の A3 は倍音の外(2〜6 kHz)が録音より 10 dB 以上多く、
+# 聴いても中音域が「シャラシャラ」した(hybrid_lab.py・2026-12-03)。
+# SAME_GRID   : 同じ鍵の弦の N をそろえる(いちばん少ない N に)。弦どうしの高い倍音の開きは調律のずれと b_spread の分だけになる
+# DISP_REF_HZ : κ を、基音に加えてこの周波数の近くの倍音でも連続の式に合うように決める(None なら κ = γ√B/π)。
+#               中高音の B を大きくする版 5 の inharm5 は、この数値分散を測っていた分の手当てだったので、併せて見直す
+SAME_GRID = False
+DISP_REF_HZ = None
+
+
+def _disc_freq(n, gamma, kappa, h, k):
+    """損失なしの陽解法の第 n モードの周波数 [Hz](分散関係 (4/k²)sin²(ωk/2) = γ²λ + κ²λ²、λ = (4/h²)sin²(nπh/2))"""
+    lam = (4 / h**2) * math.sin(n * math.pi * h / 2) ** 2
+    arg = (k / 2) * math.sqrt(gamma**2 * lam + kappa**2 * lam**2)
+    return 2 * math.asin(min(arg, 1.0)) / k / (2 * math.pi)
+
+
+def _tune_at(p: NoteParams, fs, os, f_target=None, top=None, N_fixed=None, disp_ref=None) -> Scheme:
     """top: None なら安定条件ぎりぎりの格子(以前どおり)。0〜1 の値なら、格子のいちばん高いモードが
-    ナイキスト周波数(fs·os/2)の top 倍以下になるまで N を減らす(非線形のとき。_nl_top を参照)。"""
+    ナイキスト周波数(fs·os/2)の top 倍以下になるまで N を減らす(非線形のとき。_nl_top を参照)。
+    N_fixed: 格子の点の数をこの値にする(安定条件から決まる N 以下のときだけ。同じ鍵の弦の格子をそろえる SAME_GRID)。
+    disp_ref: 数値分散の補正(DISP_REF_HZ)。この周波数に近い倍音 n_ref でも、格子の上の周波数が連続の式
+    n f0 √(1 + B n²) に合うように κ を決める(None なら κ = γ √B / π のまま = 以前どおり)。"""
     f_target = p.f0 if f_target is None else f_target
     k = 1.0 / (fs * os)
     gamma = 2 * f_target
     ratio = math.sqrt(p.B) / math.pi  # κ/γ を一定に保つ(= B を保つ)
+    kfac = 1.0                        # 数値分散の補正で κ にかける倍率
     N = 2
     h = 0.5
     kappa = s0 = s1 = f1 = 0.0
-    for _ in range(8):
-        kappa = gamma * ratio
+    for _ in range(8 if disp_ref is None else 16):
+        kappa = gamma * ratio * kfac
         s0, s1 = _loss_coeffs(gamma, kappa, p.T60_low, f_target, p.T60_high, max(p.f_high, 2 * f_target))
         a = gamma**2 * k**2 + 4 * s1 * k
         hmin = math.sqrt((a + math.sqrt(a * a + 16 * kappa**2 * k**2)) / 2)
         N = max(int(math.floor(1.0 / hmin)), 2)
+        if N_fixed is not None:
+            N = max(min(N, int(N_fixed)), 2)
         h = 1.0 / N
         if top is not None:
             while N > 2:
@@ -374,6 +480,14 @@ def _tune_at(p: NoteParams, fs, os, f_target=None, top=None) -> Scheme:
         arg = (k / 2) * math.sqrt(gamma**2 * lam + kappa**2 * lam**2)
         f1 = 2 * math.asin(min(arg, 1.0)) / k / (2 * math.pi)
         gamma *= f_target / f1
+        if disp_ref is not None:
+            # 倍音 n_ref の (2πf)² ≈ 波の項 + κ² の項。κ の項だけを、連続の式に合うまで伸ばす
+            n_ref = int(min(max(round(disp_ref / f_target), 2), max(N // 3, 2)))
+            want = n_ref * f_target * math.sqrt(1 + p.B * n_ref * n_ref)
+            have = _disc_freq(n_ref, gamma, kappa, h, k)
+            wave = _disc_freq(n_ref, gamma, 0.0, h, k)
+            if have > wave * (1 + 1e-9) and want > wave:
+                kfac *= math.sqrt((want**2 - wave**2) / (have**2 - wave**2))
     return Scheme(k, os, N, h, gamma, kappa, s0, s1, f1)
 
 
@@ -461,7 +575,7 @@ def _dot(a, b, i0, i1):
 def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
               ga, gb,
               c_str, c_idx, c_w, c_m, c_K, c_a, c_gap, c_R, c_one, c_beta, c_y, c_y1, n_hammer,
-              Mb, Kb, Rb, os, exact_div=True,
+              Mb, Kb, Rb, bm_m, bm_k, bm_c, os, exact_div=True,
               nl=False, nl_beta=None, nl_nk=None, nl_cos=None, nl_c1=None, nl_c2=None, nl_zs=None,
               nl_kc=None, diag=None):
     """S 本の弦(長さの違う格子 Ns[s]、配列は最大長でとる)+ 共有の駒。
@@ -481,6 +595,8 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
     nl_c1, nl_c2 : (S, Kmax) 縦のモードの2次の共振器の係数 2r·cos(ω_d k)、r²
     nl_zs  : (S,) 縦のモードの静的な応答の係数 −EA/L²(z_k^s = nl_zs·ĉ_k)
     nl_kc  : (S,) 一様な張力の増え ΔT = nl_kc · ∫u_x'²(= EA/(2L²))
+    bm_m, bm_k, bm_c : (モードの数,) 駒から見た響板のモードの質量・ばね・抵抗(bridge_modes)。駒の変位は
+             駒の振動子(Mb・Kb・Rb)とモードの変位の和(同じ力で動く = アドミタンスの和)。長さ 0 なら以前とビット単位で同じ
     diag   : (行, 出力の長さ) 書き出す中身。行0 = 縦の力(全弦、駒の位置の張力の揺れ)[N]、
              行1 = 1本目の弦の一様な張力の増え ΔT [N]、行2(あれば)= 1本目の弦の離散エネルギー [J]
              (駒が動かず損失がなければ、ハンマーが離れたあと一定になる)
@@ -520,10 +636,17 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
     y = c_y.copy()
     y1 = c_y1.copy()
 
-    # 駒
+    # 駒(w = 駒の変位 = 駒の振動子の変位 wb + 響板のモードの変位 q の和)
     w = 0.0
-    w1 = 0.0
+    wb = 0.0
+    wb1 = 0.0
     bA = Mb / (k * k) + 0.5 * Kb + 0.5 * Rb / k
+    nbm = bm_m.shape[0]
+    q = np.zeros(nbm)
+    q1 = np.zeros(nbm)
+    qA = np.zeros(nbm)
+    for jm in range(nbm):
+        qA[jm] = bm_m[jm] / (k * k) + 0.5 * bm_k[jm] + 0.5 * bm_c[jm] / k
     T = np.zeros(S)  # 弦の張力(正規化座標で T/L に相当: 力 = T · ∂u/∂x')
     for s in range(S):
         T[s] = m_s * g2s[s]
@@ -662,8 +785,16 @@ def _simulate(S, Ns, nsteps, k, hs, g2s, kap2s, s0s, s1s, s0rels, rel_step, m_s,
         else:
             for s in range(S):
                 Fs += T[s] * (u[s, Ns[s] - 1] - w) / hs[s]
-        wn = (Mb * (2 * w - w1) / (k * k) - 0.5 * Kb * w1 + 0.5 * Rb * w1 / k + Fs) / bA
-        w1 = w
+        wn = (Mb * (2 * wb - wb1) / (k * k) - 0.5 * Kb * wb1 + 0.5 * Rb * wb1 / k + Fs) / bA
+        wb1 = wb
+        wb = wn
+        #    響板のモード: m q'' = −k q − c q' + Fs(駒の振動子と同じ離散化)
+        for jm in range(nbm):
+            qn = (bm_m[jm] * (2 * q[jm] - q1[jm]) / (k * k) - 0.5 * bm_k[jm] * q1[jm]
+                  + 0.5 * bm_c[jm] * q1[jm] / k + Fs) / qA[jm]
+            q1[jm] = q[jm]
+            q[jm] = qn
+            wn += qn
         w = wn
         for s in range(S):
             un[s, Ns[s]] = w
@@ -804,7 +935,8 @@ class Nonlinear:
     long_f_max: float = 10000.0
     long_k_max: int = 16
     long_T60: float = 0.4
-    long_fade: tuple | None = None  # (f_全量, f_ゼロ) [Hz]: f0 がこの間で縦の重みを 1 → 0 に(対数で cos)。None なら全音域で同じ
+    long_fade: tuple | None = None  # (f_全量, f_ゼロ) [Hz]: f0 がこの間で縦の重みを 1 → 0 に(対数で cos)。None なら全音域で同じ。
+    #                                 ((f, 倍率), ...) の点の列なら f の対数で直線につなぐ(long_fade_weight)
     grid_top: float = 0.85  # 格子のいちばん高いモード / ナイキストの上限(_nl_top)
     energy: bool = False   # 診断用: 1本目の弦の離散エネルギーも書き出す(遅くなる)
 
@@ -826,9 +958,20 @@ LONG_FADE_SOFT = (220.0, 440.0)
 # (2.5 は「音によって倍音が制御できていない」)。"soft" の 2026-11-27 の「強すぎる」は、高域を持ち上げる響板 v3 のとき
 LONG_GAIN_PHYSICAL = 1.0
 
+# "physical2"(2026-12-03 の候補): 縦の重みは物理どおりのまま、音域の弱め方を録音に合わせた点の列にする。
+# hybrid_lab.py で単音を倍音と「倍音の外」に分けて録音(Salamander・Ravel)と比べると、2〜6 kHz の倍音の外のエネルギーが
+# A2 で 7 dB、A3・C4 で 20 dB 以上多かった(縦振動を外すと C4 は録音と同じ)。聴いても A3 で「シャラシャラしたノイズが上で鳴る」。
+# 録音に合う倍率: A1 で 1(録音のほうが多いくらい)、C2〜A2 で 0.3〜0.45、A3 で 0.08 以下、C4 で 0.04 以下
+# (Bank & Lehtonen 2010 の聴感実験でも、縦振動の差は A3 より上でごくわずか)
+LONG_FADE_PHYS2 = ((55.0, 1.0), (70.0, 0.4), (110.0, 0.4), (220.0, 0.07), (262.0, 0.04), (440.0, 0.0))
+# "physical3"(2026-12-04 から既定): Steinway B(Iowa)を半音ずつ比べると、A♯2〜G♯3 で倍音の外(2〜6 kHz)が physical2 より
+# 約 4 dB 少なかったので、その範囲を 0.6 倍に。A1〜E2 はそのまま(Iowa のほうが多いくらい。聴いても「今くらいでいい」)
+LONG_FADE_PHYS3 = ((55.0, 1.0), (70.0, 0.4), (110.0, 0.4), (117.0, 0.22), (208.0, 0.06), (220.0, 0.04), (262.0, 0.025),
+                   (440.0, 0.0))
+
 # 既定の非線形(render_note・render_performance の nonlinear="default" がこれになる)。
-# False にすると以前(2026-11-27 まで)の既定と同じオフ。"soft" は 2026-11-27〜12-02 の既定
-NONLINEAR = "physical"
+# False にすると以前(2026-11-27 まで)の既定と同じオフ。"soft" は 2026-11-27〜12-02、"physical" は 12-02〜12-04 の既定
+NONLINEAR = "physical3"
 
 
 def nonlinear_config(x):
@@ -837,7 +980,9 @@ def nonlinear_config(x):
     True / "both"        … 両方(張力の揺れ + 縦振動)
     "default"            … NONLINEAR(既定 "soft")
     "soft"               … 両方、縦の重みを LONG_GAIN_SOFT(0.1)に弱め、LONG_FADE_SOFT で中高音(A4 から上)は縦なし
-    "physical"           … 両方、縦の重みは物理どおり(LONG_GAIN_PHYSICAL)、音域の弱め方は "soft" と同じ(既定)
+    "physical"           … 両方、縦の重みは物理どおり(LONG_GAIN_PHYSICAL)、音域の弱め方は "soft" と同じ
+    "physical2"          … "physical" の音域の弱め方を録音に合わせた点の列 LONG_FADE_PHYS2 に(2026-12-03 の候補)
+    "physical3"          … LONG_FADE_PHYS3(A♯2〜G♯3 を physical2 の 0.6 倍。既定。2026-12-04)
     "long"               … 縦振動だけ(Bank & Sujbert。横の弦はオフとビット単位で同じ → ピッチグライドなし)
     "tension"            … 張力の揺れだけ(Kirchhoff–Carrier。ピッチグライドと 2 f_n、ファントム倍音はほぼなし)
     Nonlinear(...)       … そのまま"""
@@ -853,6 +998,10 @@ def nonlinear_config(x):
         return Nonlinear(long_gain=LONG_GAIN_SOFT, long_fade=LONG_FADE_SOFT)
     if x == "physical":
         return Nonlinear(long_gain=LONG_GAIN_PHYSICAL, long_fade=LONG_FADE_SOFT)
+    if x == "physical2":
+        return Nonlinear(long_gain=LONG_GAIN_PHYSICAL, long_fade=LONG_FADE_PHYS2)
+    if x == "physical3":
+        return Nonlinear(long_gain=LONG_GAIN_PHYSICAL, long_fade=LONG_FADE_PHYS3)
     if x in ("long", "longitudinal"):
         return Nonlinear(tension=False)
     if x == "tension":
@@ -863,9 +1012,13 @@ def nonlinear_config(x):
 
 
 def long_fade_weight(f0, fade):
-    """long_fade = (f_全量, f_ゼロ) のときの縦の重みの倍率(f0 の対数で cos のなめらかな 1 → 0)。"""
+    """long_fade = (f_全量, f_ゼロ) のときの縦の重みの倍率(f0 の対数で cos のなめらかな 1 → 0)。
+    long_fade = ((f, 倍率), ...) の点の列なら、f の対数で直線につなぐ(両端より外は端の値)。"""
     if fade is None:
         return 1.0
+    if isinstance(fade[0], (tuple, list)):
+        fs_, gs = zip(*fade)
+        return float(np.interp(math.log(f0), np.log(fs_), gs))
     a, b = fade
     if f0 <= a:
         return 1.0
@@ -1005,6 +1158,10 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
         spread *= float(np.clip(math.log2(523.25 / p.f0), 0.0, 1.0))
     t_strike = [spread * s / (S - 1) if S > 1 else 0.0 for s in range(S)]
     br = bridge or default_bridge(p.f0, p, S)
+    # 駒から見た響板のモード(NoteParams.board_modal = α。0 なら以前とビット単位で同じ)。
+    # 版 2 の端の減衰層(loss2)は版 5 の駒(br)のまま決める
+    alpha = float(getattr(p, "board_modal", 0.0) or 0.0)
+    bm = bridge_modes(p, br, alpha) if alpha > 0 else None
     pi = internal_params(p)  # 弦の内部損失(余韻)
 
     # 全弦で共通の時間刻み(os は一番細かいものに合わせる)
@@ -1021,14 +1178,23 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
     os = max(tune_scheme(replace(q, f0=p.f0 * 2 ** (c / 1200))).os for q, c in zip(pis, cents))
     nl_cfg = _with_long_fade(nonlinear_config(nonlinear), p.f0)
     top = _nl_top(nl_cfg)
-    schemes = [_tune_at(q, fs, os, p.f0 * 2 ** (c / 1200), top) for q, c in zip(pis, cents)]
+    schemes = [_tune_at(q, fs, os, p.f0 * 2 ** (c / 1200), top, disp_ref=DISP_REF_HZ) for q, c in zip(pis, cents)]
+    if SAME_GRID:
+        # 同じ鍵の弦の格子の点の数をそろえる(いちばん少ない N に。どの弦も安定条件を満たす)
+        for _ in range(3):
+            Nc = min(sc.N for sc in schemes)
+            if all(sc.N == Nc for sc in schemes):
+                break
+            schemes = [_tune_at(q, fs, os, p.f0 * 2 ** (c / 1200), top, N_fixed=Nc, disp_ref=DISP_REF_HZ)
+                       for q, c in zip(pis, cents)]
     k = schemes[0].k
     nsteps = int(duration * fs) * os
     rel_step = nsteps + 1 if hold is None else int(hold * fs) * os
 
-    # 駒の結合の安定性(陽的な結合): k² Σ(T/h)/M_b が十分小さいこと
+    # 駒の結合の安定性(陽的な結合): k² Σ(T/h)/M_b が十分小さいこと(モードがあれば 1/M_b + Σ 1/m)
     stiff = sum(p.m_s * sc.gamma**2 / sc.h for sc in schemes)
-    if k * k * stiff / br.M > 0.5:
+    inv_m = 1.0 / br.M if bm is None else 1.0 / bm.base.M + float(np.sum(1.0 / bm.m))
+    if k * k * stiff * inv_m > 0.5:
         raise ValueError("駒の質量が小さすぎて不安定: M を大きくしてください")
 
     # ソフトペダル: 弦ごとの打つ深さ(1 = いつもどおり、0 = 打たない)
@@ -1096,7 +1262,9 @@ def render_note(f0, velocity=2.0, duration=3.0, hold=None, preps=(), fs=FS,
                         f64([sc.kappa**2 for sc in schemes]), f64(s0s),
                         f64(s1s), f64(s0rels), rel_step, p.m_s,
                         ga, gb, c_str, c_idx, c_w, c_m, c_K, c_a, c_gap, c_R, c_one, c_beta, c_y, c_y1, len(hammers),
-                        br.M, br.K, br.R, os, len(others) > 0, *nlp["args"])
+                        *((br.M, br.K, br.R) if bm is None else (bm.base.M, bm.base.K, bm.base.R)),
+                        *((np.zeros(0),) * 3 if bm is None else (bm.m, bm.k, bm.c)),
+                        os, len(others) > 0, *nlp["args"])
     n_out = int(duration * fs)
     out = out[:n_out]
     if nlp["on"]:

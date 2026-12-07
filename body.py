@@ -66,9 +66,12 @@ WARMTH_DB = 3.0  # 100〜300 Hz のふくらみ [dB](0 で平ら)の既定値。
 #         η ≈ 2.3 % に、低い周波数ほど放射しにくい放射効率、ノックの結合を f0 になめらかに)
 #   "v3": v2 のモードの響きと山谷を残し、高域の持ち上げ・中低音のドン・基音を下げる放射効率を外したもの
 #         (2026-11-27 の聴き比べで決めた。BOARDS は下の BOARD_SPECS から作る)
-#   "v4": v3 の高域の持ち上げを弱め(V4_LIFT)、打鍵の衝撃(V4_THUMP)を足したもの(既定。2026-12-01、ruler.py で
+#   "v4": v3 の高域の持ち上げを弱め(V4_LIFT)、打鍵の衝撃(V4_THUMP)を足したもの(2026-12-01〜12-04 の既定。ruler.py で
 #         Salamander Grand と比べて決めた。docs/ruler.md)
-BOARD = "v4"
+#   "v5"〜"v7": v4 + 録音から決めた伝わり方の補正(fix。下の V5_FIX など)
+#   "v8": v4 + 補正を音域で切り替え(A4 までは v7 = Ravel、E5 から v6m = Iowa の中高域。音の大きさは変えない)+ 鍵ごとの
+#         大きさの整音(EVEN_DB × EVEN_AMOUNT)。既定。2026-12-04
+BOARD = "v8"
 
 # --- v2 の定数 ---------------------------------------------------------------
 V2_ETA = 0.023        # モードの損失係数の平均(Ege, Boutillon, Rébillat 2013: 1〜3 %、平均 2.3 %)。Q ≈ 43
@@ -238,7 +241,117 @@ BOARD_SPECS["v4"]["thump"] = None   # v4 の低い打鍵の音は鍵の底の音
 # (基音の 15〜17 倍、A1 で 800 Hz〜)まで消して「アップライトのミュートペダルのよう」にこもっていた。縦振動を物理どおりに
 # した(strings.NONLINEAR = "physical")うえで、ローパスなしを UAD Ravel と聴き比べて選んだ
 BOARD_SPECS["v4"]["bass_lp"] = None
+
+# --- v5 の候補(2026-12-03): v4 + 録音から決めた伝わり方の補正 -------------------------------------------------
+# 単音を倍音ごとの大きさに分けて(hybrid_lab.py)、「録音 − physpiano」を全音域 12 音 × pp・mf・ff × 録音 2 つ(Salamander・
+# UAD Ravel)で集めると、倍音の番号ではなく周波数の関数としてそろった(強さでも変わらない = ハンマーではない)。
+# 低音の単音で倍音の大きさだけを録音のものに入れ替えると(hybrid_lab の P+S)録音らしくなり、逆にすると安っぽくなった。
+#   - 25〜70 Hz は −6〜−7 dB(80 Hz より下は板の表と裏で打ち消し合って放射されない。Suzuki 1986)
+#   - 70〜130 Hz は +4〜+9 dB(C2 の基音が強すぎ、A2 の基音が弱すぎた。Salamander は +13、Ravel は +3〜5 dB)
+#   - 260〜400 Hz は −4 dB(低音の第 3〜6 倍音)、400 Hz〜4.5 kHz はほぼ 0
+#   - 4.5 kHz より上は +8(5 kHz)・+12(7 kHz)・+27〜31 dB(8〜13 kHz)。8 kHz より上は弦の力の時点で 20〜50 dB 弱く
+#     (ハンマーと弦の励振)、ここで全部は戻さない(+18 dB で止める)。物理としての直し先は別に決める
+#   (周波数 [Hz], dB)。対数の周波数で折れ線
+V5_FIX = ((30.0, -6.0), (60.0, -6.5), (80.0, 4.0), (110.0, 8.0), (150.0, 2.0), (220.0, -1.0), (330.0, -4.0),
+          (500.0, 0.0), (4000.0, 0.0), (5200.0, 8.0), (7000.0, 12.0), (10000.0, 18.0), (16000.0, 18.0))
+BOARD_SPECS["v5"] = dict(BOARD_SPECS["v4"], fix=V5_FIX)
+
+# --- v6 の候補(2026-12-03): Steinway B(University of Iowa MIS、弦の 20 cm 上のマイク)に合わせた補正 -----------------
+# 半音ずつの mf(A1〜C5)と 12 音の pp・ff で「Iowa − physpiano(v4 の響板)」を 1/6 オクターブごとにまとめた中央値を
+# なめらかにしたもの。Salamander・Ravel(v5)と違うのは、2.2〜4.4 kHz が −4〜−8 dB(まろやかさ)、0.9〜2 kHz が +2〜+5 dB、
+# 低域が少ない(70 Hz より下 −10〜−18、110〜170 Hz −3〜−8 dB。マイクが弦に近いことの影響もありうる)。
+# 8 kHz より上は録音の雑音が倍音より大きく測れないので、v5 と同じ +18 dB で止める。
+#   v6  : 全帯域を Iowa に
+#   v6m : 中高域(250 Hz より上)を Iowa に、低域は v5(Salamander・Ravel)のまま
+V6_FIX = ((40.0, -15.0), (60.0, -12.0), (90.0, -6.0), (130.0, -5.0), (170.0, -2.0), (250.0, 0.0), (330.0, -1.0),
+          (430.0, -4.0), (600.0, 0.0), (900.0, 2.0), (1300.0, 3.0), (1900.0, 3.0), (2400.0, -3.0), (3000.0, -6.0),
+          (3800.0, -6.0), (4600.0, -2.0), (5500.0, 4.0), (7000.0, 10.0), (8700.0, 15.0), (10000.0, 18.0), (16000.0, 18.0))
+V6M_FIX = tuple(p for p in V5_FIX if p[0] < 250.0) + tuple(p for p in V6_FIX if p[0] >= 250.0)
+BOARD_SPECS["v6"] = dict(BOARD_SPECS["v4"], fix=V6_FIX)
+BOARD_SPECS["v6m"] = dict(BOARD_SPECS["v4"], fix=V6M_FIX)
+
+# --- v7 の候補(2026-12-03): UAD Ravel(雑音のない Steinway B の音源)に合わせた補正 ----------------------------------
+# Iowa は弦の 20 cm 上の 2 本のマイク・16 bit の DAT で、雑音の床が −71 dBFS(mf の音の約 50 dB 下)、左右でうなりの位相が
+# 違う(モノに混ぜると A1 で揺れが 2 → 3.6 dB に増える)。そこで、聴いて「クリーン」と言われた Ravel だけで同じ曲線を作った
+# (11 音 × 強さ 5 段。1 音の 1 倍音だけから来る深い谷 — 163・288 Hz・2.5 kHz — は打弦位置などその音に固有なので、ならして外した)。
+# Iowa と共通: 2.5〜3.5 kHz のへこみ(まろやかさ)、1.4〜1.8 kHz の山、300〜400 Hz を少し下げる。Iowa と違う: 110〜130 Hz は +8 dB。
+V7_FIX = ((40.0, -6.0), (60.0, -2.0), (80.0, 4.0), (115.0, 8.0), (150.0, 3.0), (210.0, -3.0), (300.0, -6.0), (400.0, -5.0),
+          (520.0, 3.0), (700.0, -2.0), (1000.0, -1.0), (1500.0, 4.0), (1800.0, 3.0), (2200.0, -2.0), (2800.0, -4.0),
+          (3400.0, -5.0), (4000.0, 0.0), (4700.0, 4.0), (5500.0, 5.0), (6500.0, 8.0), (8000.0, 12.0), (10000.0, 18.0),
+          (16000.0, 18.0))
+BOARD_SPECS["v7"] = dict(BOARD_SPECS["v4"], fix=V7_FIX)
+
+# --- v8 の候補(2026-12-04): 音域で補正を切り替える ------------------------------------------------------------------
+# 聴き比べで「低音・中音は v7(Ravel)、中高音は v6m(Iowa)、高音はどちらも同じくらい」と言われた。響板全体には v7 をかけ、
+# 1 音ずつ(bridge_coupling)に「v6m − v7」(250 Hz より上だけ)を w(鍵)倍してかける。w は NOTE_FIX_KEYS の 2 つの鍵の間で
+# 0 → 1(鍵の番号で直線)。駒の位置で伝わり方が違う(低音駒と高音駒、響板の端からの距離)ことの、いちばん簡単な形。
+NOTE_FIX_KEYS = (69.0, 76.0)    # A4 まで v7、E5 から v6m
+# 1 音ずつの補正で音の大きさを変えない(既定。2026-12-04)。False だと E5〜B5 が v7 より 1.4〜3 dB 大きくなり、
+#   旋律(雨だれの F5・D♭5 など)が「前に張り付き気味で浮く」と言われた
+NOTE_FIX_NEUTRAL = True
+# 鍵ごとの大きさの整音(既定 0.7。2026-12-04。響板の版に even があるもの = v8・v9 だけに効く): EVEN_DB = ((MIDI, dB), ...) は「鍵ごとの大きさ(mf、K 特性の 0〜0.4 s)の、
+#   ±4 半音でならした線からのずれ」(evenness_lab.py で測る)。1 音ずつ −EVEN_AMOUNT × ずれ をかける(間の高さは log f で直線)。
+#   ずれは響板のモードの山谷に基音が乗るかどうかで決まり、隣の鍵と 3〜9 dB 違うことがある(D♯5 −6.8、F5 +2.2 など)
+# 2026-12-04 に版 6(中音のフェルト 0.6・弦の硬さ Iowa)・響板 v8(NOTE_FIX_NEUTRAL = True)で測った値
+EVEN_DB = ((21, -0.1), (22, 1.7), (23, -1.9), (24, 0.1), (25, -1.7), (26, 0.2), (27, -1.9), (28, 3.1), (29, 1.5),
+           (30, 2.5), (31, 4.1), (32, -0.5), (33, -0.7), (34, 0.5), (35, -1.4), (36, 0.4), (37, -0.0), (38, 1.7),
+           (39, -0.3), (40, -0.4), (41, -2.8), (42, 2.4), (43, 1.8), (44, -1.7), (45, -1.0), (46, 0.9), (47, -0.1),
+           (48, 0.1), (49, 0.5), (50, 2.2), (51, 0.1), (52, -0.2), (53, -1.7), (54, -0.3), (55, 0.4), (56, 0.0),
+           (57, -1.6), (58, 2.5), (59, 0.5), (60, -1.1), (61, 1.9), (62, -2.1), (63, -4.2), (64, -0.5), (65, 1.0),
+           (66, -0.8), (67, -0.9), (68, 1.3), (69, 0.1), (70, 3.8), (71, 1.0), (72, -0.9), (73, 4.4), (74, -2.8),
+           (75, -6.0), (76, -0.3), (77, 1.7), (78, 1.0), (79, -1.6), (80, -0.3), (81, 0.5), (82, 0.0), (83, -1.6),
+           (84, 4.4), (85, -4.1), (86, -3.9), (87, -0.1), (88, 5.4), (89, 2.4), (90, 1.7), (91, -1.6), (92, 1.4),
+           (93, 7.0), (94, -3.1), (95, 2.0), (96, -1.2), (97, 0.5), (98, 0.8), (99, -3.1), (100, 1.9), (101, -4.5),
+           (102, -0.6), (103, 0.1), (104, -4.9), (105, -2.4), (106, 4.5), (107, 0.4), (108, 3.4))
+EVEN_AMOUNT = 0.7
+# 響板の左右の相関(モードごとの左右の重みの相関 ρ。300 Hz と 3 kHz の値、間は log f で直線、外は端の値)。
+#   録音(Iowa・Salamander)の中音域の左右の相関は 100 Hz〜2 kHz で −0.3〜−0.4、physpiano は 0.6(2026-12-04)
+STEREO_RHO = (0.9, 0.3)
+# ノック(f0 の半分より下の準静的な力)の、中高音での倍率(knock_gain の knock の既定)
+KNOCK_HI = 0.25
+# 響板の応答の位相(2026-12-04 の候補): False = 山谷を整えたあと最小位相で作り直す(以前どおり。左右の位相がそろい、
+#   STEREO_RHO によらず中音域の左右の相関が 0.7〜0.8 になる)。True = モードを足した応答の位相(左右で別々)を残し、
+#   大きさだけを補正(最小位相のフィルタ)で同じ目標に合わせる
+MODAL_PHASE = False
+BOARD_SPECS["v8"] = dict(BOARD_SPECS["v4"], fix=V7_FIX, note_fix=(V6M_FIX, V7_FIX), even=True)
+# --- v9 の候補(2026-12-04): v8 の 110〜130 Hz の山(Ravel に合わせた +8 dB)を +3 dB に。Iowa の A1〜B2 では physpiano が
+# 90〜143 Hz で +6〜+11 dB 多かった(「低音が垢抜けない」)。250 Hz より上と 1 音ずつの補正は v8 と同じ
+V9_FIX = tuple((f, {80.0: 2.0, 115.0: 3.0, 150.0: 1.0}.get(f, g)) for f, g in V7_FIX)
+BOARD_SPECS["v9"] = dict(BOARD_SPECS["v4"], fix=V9_FIX, note_fix=(V6M_FIX, V7_FIX), even=True)
 BOARDS = ("v1",) + tuple(BOARD_SPECS)
+
+
+def _fix_db(points, f):
+    """[(Hz, dB), ...] を対数の周波数で折れ線にした値(外側は端の値。_makeup_fir と同じ)"""
+    return np.interp(np.log(np.maximum(f, 1.0)), np.log([p[0] for p in points]), [p[1] for p in points])
+
+
+def note_fix_fir(f0, fs=FS, board=None):
+    """1 音ぶんの補正(v8 の note_fix)の最小位相 FIR。かけないなら None"""
+    b_ = _board(board)
+    nf = None if (b_ == "v1" or f0 is None) else _spec(b_).get("note_fix")
+    if not nf:
+        return None
+    m = 69.0 + 12.0 * np.log2(float(f0) / 440.0)
+    k0, k1 = NOTE_FIX_KEYS
+    w = round(float(np.clip((m - k0) / (k1 - k0), 0.0, 1.0)), 2)
+    if w <= 0.0:
+        return None
+    f0r = round(float(f0), 1) if NOTE_FIX_NEUTRAL else None
+    key = ("note_fix", b_, fs, w, NOTE_FIX_KEYS, f0r)
+    if key not in _CACHE:
+        hi, lo = nf
+        fr = np.geomspace(20.0, fs / 2, 200)
+        d = w * (_fix_db(hi, fr) - _fix_db(lo, fr)) * (fr >= 250.0)
+        if NOTE_FIX_NEUTRAL:
+            # 音の大きさは変えない: 第 1〜8 倍音(重み 1/n²)でならした補正の dB を引く
+            n = np.arange(1, 9)
+            fn = n * float(f0)
+            fn, wn = fn[fn < 0.45 * fs], (1.0 / n ** 2)[fn < 0.45 * fs]
+            dn = w * (_fix_db(hi, fn) - _fix_db(lo, fn)) * (fn >= 250.0)
+            d = d - 10 * np.log10(np.sum(wn * 10 ** (dn / 10)) / np.sum(wn))
+        _CACHE[key] = _makeup_fir(fs, list(zip(fr, d)), ntaps=4095, grid=4097)
+    return _CACHE[key]
 
 
 def _board(board):
@@ -447,6 +560,9 @@ def _shape_fine_structure_v2(h, fs, brightness=0.0, warmth_db=None, out_len=None
         corr = tgt - env
         corr -= np.median(corr[band])
         new_db = new_db + _smooth_logdb(np.clip(corr, -30, 30), fr, frac=2)
+    if MODAL_PHASE:
+        hc = _min_phase(np.clip(new_db - mag, -40.0, 40.0), nfft, -60.0)
+        return np.fft.irfft(H * np.fft.rfft(hc, nfft), nfft)[: int((out_len or 2.0) * fs)]
     hmin = _min_phase(new_db, nfft, tgt.max() - 120)
     return hmin[: int((out_len or 2.0) * fs)]
 
@@ -527,10 +643,11 @@ def _soundboard_pair(fs=FS, seed=7, length=None, brightness=0.0, warmth_db=None,
     return out
 
 
-def _makeup_fir(fs, points, ntaps=2047):
-    """周波数ごとの音量合わせ [(Hz, dB), ...] の最小位相 FIR(対数の周波数で折れ線、外側は端の値)。"""
+def _makeup_fir(fs, points, ntaps=2047, grid=512):
+    """周波数ごとの音量合わせ [(Hz, dB), ...] の最小位相 FIR(対数の周波数で折れ線、外側は端の値)。
+    grid は設計に使う周波数の点の数(0〜fs/2 を等間隔)。512 だと 47 Hz おきで、100 Hz より下の形は潰れる"""
     from scipy.signal import firwin2, minimum_phase
-    fr = np.linspace(0, fs / 2, 512)
+    fr = np.linspace(0, fs / 2, grid)
     fx = np.log([p[0] for p in points])
     gx = [p[1] for p in points]
     g = 10 ** (np.interp(np.log(np.maximum(fr, 1.0)), fx, gx) / 20)
@@ -551,7 +668,8 @@ def _soundboard_pair_v2(fs, seed, length, brightness, warmth_db, board="v2"):
     """
     sp = _spec(board)
     warmth_db = WARMTH_DB if warmth_db is None else float(warmth_db)
-    key = ("sb", board, fs, seed, length, brightness, warmth_db)
+    key = ("sb", board, fs, seed, length, brightness, warmth_db) + (() if STEREO_RHO == (0.9, 0.3) and not MODAL_PHASE
+                                                                     else (STEREO_RHO, MODAL_PHASE))
     if key in _CACHE:
         return _CACHE[key]
     fm, Q = _modes(fs, seed, board=board)
@@ -566,7 +684,7 @@ def _soundboard_pair_v2(fs, seed, length, brightness, warmth_db, board="v2"):
     rng = np.random.default_rng(seed * 101)
     cplx = lambda: (rng.standard_normal(len(fm)) + 1j * rng.standard_normal(len(fm))) / np.sqrt(2)
     zc = cplx()
-    rho = np.interp(np.log(fm), np.log([300.0, 3000.0]), [0.9, 0.3])
+    rho = np.interp(np.log(fm), np.log([300.0, 3000.0]), list(STEREO_RHO))
     zs = [rho * zc + np.sqrt(1 - rho**2) * cplx() for _ in range(2)]
     smooth = _smooth_component(fs, brightness, warmth_db=warmth_db, board=board)
     out_len = length + 0.5
@@ -596,6 +714,10 @@ def _soundboard_pair_v2(fs, seed, length, brightness, warmth_db, board="v2"):
     if sp.get("makeup"):
         mk = _makeup_fir(fs, sp["makeup"])
         out = np.stack([fftconvolve(out[:, c], mk)[: len(out)] for c in range(2)], axis=1)
+    if sp.get("fix"):
+        # v5: 録音から決めた伝わり方の補正(V5_FIX)。全体の大きさは 400 Hz〜4 kHz の 0 dB のところで変わらない
+        fx = _makeup_fir(fs, sp["fix"], ntaps=16383, grid=16385)   # 低域(30〜150 Hz)の形を出すため細かく・長く
+        out = np.stack([fftconvolve(out[:, c], fx)[: len(out)] for c in range(2)], axis=1)
     _CACHE[key] = out
     return out
 
@@ -682,7 +804,8 @@ def _room_pair(fs=FS, room_size=1.0, seed=3):
 def _total_ir(fs, wet, room_size, lid, width, brightness, seed, warmth_db=None, board=None):
     warmth_db = WARMTH_DB if warmth_db is None else float(warmth_db)
     board = _board(board)
-    key = ("total", fs, wet, room_size, lid, width, brightness, seed, warmth_db, board)
+    key = ("total", fs, wet, room_size, lid, width, brightness, seed, warmth_db, board) + (
+        () if STEREO_RHO == (0.9, 0.3) and not MODAL_PHASE else (STEREO_RHO, MODAL_PHASE))
     if key in _CACHE:
         return _CACHE[key]
     sb = _soundboard_pair(fs, seed, brightness=brightness, warmth_db=warmth_db, board=board)
@@ -717,7 +840,7 @@ def knock_gain(f0, knock=None, board=None):
     v2: f0 が V2_KNOCK_F の間で V2_KNOCK_BASS(1.4)→ knock(既定 0.25)に対数でなめらかに下げる。
         C3〜A4 の駒はまだ響板の中ほどにあり、低いモードとよく結合する(低音の「ドン」の芯が C3 で急に消えない)。
         低音で 1 より大きいのは、弦のモデルに入っていないアクション・フレーム経由の打撃の分(V2_KNOCK_BASS)"""
-    k = 0.25 if knock is None else float(knock)
+    k = KNOCK_HI if knock is None else float(knock)
     if f0 is None:
         return 1.0
     b_ = _board(board)
@@ -994,6 +1117,12 @@ def bridge_coupling(x, f0, knock=None, fs=FS, board=None, speed=None):
     tl = treble_lp(f0, fs, board)
     if tl is not None:
         x = sosfilt(butter(tl[1], tl[0], "lowpass", fs=fs, output="sos"), x)
+    nfx = note_fix_fir(f0, fs, board)
+    if nfx is not None:
+        x = fftconvolve(x, nfx)[: len(x)]
+    if EVEN_AMOUNT and EVEN_DB and _board(board) != "v1" and _spec(_board(board)).get("even"):
+        m = 69.0 + 12.0 * np.log2(float(f0) / 440.0)
+        x = x * 10 ** (-EVEN_AMOUNT * float(np.interp(m, [k for k, _ in EVEN_DB], [d for _, d in EVEN_DB])) / 20)
     th = action_thump(len(x), speed, fs, board, f0)
     b_ = _board(board)
     if b_ == "v1" or _spec(b_)["knock"] is None:

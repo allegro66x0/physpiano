@@ -207,7 +207,8 @@ class reference:
 
     def __enter__(self):
         self.saved = (strings._simulate, perform.render_sympathetic, perform.WORKERS)
-        strings._simulate = lambda *a: _simulate_ref(*a[:31])  # exact_div を落とす
+        # 駒から見た響板のモード(bm_m・bm_k・bm_c。長さ 0 のとき)と exact_div を落とす
+        strings._simulate = lambda *a: _simulate_ref(*(a[:30] + a[33:34]))
         perform.render_sympathetic = render_sympathetic_ref
         perform.WORKERS = 1
 

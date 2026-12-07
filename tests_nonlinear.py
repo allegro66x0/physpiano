@@ -165,7 +165,8 @@ class previous:
 
     def __enter__(self):
         self.saved = strings._simulate
-        strings._simulate = lambda *a: _simulate_prev(*a[:32])  # 非線形の引数を落とす
+        # 非線形の引数と、駒から見た響板のモード(bm_m・bm_k・bm_c。長さ 0 のとき)を落とす
+        strings._simulate = lambda *a: _simulate_prev(*(a[:30] + a[33:35]))
 
     def __exit__(self, *exc):
         strings._simulate = self.saved

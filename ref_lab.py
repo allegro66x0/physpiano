@@ -14,6 +14,7 @@ physpiano はエンジンの書き出し(engine.render.render_offline)で、既�
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -40,13 +41,47 @@ def pieces():
     return {"treble": treble, "bass": bass, "sustain": sustain, "scale": scale}
 
 
-def render_ref(notes, tail=2.0):
+IOWA_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B']
+IOWA_DYN = ((45, "pp"), (100, "mf"), (128, "ff"))   # MIDI の強さ → Iowa の 3 段(この値以下ならその段)
+
+
+def iowa_path(m, v):
+    """University of Iowa MIS の Steinway B(refs/iowa/Piano.<pp|mf|ff>.<音名>.aiff)。強さ v に近い段"""
+    dyn = next(d for lim, d in IOWA_DYN if v <= lim)
+    return ROOT / "refs" / "iowa" / f"Piano.{dyn}.{IOWA_NAMES[m % 12]}{m // 12 - 1}.aiff"
+
+
+def load_iowa(m, v, fs=FS):
+    """Iowa の単音(ステレオ、fs に変換)。なければ None。L は低音弦の上、R は高音弦の上の 20 cm のマイク"""
+    import soundfile as sf
+    from scipy.signal import resample_poly
+    p = iowa_path(m, v)
+    if not p.exists():
+        return None
+    x, fs0 = sf.read(p, dtype="float64", always_2d=True)
+    if fs0 != fs:
+        g = math.gcd(int(fs), int(fs0))
+        x = resample_poly(x, int(fs) // g, int(fs0) // g, axis=0)
+    return x
+
+
+def render_ref(notes, tail=2.0, src="salamander"):
+    """録音の単音を並べた曲(ステレオ)。src = "salamander"(Yamaha C5、16 段)か "iowa"(Steinway B、3 段)。
+    録音にない音があれば None"""
     import soundfile as sf
     n = int((max(t + d for t, _, _, d in notes) + tail) * FS)
     y = np.zeros((n, 2))
     for t, m, v, d in notes:
-        k = min(range(1, 17), key=lambda k: abs(ruler.layer_vel(k) - v))
-        x, fs = sf.read(ROOT / "refs" / "salamander" / "Samples" / f"{NAMES[m]}v{k}.flac", dtype="float64")
+        if src == "iowa":
+            x, fs = load_iowa(m, v), FS
+            if x is None:
+                # mf は A1〜C5 しか落としていない。ほかの音は近いほうの段(pp か ff)で代える(2026-12-04)
+                x = load_iowa(m, 30 if v < 76 else 127)
+            if x is None:
+                return None
+        else:
+            k = min(range(1, 17), key=lambda k: abs(ruler.layer_vel(k) - v))
+            x, fs = sf.read(ROOT / "refs" / "salamander" / "Samples" / f"{NAMES[m]}v{k}.flac", dtype="float64")
         if fs != FS:
             raise ValueError(f"{fs} Hz の録音は読まない(48 kHz だけ)")
         x = x[max(0, ruler.onset(ruler._mono(x), fs) - int(0.002 * fs)):]
