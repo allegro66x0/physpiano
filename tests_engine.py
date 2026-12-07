@@ -389,7 +389,7 @@ def test_tone():
     y0, p0 = render.render_offline(compile_project(d, fs), fs, cache)
     d1 = copy.deepcopy(d)
     d1["instrument"]["tone"] = {"hammer_mass": 1.0, "damper_t60": 0.25, "sustain": 1.0, "strike": 1.0, "inharm": 1.0,
-                                "nonlinear": "soft"}   # 既定の値と、まだ読まない項目
+                                "x_future": "soft"}   # 既定の値と、知らない項目
     y1, p1 = render.render_offline(compile_project(d1, fs), fs, render.StringCache())
     assert np.array_equal(y0, y1)
     for name, v in (("hammer_mass", 1.6), ("damper_t60", 0.8), ("sustain", 0.7), ("prompt", 0.3), ("strike", 1.2),
@@ -446,6 +446,57 @@ def _tone_long(d, fs):
     db2.render(523.25, 70, 0.0)
     assert not np.array_equal(x110, db2.note_force(110.0, 70, 0.0))
     assert np.array_equal(x523, db2.note_force(523.25, 70, 0.0))
+
+
+def test_tone_versions_read():
+    """instrument.tone の音色の版(version)・弦の非線形(nonlinear)・響板の版(board)を読む。省けば None(鳴らすときの
+    エンジンの既定)。知らない値・型が違えば、ほかの項目と同じ invalid_project(path 付き)。"""
+    import strings
+    from engine.project import tone_kwargs, tone_nonlinear, tone_value, tone_version
+    d = load("project_min.json")
+    cp = compile_project(d)
+    assert tone_version(cp.tone) is None and tone_value(cp.tone, "nonlinear") is None and cp.board is None
+    assert tone_kwargs(cp.tone) == {} and tone_nonlinear(cp.tone) == "default"
+    d2 = copy.deepcopy(d)
+    d2["instrument"]["tone"] = {"version": 5, "nonlinear": "soft", "board": "v4"}
+    cp2 = compile_project(d2)
+    assert tone_version(cp2.tone) == 5 and tone_value(cp2.tone, "nonlinear") == "soft" and cp2.board == "v4"
+    assert tone_kwargs(cp2.tone) == {"tone": 5} and tone_nonlinear(cp2.tone) == "soft"
+    d2["instrument"]["tone"]["version"] = 4.0   # JSON の 4.0 も整数(スキーマの integer と同じ)
+    assert tone_version(compile_project(d2).tone) == 4
+    # 縦振動の倍率(long)は、選んだ非線形の縦の重みにかける。縦振動を解かない非線形(off・tension)ならそのまま
+    for nl, g, want in (("soft", 2.0, strings.LONG_GAIN_SOFT * 2.0), ("both", 0.5, 0.5)):
+        cfg = tone_nonlinear(compile_project(dict(d, instrument={**d["instrument"], "tone": {"nonlinear": nl, "long": g}})).tone)
+        assert cfg.longitudinal and cfg.long_gain == want, (nl, cfg)
+        assert cfg.long_fade == strings.nonlinear_config(nl).long_fade
+    for nl in ("off", "tension"):
+        t = compile_project(dict(d, instrument={**d["instrument"], "tone": {"nonlinear": nl, "long": 3.0}})).tone
+        assert tone_nonlinear(t) == nl
+    # 知らない値・型が違う
+    for name, v in (("version", 7), ("version", 0), ("version", "6"), ("version", 5.5), ("version", None), ("version", True),
+                    ("nonlinear", "default"), ("nonlinear", "physical2"), ("nonlinear", False), ("nonlinear", None),
+                    ("board", "v9"), ("board", "V8"), ("board", 8)):
+        dd = copy.deepcopy(d)
+        dd["instrument"]["tone"] = {name: v}
+        expect_error(dd, "invalid_project", f"/instrument/tone/{name}")
+    # スキーマの選択肢はエンジンが鳴らせるもの(画面の選択肢 editor/src/model/instrument.ts の CHOICES と同じ。
+    # 同じことは editor の instrument.test.ts が確かめる)
+    import body
+    import params
+    from engine.project import schema
+    props = schema()["properties"]["instrument"]["properties"]["tone"]["properties"]
+    assert set(props["version"]["enum"]) <= set(params.TONE_PRESETS)
+    assert set(props["board"]["enum"]) <= set(body.BOARDS)
+    for nl in props["nonlinear"]["enum"]:
+        strings.nonlinear_config(nl)   # 知らない名前なら ValueError
+    # ストレッチ調律は選んだ版で計算する(版で弦の硬さ B が変わる)
+    d3 = copy.deepcopy(d)
+    d3["instrument"]["stretch"] = 1.0
+    a = compile_project(d3).tuning
+    d3["instrument"]["tone"] = {"version": 5}
+    b = compile_project(d3).tuning
+    assert a.stretch.tone is None and b.stretch.tone == 5
+    assert a.hz(21) != b.hz(21) and b.hz(69) == 440.0
 
 
 def test_calibration():
