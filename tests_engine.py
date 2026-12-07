@@ -542,10 +542,11 @@ def _sounds(d, fs=44100):
     r = render.Renderer(fs)
     try:
         a = r.audition_final(cp, 40, 0.0, 90, 0.4)
+        a2 = r.audition_final(cp, 81, 0.0, 70, 0.4)   # アクションの音は A3 より上だけ
         b = r.audition_audio(cp, 64, 0.0, 70, 0.4)
     finally:
         r.close()
-    return {"offline": y, "final": a, "draft": b, "keys": np.array([k["f0"] for k in cp.keys])}
+    return {"offline": y, "final": a, "final_hi": a2, "draft": b, "keys": np.array([k["f0"] for k in cp.keys])}
 
 
 def _same_sounds(a, b):
@@ -553,13 +554,14 @@ def _same_sounds(a, b):
 
 
 def test_tone_versions_sound():
-    """音色の版・弦の非線形を選んで鳴らす(今の既定で)。
+    """音色の版・弦の非線形・響板の版を選んで鳴らす(今の既定で)。
     (1) 省くのと今の既定を明示するのは、書き出し・試聴・下書き・音律がビット単位で同じ
-    (2) 選ぶと音が変わり、エンジンの既定(params.TONE_VERSION・strings.NONLINEAR)をその値にして省いたときと
-        ビット単位で同じ(弾いた弦・ダンパーが降りないときの長さ・共鳴弦・ストレッチ調律・下書きのどれもが選んだ値を使う)
-    (3) 変えると弦を全部計算し直す(change_time が 0、つまみだけではない)"""
+    (2) 選ぶと音が変わり、エンジンの既定(params.TONE_VERSION・strings.NONLINEAR・body.BOARD)をその値にして省いたときと
+        ビット単位で同じ(弾いた弦・ダンパーが降りないときの長さ・共鳴弦・ストレッチ調律・下書き・駒の結合・アクションの音・
+        鍵の底と離鍵の音・1 音ずつの補正・響板の IR のどれもが選んだ値を使う)
+    (3) 音色の版・非線形を変えると弦を全部計算し直す(change_time が 0、つまみだけではない)。響板の版だけならつまみと同じ"""
     with legacy_defaults.current():
-        _tone_versions_sound(["version", "nonlinear"], {"version": 5, "nonlinear": "soft"})
+        _tone_versions_sound(["version", "nonlinear", "board"], {"version": 5, "nonlinear": "soft", "board": "v3"})
 
 
 def _tone_versions_sound(names, picks, fs=44100):
@@ -595,9 +597,60 @@ def _tone_versions_sound(names, picks, fs=44100):
 
 
 def test_tone_versions_pinned():
-    """以前の既定(版 1・非線形なし)のまま、それを明示しても同じ音(省いたときの既定は鳴らすときのエンジンの既定)。"""
+    """以前の既定(版 1・非線形なし・響板 v1)のまま、それを明示しても同じ音(省いたときの既定は鳴らすときのエンジンの既定)。"""
     d = _versions_song()
-    assert not _same_sounds(_sounds(d), _sounds(_with_tone(d, version=1, nonlinear="off")))
+    assert not _same_sounds(_sounds(d), _sounds(_with_tone(d, version=1, nonlinear="off", board="v1")))
+
+
+def test_board_change_room_only():
+    """響板の版を変えたら、響板・部屋の段だけ計算し直す(弦も共鳴弦も計算し直さない。画面の ROOM_ONLY と同じ)。
+    本番は、いちから計算した音とビット単位で同じ。音符やほかのつまみと一緒に変えたら全部(つまみだけの扱いにしない)。
+    変わった音符の先触れの長さは、選んだ響板の版で決める。"""
+    with legacy_defaults.current():
+        _board_change()
+
+
+def _board_change(fs=44100):
+    import body
+    d = _versions_song()
+    cp1 = compile_project(d, fs)
+    cp2 = compile_project(_with_tone(d, board="v4"), fs)
+    assert render.change_time(cp1, cp2) == (0.0, True)
+    d3 = _with_tone(d, board="v4")
+    d3["notes"] = copy.deepcopy(d3["notes"])
+    d3["notes"][4]["vel"] = 30
+    assert render.change_time(cp1, compile_project(d3, fs)) == (0.0, False)
+    # 部屋のつまみと音符を一緒に変えても全部(以前は音符の時刻を返し、それより前を古い部屋の本番のまま final にしていた)
+    d4 = copy.deepcopy(d)
+    d4["instrument"]["room"]["wet"] = 0.6
+    d4["notes"][4]["vel"] = 30
+    assert render.change_time(cp1, compile_project(d4, fs)) == (0.0, False)
+    # 先触れ: 今の既定(v8)は鍵の底の音・アクションの音が打鍵より前から鳴るので前にずらす。v3 にはないので音符の時刻のまま
+    d5 = copy.deepcopy(d)
+    d5["notes"][4]["vel"] = 30
+    t_note = compile_project(d5, fs).notes[4].t
+    t8, _ = render.change_time(cp1, compile_project(d5, fs))
+    assert abs(t8 - (t_note - body.max_pre_s())) < 1e-12 and body.max_pre_s() > 0, (t8, t_note)
+    t3, knobs = render.change_time(compile_project(_with_tone(d, board="v3"), fs), compile_project(_with_tone(d5, board="v3"), fs))
+    assert body.max_pre_s("v3") == 0.0 and t3 == t_note and not knobs, (t3, t_note)
+    # Renderer: 響板の版だけ変える → 弦は計算し直さず、共鳴弦の段も使い回す。本番はいちから計算したものと同じ
+    r = render.Renderer(fs)
+    try:
+        for rev, cp in ((1, cp1), (2, cp2)):
+            r.submit(rev, cp)
+            t0 = time.time()
+            while (r.final is None or r.final[0] != rev) and time.time() - t0 < 120:
+                time.sleep(0.05)
+            assert r.final[0] == rev
+            if rev == 1:
+                renders = r.cache.renders
+        assert r.cache.renders == renders, (r.cache.renders, renders)
+        assert any(rv == 2 and k == "body" for rv, k, _ in r.timings), r.timings   # 共鳴弦の段を使い回した
+        y_inc = np.asarray(r.final[1])
+    finally:
+        r.close()
+    y_fresh, _ = render.render_offline(cp2, fs)
+    assert np.array_equal(y_inc, y_fresh), float(np.max(np.abs(y_inc - y_fresh)))
 
 
 def test_calibration():
