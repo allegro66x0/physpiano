@@ -411,9 +411,21 @@ class LinkMixin:
                     except Exception:  # noqa: BLE001
                         self.player = None
                 if self.project is not None:
-                    cp = await loop.run_in_executor(None, compile_checked, self.project, self.fs)
-                    self.cp = cp
-                    self.renderer.submit(self.rev, cp)
+                    try:
+                        cp = await loop.run_in_executor(None, compile_checked, self.project, self.fs)
+                    except Exception as e:  # noqa: BLE001
+                        # この fs では計算できない。古い fs の Compiled は残さない(以前は残したまま新しい Renderer に
+                        # 何も頼まず、音が出ないうえに書き出しが本番を永遠に待った)。cp がなければ書き出し・再生は
+                        # 「プロジェクトがまだない」になり、次の project.set で計算し直す。画面には理由を送る
+                        traceback.print_exc()
+                        self.cp = None
+                        err = e.to_msg(rev=self.rev) if isinstance(e, ProjectError) else {
+                            "type": "error", "code": "internal", "rev": self.rev,
+                            "message": f"サンプルレート {self.fs} Hz で計算し直せない: {type(e).__name__}: {e}"}
+                        await self._send(self._ready_ws(), err)
+                    else:
+                        self.cp = cp
+                        self.renderer.submit(self.rev, cp)
             print(f"  DAW のサンプルレート {self.fs} Hz で計算し直す")
         finally:
             self._switching = False

@@ -117,8 +117,9 @@ class Engine(LinkMixin):
         """今の fs の Renderer。on_buffer にはどの Renderer からかを付ける(サンプルレートを切り替えたあと、
         閉じる途中の古い Renderer が出したバッファを新しい再生・共有バッファに入れないため)"""
         from .render import Renderer
-        r = Renderer(self.fs, on_error=self._on_render_error, string_cache_bytes=self.string_cache_bytes)
+        r = Renderer(self.fs, string_cache_bytes=self.string_cache_bytes)
         r.on_buffer = lambda buf, rev: self._on_buffer(buf, rev, r)
+        r.on_error = lambda msg: self._on_render_error(msg, r)
         return r
 
     # --- 計算のスレッドから -------------------------------------------------------
@@ -129,7 +130,11 @@ class Engine(LinkMixin):
             self.player.set_buffer(buf)
         self._link_publish(buf, rev, r)   # Link がつながっていれば共有バッファにも
 
-    def _on_render_error(self, msg):
+    def _on_render_error(self, msg, r=None):
+        if r is not None and r is not self.renderer:
+            # 閉じる途中の古い Renderer(サンプルレートを切り替えた)の失敗は、今の音とは関係ないので画面には送らない
+            print(f"physpiano engine: 作り直す前の Renderer の失敗(画面には送らない): {msg.get('message')}", file=sys.stderr)
+            return
         if self.loop is not None:
             self.loop.call_soon_threadsafe(lambda: self._spawn(self._send_all(msg), "render_error を送る"))
 

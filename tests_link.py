@@ -637,6 +637,63 @@ async def _test_fs_switch_during_set():
         await eng.stop()
 
 
+def test_fs_switch_old_renderer_and_failure():
+    """サンプルレートを切り替えたあと、閉じる途中の古い Renderer の失敗(render_error)は画面に送らない。
+    切り替えた fs で compile できなければ、画面に理由を送り、古い fs の Compiled を残さない(書き出しは待ち続けずに
+    export.error)。以前は古い Renderer の失敗が今の版の render_error として届き、compile の失敗では Compiled が古いまま
+    新しい Renderer に何も頼まず、書き出しが本番を永遠に待った"""
+    asyncio.run(_test_fs_switch_failures())
+
+
+async def _test_fs_switch_failures():
+    import aiohttp
+    from engine import linkapi
+    from engine.project import ProjectError
+    from engine.server import Engine
+    tmp = Path(tempfile.mkdtemp(prefix="physpiano_link_"))
+    os.environ["PHYSPIANO_HOME"] = str(tmp / "physpiano")
+    eng = Engine(audio=False, port=0, export_dir=tmp / "exports", static_dir=tmp / "nodist")
+    await eng.start()
+    real = linkapi.compile_project
+    try:
+        base = f"http://127.0.0.1:{eng.port}"
+        async with aiohttp.ClientSession() as s:
+            ws = await s.ws_connect(f"{base}/ws?token={eng.token}", headers={"Origin": base})
+            c = _Client(ws)
+            await c.send(type="hello", client="editor", protocol=1, project_id=None)
+            await c.recv_until(lambda m: m["type"] == "hello.ok")
+            await c.send(type="project.set", rev=1, project=small_project())
+            await c.recv_until(lambda m: m["type"] == "status" and m["rev"] == 1)
+            fs0 = eng.fs
+            fs1 = 48000 if fs0 != 48000 else 44100
+            old = eng.renderer
+            eng._switching = True
+            await eng._switch_fs(fs1)
+            n0 = len(c.got)
+            old.on_error({"type": "error", "code": "render_error", "message": "古い Renderer の失敗", "rev": 1})
+            eng.renderer.on_error({"type": "error", "code": "render_error", "message": "今の Renderer の失敗", "rev": 1})
+            m = await c.recv_until(lambda m: m["type"] == "error")
+            assert m["message"] == "今の Renderer の失敗", m
+            assert not any(x.get("message") == "古い Renderer の失敗" for x in c.got[n0:])
+            # 次の切り替えでは compile できない
+            def fail(doc, fs):
+                if fs == fs0:
+                    raise ProjectError("tuning_error", "この fs では作れないつもり", "/tuning")
+                return real(doc, fs)
+            linkapi.compile_project = fail
+            eng._switching = True
+            await eng._switch_fs(fs0)
+            m = await c.recv_until(lambda m: m["type"] == "error" and m.get("path") == "/tuning", timeout=10)
+            assert eng.fs == fs0 and eng.cp is None
+            await c.send(type="export", req="x", start_beat=0.0, end_beat=4.0)
+            m = await c.recv_until(lambda m: m["type"] in ("export.error", "export.done"), timeout=10)
+            assert m["type"] == "export.error", m
+            await ws.close()
+    finally:
+        linkapi.compile_project = real
+        await eng.stop()
+
+
 def test_reattach_keeps_stale_marks():
     """同じ id で中身の違うプロジェクトで attach し直したとき(DAW の元に戻す・保存した版を開き直す)、新しい版の音が
     出るまで、前の版の音は本番(2)ではなく古い本番(3)のまま。以前は attach の最初の書き込みが、mark_stale_from で
