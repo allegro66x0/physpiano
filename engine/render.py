@@ -387,7 +387,7 @@ class Mixed(NamedTuple):
 
 def _audio_forces(cp: Compiled, plan: Plan, cache: StringCache, raw=True):
     """キャッシュの弦 → (F_raw(raw=False なら None), F_audio, N)。F_audio・N は響板の版(cp.board)で作る。"""
-    from body import add_action_force, add_action_noise, add_release_force, bridge_coupling
+    from body import add_note_parts, bridge_coupling
     fs, n, board = plan.fs, plan.n, cp.board
     F_raw = np.zeros(n) if raw else None
     F_audio = np.zeros(n)
@@ -401,9 +401,8 @@ def _audio_forces(cp: Compiled, plan: Plan, cache: StringCache, raw=True):
         if raw:
             F_raw[jb.i0:jb.i0 + m] += x[:m]
         F_audio[jb.i0:jb.i0 + m] += bridge_coupling(x, jb.f0r, fs=fs, board=board)[:m]
-        add_action_force(F_audio, jb.i0, jb.f0r, jb.cn.speed, fs, board)   # 響板 v4: アクションの音(響板を通す分)
-        add_action_noise(N, jb.i0, jb.f0r, jb.cn.speed, fs, board)   # 〃(響板を通さず左右に広がる分)
-        add_release_force(F_audio, jb.i0 + max(1, int(round(jb.cn.dur * fs))), jb.f0r, fs, board)   # 離鍵の音
+        # 響板 v4 から: アクションの音(響板を通す分・通さず左右に広がる分)・鍵の底の音・離鍵の音
+        add_note_parts(F_audio, N, jb.i0, jb.i0 + max(1, int(round(jb.cn.dur * fs))), jb.f0r, jb.cn.speed, fs, board)
     return F_raw, F_audio, N
 
 
@@ -808,7 +807,7 @@ class Renderer:
 
     def _draft_mix(self, cp: Compiled, plan: Plan):
         import perform
-        from body import add_action_force, add_action_noise, add_release_force
+        from body import add_note_parts
         F = np.zeros(plan.n)
         N = np.zeros((plan.n, 2))
         board = cp.board
@@ -819,9 +818,8 @@ class Renderer:
             x = bend_warp(x, jb.i0, cp.bend, self.fs)
             m = min(len(x), plan.n - jb.i0)
             F[jb.i0:jb.i0 + m] += x[:m]
-            add_action_force(F, jb.i0, jb.f0r, jb.cn.speed, self.fs, board)   # 本番と同じアクションの音
-            add_action_noise(N, jb.i0, jb.f0r, jb.cn.speed, self.fs, board)
-            add_release_force(F, jb.i0 + max(1, int(round(jb.cn.dur * self.fs))), jb.f0r, self.fs, board)
+            # 本番と同じアクションの音・鍵の底の音・離鍵の音
+            add_note_parts(F, N, jb.i0, jb.i0 + max(1, int(round(jb.cn.dur * self.fs))), jb.f0r, jb.cn.speed, self.fs, board)
         y = perform.body_part(F, np.zeros(plan.n), self.fs, N=N, tail=True, **body_kw(cp))
         return (y * (CAL_GAIN * 10 ** (cp.gain_db / 20))).astype(np.float32)
 
@@ -862,20 +860,15 @@ class Renderer:
             self.cache.renders += 1
         if gen != self._aud_gen:
             return None   # もっと新しい試聴が来た
-        from body import (action_force, action_noise, add_action_force, add_action_noise, add_release_force,
-                          bridge_coupling, key_force)
+        from body import add_note_parts, bridge_coupling, note_pre
         board = cp.board if cp is not None else None   # 響板の版(None = body.BOARD)
         F = bridge_coupling(x.astype(np.float64), f0r, fs=fs, board=board)
-        pres = [a[0] for a in (action_noise(f0r, cn.speed, fs, board), action_force(f0r, cn.speed, fs, board),
-                               key_force(f0r, cn.speed, fs, board)) if a is not None]
+        pre = note_pre(f0r, cn.speed, fs, board)
         N = None
-        if pres:   # 先触れのぶん前を空ける
-            pre = max(pres)
+        if pre is not None:   # 先触れのぶん前を空ける
             F = np.concatenate([np.zeros(pre), F])
             N = np.zeros((len(F), 2))
-            add_action_force(F, pre, f0r, cn.speed, fs, board)
-            add_action_noise(N, pre, f0r, cn.speed, fs, board)
-            add_release_force(F, pre + int(max(0.02, len_s) * fs), f0r, fs, board)
+            add_note_parts(F, N, pre, pre + int(max(0.02, len_s) * fs), f0r, cn.speed, fs, board)
         kw = body_kw(cp) if cp is not None else {}
         gain = CAL_GAIN * 10 ** ((cp.gain_db if cp is not None else 0.0) / 20)
         y = perform.body_part(F, np.zeros(len(F)), fs, N=N, tail=True, **kw)

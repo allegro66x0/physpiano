@@ -1080,6 +1080,24 @@ def add_action_noise(N, i0, f0, speed, fs=FS, board=None):
         N[lo:hi] += y[lo - a:hi - a]
 
 
+def add_note_parts(F, N, i0, i_off, f0, speed, fs=FS, board=None):
+    """1 音ぶんの、弦の力のほかの部品を足す。書き出し・下書き・試聴(engine/render.py)と perform で同じものを同じ順に足す。
+      F(駒の力の合計): 打鍵のサンプル i0 にアクションの音の響板を通す分と鍵の底の音、鍵を離したサンプル i_off に離鍵の音
+      N(響板を通さないステレオの合計 (n, 2)): 打鍵のサンプル i0 にアクションのノイズ
+    先触れは i0 より前から。範囲の外は切る。音の部品を足すときは、ここと note_pre・max_pre_s に足す。"""
+    add_action_force(F, i0, f0, speed, fs, board)
+    add_action_noise(N, i0, f0, speed, fs, board)
+    add_release_force(F, i_off, f0, fs, board)
+
+
+def note_pre(f0, speed, fs=FS, board=None):
+    """1 音ぶんの部品(add_note_parts)の、打鍵より前から鳴るサンプル数のいちばん長いもの。打鍵の前から鳴る部品がその音・
+    響板の版になければ None(試聴で前を空けるのに使う。響板の版全体の上限は max_pre_s)。"""
+    pres = [a[0] for a in (action_noise(f0, speed, fs, board), action_force(f0, speed, fs, board),
+                           key_force(f0, speed, fs, board)) if a is not None]
+    return max(pres) if pres else None
+
+
 def action_audio(N, fs=FS, wet=0.3, room_size=1.0, **_):
     """アクションのノイズ N(ステレオ、響板を通さない)に部屋の響きをかける(弦と同じ部屋。左右は別々に)。"""
     if N is None or not np.any(N):
