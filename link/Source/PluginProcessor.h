@@ -55,6 +55,10 @@ public:
 
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
+    void updateTrackProperties (const TrackProperties& properties) override;
+
+    /** DAW のトラック名(TAKE のファイル名に使う。分からなければ空) */
+    juce::String getTrackName() const;
 
     EngineClient& getClient() noexcept { return *client; }
     const LinkFlags& getFlags() const noexcept { return flags; }
@@ -62,6 +66,8 @@ public:
 
     /** 窓の大きさ(ソングに保存する。開き直しても同じ大きさで出す)。0 = まだ決めていない(画面に合わせる) */
     std::atomic<int> editorWidth { 0 }, editorHeight { 0 };
+    /** MUTED: 無音を出し、バウンスでも待たない(TAKE をトラックに置いたあと、二重に鳴らないように。§6.2)。ソングに保存する */
+    std::atomic<bool> muted { false };
 
 private:
     juce::String instanceId;
@@ -72,6 +78,8 @@ private:
     int scratchSize = 0;
     /** このバウンスで一度タイムアウトした(残りのブロックでは待たない)。オーディオのスレッドだけが読み書きする */
     bool bounceGaveUp = false;
+    mutable juce::CriticalSection trackLock;
+    juce::String trackName;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LinkProcessor)
 };

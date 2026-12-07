@@ -1,5 +1,6 @@
 // Link の窓。エンジンにつながったら、エンジンが配っているエディタ(editor/dist)を窓の中に出す(WebView2)。
-// 上の細い帯に状態(エンジン・サンプルレート・テンポのずれ)と「BROWSER」(ふつうのブラウザで開く)。
+// 上の細い帯に状態(エンジン・サンプルレート・テンポのずれ)、TAKE のチップ(DAW のトラックへドラッグで渡す。§6.2)、
+// LIVE / MUTED、「BROWSER」(ふつうのブラウザで開く)。
 // まだつながっていない間・WebView2 が使えないときは、状態の表と「START ENGINE」を出す。
 // 見た目はエディタと同じ(モノクロ + 赤 1 色、角ばった細い線、短い英語の大文字)。
 
@@ -11,6 +12,34 @@
 
 namespace physpiano
 {
+
+/** TAKE のチップ(docs/app_design.md §6.2)。EXPORT TAKE → 進み具合 → つかんで DAW のトラックへドラッグ(版が古ければ OLD) */
+class TakeChip : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit TakeChip (LinkProcessor& p) : proc (p) {}
+
+    /** 0.25 秒ごとに窓から: エンジンの状態と、テンポがずれている警告 */
+    void update (const EngineInfo& info, bool tempoWarn);
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+private:
+    bool isOld() const { return take.state == "done" && currentRev >= 0 && take.rev != currentRev; }
+    bool canDrag() const { return take.state == "done" && juce::File (take.path).existsAsFile(); }
+    void start();
+    void showMenu();
+
+    LinkProcessor& proc;
+    TakeInfo take;
+    juce::int64 currentRev = -1;
+    bool connected = false, tempoWarn = false;
+    double requestedMs = -1.0e9; // 押した時刻(エンジンの状態が変わるまで「TAKE …」と出す)
+    bool dragging = false;
+};
 
 class LinkEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -33,6 +62,9 @@ private:
     LinkProcessor& proc;
     juce::TextButton browserButton { "BROWSER" };
     juce::TextButton startButton { "START ENGINE" };
+    juce::TextButton muteButton { "LIVE" };
+    TakeChip takeChip { proc };
+    juce::TooltipWindow tooltips { this, 400 };
     std::unique_ptr<juce::LookAndFeel_V4> look;
     std::unique_ptr<juce::WebBrowserComponent> web;
     bool webAvailable = true;

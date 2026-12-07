@@ -335,6 +335,19 @@ void EngineClient::run()
                     now.pending = (int) v.getProperty ("pending", 0);
                     const auto eta = v.getProperty ("eta_s", juce::var());
                     now.etaS = eta.isVoid() ? -1.0 : (double) eta;
+                    const auto tk = v.getProperty ("take", juce::var());
+                    if (tk.isObject())
+                    {
+                        const auto num = [&tk] (const char* k, double d) { const auto x = tk.getProperty (k, juce::var()); return x.isVoid() ? d : (double) x; };
+                        now.take.state = tk.getProperty ("state", "idle").toString();
+                        now.take.fraction = num ("fraction", 0.0);
+                        now.take.path = tk.getProperty ("path", juce::var()).isString() ? tk.getProperty ("path", "").toString() : juce::String();
+                        now.take.rev = (juce::int64) num ("rev", -1.0);
+                        now.take.bar = (int) num ("bar", 0.0);
+                        now.take.frames = (juce::int64) num ("frames", 0.0);
+                        now.take.sampleRate = (int) num ("sample_rate", 0.0);
+                        now.take.error = tk.getProperty ("error", juce::var()).isString() ? tk.getProperty ("error", "").toString() : juce::String();
+                    }
                     if (! (bool) v.getProperty ("attached", true))
                     {
                         const juce::ScopedLock sl (lock);
@@ -451,6 +464,24 @@ void EngineClient::showEditor()
         return;
     // この Link が先に消えてもよいように、port と token を写して送る
     juce::Thread::launch ([p = port, t = token] { httpRequest (p, t, "POST", "/app/show", "{}", nullptr); });
+}
+
+void EngineClient::startTake (const juce::String& trackName)
+{
+    if (port == 0)
+        return;
+    auto* o = new juce::DynamicObject();
+    o->setProperty ("instance", instance);
+    if (trackName.isNotEmpty())
+        o->setProperty ("name", trackName);
+    const auto body = juce::JSON::toString (juce::var (o), true);
+    // showEditor と同じく、この Link が先に消えてもよいように写して送る。書いている途中(409)なら何もしない
+    juce::Thread::launch ([p = port, t = token, body]
+    {
+        int st = 0;
+        const auto res = httpRequest (p, t, "POST", "/link/take", body, &st);
+        log ("take -> HTTP " + juce::String (st) + " " + res.substring (0, 120));
+    });
 }
 
 void EngineClient::startEngine()
