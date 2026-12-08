@@ -32,6 +32,8 @@ from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
+import defaults as _defaults
+
 C4_HZ = 440.0 * 2 ** (-9 / 12)  # 261.6256 Hz
 
 
@@ -186,7 +188,7 @@ def equal_temperament(n=12, period_cents=1200.0, kbm: KeyMap | None = None) -> T
 
 # 既定のストレッチの強さ(render_midi の --stretch と、エディタの instrument.stretch を省いたとき)。
 # 2026-11-27 の聴き比べで「ストレッチ結構いい」→ 1(計算どおり)。0 にすると以前と同じ平均律そのまま
-DEFAULT_STRETCH = 1.0
+DEFAULT_STRETCH = _defaults.STRETCH   # 既定の値は defaults.py に書く。実行中に変えて試すときはこの名前に書く
 
 
 def stretched(tuning: Tuning, strength: float = 1.0, **kw) -> Tuning:
