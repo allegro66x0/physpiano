@@ -45,7 +45,10 @@ export interface ExportMsg {
   type: "export";
   req: string;
   start_beat: number;
-  end_beat: number;
+  /** take のときは省ける(曲の終わり + 余韻まで。§6.2) */
+  end_beat?: number;
+  /** "take": DAW のトラックに置く用(BWF の位置つき。Link の窓の上からドラッグで渡す。§6.2)。省くとふつうの wav */
+  kind?: "take";
 }
 
 export type EditorToEngine =
@@ -126,10 +129,25 @@ export interface ExportProgressMsg {
   req: string;
   fraction: number;
 }
+/** 最後の TAKE(§6.2)。エンジンが持ち、kind: "take" の export.done と Link の /link/status に付く */
+export interface TakeInfo {
+  state: "idle" | "rendering" | "done" | "error";
+  fraction?: number;
+  path?: string | null;
+  /** 書いた音のプロジェクトの版 */
+  rev?: number | null;
+  start_beat?: number | null;
+  start_s?: number | null;
+  frames?: number | null;
+  sample_rate?: number | null;
+  error?: string | null;
+}
+
 export interface ExportDoneMsg {
   type: "export.done";
   req: string;
   path: string;
+  take?: TakeInfo;
 }
 export interface ExportErrorMsg {
   type: "export.error";

@@ -14,6 +14,21 @@
 namespace physpiano
 {
 
+/** 最後の TAKE(DAW のトラックへ書き出した wav。docs/app_design.md §6.2)。/link/status の take */
+struct TakeInfo
+{
+    juce::String state { "idle" }; // idle・rendering・done・error
+    double fraction = 0.0;
+    juce::String path;
+    juce::int64 rev = -1;          // 書いた音のプロジェクトの版
+    int bar = 0;                   // 始まりの小節(1 から)
+    juce::int64 frames = 0;
+    int sampleRate = 0;
+    juce::String error;
+
+    double seconds() const { return sampleRate > 0 ? (double) frames / sampleRate : 0.0; }
+};
+
 struct EngineInfo
 {
     bool checking = true;       // まだ一度も調べ終わっていない(窓に "searching" と出す)
@@ -31,6 +46,7 @@ struct EngineInfo
     int pending = 0;
     double etaS = -1.0;
     juce::String error;
+    TakeInfo take;
     int port = 0;               // 画面(エディタ)の URL を作る用
     juce::String token;
 
@@ -63,6 +79,11 @@ public:
     /** 画面の窓を出す・エンジンを起動する(メッセージのスレッドから。待たない) */
     void showEditor();
     void startEngine();
+    /** TAKE を書き始めてもらう(POST /link/take。待たない)。trackName は DAW のトラック名(ファイル名に使う。空なら省く) */
+    void startTake (const juce::String& trackName);
+    /** この Link が実際に使われ始めた: エンジンがいなければ、delayMs 後から自動で起動してよい(オーディオのスレッドからは呼ばない)。
+     *  作っただけ(DAW がプラグインを調べるときなど)では起動しない */
+    void wantEngine (double delayMs = 0.0) noexcept;
 
     static juce::File appDataDir();
     /** %LOCALAPPDATA%\physpiano\link.log に 1 行書く(200 KB を超えたら作り直す)。どのスレッドからでもよい(オーディオ以外) */
@@ -93,6 +114,8 @@ private:
     juce::String stickyError;
     double stickyAt = 0.0;
     void setError (const juce::String& e);
+    /** この時刻(ミリ秒)を過ぎたら、エンジンがいないときに自動で起動してよい。wantEngine が呼ばれるまでは起動しない */
+    std::atomic<double> wantAtMs { 1.0e300 };
     /** 最後にエンジンを起動した時刻(ミリ秒)。起動し直しは 20 秒あける */
     std::atomic<double> lastStartMs { -1.0e9 };
     /** 起動したエンジンのプロセス(Windows の HANDLE)。生きている間は起動し直さない。終わったら終わり方を窓に出す */

@@ -42,6 +42,25 @@ export class History<T> {
     this.future = [];
   }
 
+  /**
+   * 操作の途中に、操作とは別の 1 回きりの変更を入れる(ドラッグの途中に数値欄を確定したときなど)。
+   * 操作の前に入れたものとして 1 段積み(操作の始めの値に f を当てる)、今の値にも f を当てる。操作の途中でなければ set と同じ
+   */
+  setOutside(f: (v: T) => T): void {
+    if (this.base === null) {
+      this.set(f(this.present));
+      return;
+    }
+    const b = f(this.base);
+    if (b !== this.base) {
+      this.past.push(this.base);
+      if (this.past.length > this.limit) this.past.shift();
+      this.future = [];
+      this.base = b;
+    }
+    this.present = f(this.present);
+  }
+
   /** 操作を取り消して始めの値に戻す */
   cancel(): void {
     if (this.base !== null) this.present = this.base;

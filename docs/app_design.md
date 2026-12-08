@@ -68,6 +68,8 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 ### 2.1 時間(拍)
 - **拍 = 4 分音符**(VST3 の ppq と同じ)。`bpm` は 4 分音符 / 分。拍は 0 始まりの実数。
 - `tempo` は `beat` の昇順。**最初の点は `beat: 0`**(なければエラー)。同じ `beat` が2つあれば後の点が勝つ。
+- DAW(Link)に渡せるテンポの点は 256 個まで(共有バッファのテンポ表の大きさ。§6.1)。越えてもエンジンは計算するが、DAW では
+  その先の位置がずれるので、画面に `error`(`invalid_project`、`path` は 257 個目の点)で知らせる(越えたときに 1 回。2026-12-05)。
 - 拍 → 秒: 区間ごとに一定のテンポで足し合わせる(`sec(b) = Σ 区間の拍 × 60 / bpm`)。秒 → サンプルは `floor(t × fs)`。
   画面とエンジンの両方が `docs/schema/examples/tempo_cases.json` の値でテストする。
 - `meter`: `bar` は 1 始まり。1 小節の拍の数 = `num × 4 / den`(6/8 なら 3 拍)。拍子は表示と吸着だけに使い、音には効かない。
@@ -107,6 +109,9 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 ### 2.5 そのほか
 - `instrument.voicing`: `[鍵, 値]` の折れ線(鍵の昇順、値 −1.5〜+1.5)。間は直線で補間、端より外は端の値。
 - `preparations`: `null` か `{"toml": 文字列}`(`prep_table.py` の書式。コメントも残す)。
+- **曲の長さは 10 分まで**(鳴る音符の終わりと、`sustain`・`sostenuto` の点のうちいちばん遅いもの。`engine/linkapi.py` の
+  `MAX_SONG_S`)。第1段階は変更のたびに全体を計算し直すので、メモリが長さに比例する(48 kHz で曲 1 秒あたり約 10 MB)。
+  越えたプロジェクトは `invalid_project`(いちばん遅い音符・点の `path`)で受けない(2026-12-05)。
 - `sample_rate` は**プロジェクトに入れない**(接続ごとの設定。§4 の `hello`・`link.host`)。
 - **画面は、知らない項目を消さずにそのまま保存する**(版が新しいエンジンが足した項目を壊さない)。
 - 正本の持ち主: **編集中は画面が正本**。DAW がソングを読み直した(Link の `setStateInformation`)ときだけ Link の版が勝ち、エンジンが画面に `project.load` を送る。
@@ -185,9 +190,9 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 | `view` | `start_beat`, `end_beat` | 画面に見えている範囲 |
 | `transport.play` | `beat` | スタンドアロン再生をその拍から(Link の DAW が再生中なら無視して `error: host_playing`) |
 | `transport.stop` | — | |
-| `audition` | `key`, `cents`, `vel`, `len_s`, `final?` | 1 音の試聴(下書きの音ですぐ鳴らす)。同じ鍵の前の試聴は切る。再生中でも混ぜて鳴らす。`final: true` なら下書きではなく、その鍵の本物の弦(仕込み・整音・調律の狂い・tone・音律込み。共鳴弦・ソフトペダルなし)をその場で計算して鳴らす(§8.12) |
-| `audition.stop` | — | 試聴を全部止める |
-| `export` | `req`, `start_beat`, `end_beat` | 本番の音が全部できるのを待って wav(32 bit float、正規化なし)を書く。場所はエンジンが決める |
+| `audition` | `key`, `cents`, `vel`, `len_s`, `final?` | 1 音の試聴(下書きの音ですぐ鳴らす)。同じ鍵の前の試聴は切る。再生中でも混ぜて鳴らす。`final: true` なら下書きではなく、その鍵の本物の弦(仕込み・整音・調律の狂い・tone・音律込み。共鳴弦・ソフトペダルなし)をその場で計算して鳴らす(§8.12)。計算はエンジンの試聴用のスレッドで 1 つずつ(final と下書きで別)して、その間も受信は止めない。順番を待つ間に要らなくなった試聴は計算しない。できたときに、同じ鍵の新しい試聴か `audition.stop` が来ていれば鳴らさない(`final` は別の鍵の新しい試聴でも鳴らさない) |
+| `audition.stop` | — | 試聴を全部止める(計算中の試聴も、できても鳴らさない) |
+| `export` | `req`, `start_beat`, `end_beat`, `kind?` | 本番の音が全部できるのを待って wav(32 bit float、正規化なし)を書く。場所はエンジンが決める。`kind: "take"` なら DAW のトラックに置く用(§6.2。`end_beat` を省くと曲の終わり + 余韻まで。TAKE を書いている途中なら `export.error`(`busy`)) |
 | `link.host` | `playing`, `ppq`, `bpm`, `sample_rate`, `offline` | Link → エンジン(再生中は 50 ms ごと) |
 | `link.need` | `start_s`, `end_s` | Link → エンジン(バウンス中に、この区間の本番の音が要る) |
 | `link.state` | `project` | Link → エンジン(DAW がソングを読み直した。この版が勝つ) |
@@ -204,7 +209,7 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 | `transport` | `beat`, `playing`, `engine_time`, `latency_s` | スタンドアロン再生の位置(20 Hz)。画面は `engine_time` と `latency_s` で位置をなめらかに動かす |
 | `host` | `bpm`, `ppq`, `playing`, `sample_rate` | DAW の状態(画面に出す。テンポがずれていたら警告) |
 | `buffer` | `path`, `generation`, `sample_rate`, `frames` | Link 向け。共有バッファの場所 |
-| `export.progress` / `export.done` / `export.error` | `req`, `fraction` / `req`, `path` / `req`, `code`, `message` | |
+| `export.progress` / `export.done` / `export.error` | `req`, `fraction` / `req`, `path` / `req`, `code`, `message` | `kind: "take"` の `export.done` には `take`(§6.2 の TAKE の情報)も付ける |
 | `error` | `code`, `message`, `rev?`, `req?`, `path?` | `path` はプロジェクトの JSON Pointer(例 `/notes/3/key`) |
 
 ### 4.3 `status` の意味
@@ -224,11 +229,12 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 
 ### 4.4 エラーのコード
 `bad_request`(形が違う)、`invalid_project`(`path` 付き)、`unsupported_format`、`tuning_error`、`prep_error`、
-`render_error`、`auth`、`replaced`、`host_playing`、`internal`。
+`render_error`、`auth`、`replaced`、`host_playing`、`busy`(TAKE を書いている途中。§6.2)、`internal`。
+`invalid_project` は、計算はするが DAW に正しく渡せないこと(テンポの点が 256 個を越えた。§2.1)を知らせるのにも使う。
 
 ## 5. 共有オーディオバッファ(エンジン → Link、第2段階)
 
-`%LOCALAPPDATA%\physpiano\buffers\<project-id>.<generation>.ppbuf` をメモリマップする(JUCE は `MemoryMappedFile`、Python は `mmap`)。
+`%LOCALAPPDATA%\physpiano\buffers\<エンジン>\<project-id>.<generation>.ppbuf` をメモリマップする(JUCE は `MemoryMappedFile`、Python は `mmap`)。
 大きさを変えるときは generation を増やした別のファイルを作る(Windows ではマップ中のファイルの大きさを変えられない)。古いものはあとで消す。
 
 | 位置 | 型 | 中身 |
@@ -258,6 +264,7 @@ v0.1 → v0.2: レビュー(20 件)を反映。正本の持ち主と `rev`、`pr
 - **サンプルレート**: DAW の値を `link.host` で送る。バッファの `sample_rate` と違う間は無音にして警告。
 - **保存**: エンジンから受けた最新の `project.saved` を、プラグインの状態として DAW のソングに保存する。
 - **起動**: ソングを開いたら、エンジンを画面なしで起動(なければ)して `link.state` を送る。エディタの窓は Link の「エディタを開く」ボタンで開く。
+  起動するのは Link が使われ始めてから(ソングから中身を読んだ・Link の窓を開いた・prepareToPlay から 2 秒たってもまだある)。DAW がプラグインを調べるために作って消すだけのときは起動しない。
 - DAW でトラックを複製して同じ `project_id` が2つになったら、エンジンが新しい id を振る。
 - 切り替え: 新しいバッファのマップはリアルタイムでないスレッドで作り、ポインタを atomic に差し替え、古いマップは使い終わってから外す。
 
@@ -270,7 +277,7 @@ JUCE には WebSocket がないので、Link とエンジンは **共有バッ�
 - 第1段階では **エンジン 1 つ = プロジェクト 1 つ = Link 1 つ**。2 つ目の Link は「使用中」と出す。
 
 ### 共有バッファのファイル(§5 の表を確定)
-`%LOCALAPPDATA%\physpianouffers\<project-id>.<generation>.ppbuf`。数はリトルエンディアン。
+`%LOCALAPPDATA%\physpiano\buffers\<エンジン>\<project-id>.<generation>.ppbuf`。数はリトルエンディアン。`<エンジン>` はエンジンのプロセスごとのフォルダ(下の「作ってみて決めたこと」)。Link はファイルの場所を HTTP の `buffer` で受け取る。
 
 | 位置 | 型 | 中身 | 書く側 |
 |---|---|---|---|
@@ -310,7 +317,11 @@ Link の状態(7168〜):
   DAW の sample_rate を見て、その周波数で計算し直す(新しい generation のファイル)。
 - 再生: Link は ppq をバッファのテンポ表で秒に、`floor(秒 × fs)` でサンプルに。ブロックの状態が 1〜3 なら音を読む(seqlock が
   合わなければそのブロックは無音)、0 なら無音。DAW の bpm がプロジェクトのテンポと違えば画面に警告。
-- バウンス(offline): 読むブロックが 2(本番)になるまで、need に区間を書いて待つ(最長 30 秒。過ぎたら下書きか無音で出して警告)。
+- バウンス(offline): 読むブロックが 2(本番)になるまで、need に区間を書いて待つ(最長 30 秒。過ぎたら下書きか無音で出して警告し、
+  そのバウンスの残りは待たない)。待つ間も 5 ms ごとにバッファを放して取り直す(新しい generation を読む。古い枠を握らない)。
+  バッファがない・サンプルレートが違うときも待つ。
+  エンジンは、その版の本番がそろったら、音のデータより後ろ(曲の終わりの先)と音符のない版のブロックも 2(無音の本番)にする
+  (2026-12-04。以前は空(0)のままで、曲の終わりの先までバウンスするとブロックごとに 30 秒待って止まった)。
 - エンジンは Link の playing が 1 の間、自分のスタンドアロン再生を止める(`transport.play` は `error: host_playing`)。
   画面には `host` メッセージ(§4.2)で DAW の再生位置を送り、画面はそれで再生位置を描く。
 
@@ -318,7 +329,8 @@ Link の状態(7168〜):
 | 要求 | 中身 | 返事 |
 |---|---|---|
 | `POST /link/attach` | `{instance, project}`(project は DAW のソングに保存してあったもの。なければ null) | `{project_id, rev, buffer, generation, engine_version}`。project があればそれに置き換え(Link の版が勝つ。画面には `project.load`)、null なら今のプロジェクト(なければ新しく作る) |
-| `GET /link/status?instance=` | | `{project_id, rev, buffer, generation, sample_rate, editor, pending, eta_s, attached}`。Link は 0.5 秒ごとに読み、buffer が変われば開き直す |
+| `GET /link/status?instance=` | | `{project_id, rev, buffer, generation, sample_rate, editor, pending, eta_s, attached, take}`。Link は 0.5 秒ごとに読み、buffer が変われば開き直す。`take` は §6.2 |
+| `POST /link/take` | `{instance, name?, start_beat?, end_beat?}` | `{}`。TAKE を書き始める(§6.2)。書いている途中なら 409 `{"error": "busy"}`。ほかの Link が attach していれば 409 `in_use`、形が違う・プロジェクトがなければ 400 `bad_request` |
 | `GET /link/project` | | `{rev, project}`(最新。Link は rev が変わったら取り直して、DAW に保存する中身として持っておく) |
 | `POST /link/detach` | `{instance}` | `{}` |
 | `POST /app/show` | | `{}`(エディタの窓を前に出す。窓がなければ開く) |
@@ -330,9 +342,16 @@ Link の状態(7168〜):
 
 ### 作ってみて決めたこと(2026-11-30)
 - ブロックの状態: ブロック全体が本番のときだけ 2。混ざっていれば 下書き 1 > 古い本番 3 > 空 0 の順(本番と空が混ざれば 3)。
-  エンジンは 64 ブロックずつ seq を奇数 → 音 → 状態 → 偶数の順で書く。
+  エンジンは 64 ブロックずつ seq を奇数 → 音 → 状態 → 偶数の順で書く。書くのはファイルにあるものと音か状態が違うブロックだけ
+  (テンポ表・ハッシュも違うときだけ)。変わらないブロックの seq は動かないので、再生中に書き直しても読んでいるところは途切れない
+  (2026-12-05。以前は毎回ファイル全体を書き、全部のブロックが奇数を通った)。
 - バッファは Link が attach してから作る。最初に 60 秒ぶん、足りなければ要る長さの 1.25 倍で次の generation。
   サンプルレートかプロジェクトの id が変わったときも新しいファイル。古いファイルは 3 秒後に外して消す(消せなければ 1 秒ごと、起動時にも)。
+- エンジンごとのフォルダ(2026-12-05): `buffers/<pid>-<乱数>/` に書き、`buffers/<pid>-<乱数>.lock` に排他ロック(Windows は
+  `msvcrt.locking`、Mac は `flock`)をエンジンが動いている間かけておく。起動したエンジンは、ロックの取れるフォルダ(終わった・
+  落ちたエンジンのもの)だけを片付ける。ファイルは新しい名前でだけ作る(切り詰めない)。以前はフォルダが 1 つで、エンジンが 2 つ
+  動くと 2 つ目が 1 つ目の使用中のファイルを消しにいき、同じ名前のファイルを開き直して切り詰めた(Mac ではマップしている DAW が
+  SIGBUS で落ちうる)。
 - heartbeat が 0.5 秒変わらなければ Link なし。generation を変えた直後は古いファイルの状態も読み、heartbeat の大きいほうを使う。
 - DAW のサンプルレートが 0.3 秒続けてエンジンの fs と違ったら、その fs で計算し直す(弦のキャッシュも新しい fs で一から)。
 - `host` は再生中 25 Hz、止まったら 1 回。画面は DAW の再生中、再生位置を `host` から描き(次が来るまでテンポで進める)、Space の再生は DAW に任せる。
@@ -353,8 +372,9 @@ Link の状態(7168〜):
   Link の HTTP のスレッドが attach している途中に来ることがあるので、受けた中身に版の番号を付け、attach が済んでも
   途中で新しい中身が来ていればもう一度 attach する。Link の記録は `%LOCALAPPDATA%\physpiano\link.log`(200 KB で作り直す)。
 - 確かめ方: `tools/fake_link.py`(Python の偽の Link)、`link/Tools/LinkHost`(本物の Link を読み込む小さいホスト。
-  `--save-state` / `--load-state` で DAW の保存・開き直しをまねる、`--offline` でバウンス)。`python tests_link.py`。
-- まだ: 試聴は Link からではなくエンジンの出力装置から鳴る(§6 の試聴用のリングはまだ)。バッファには毎回音を全部書く。
+  `--save-state` / `--load-state` で DAW の保存・開き直しをまねる、`--offline` でバウンス、`--block` でブロックの大きさ、
+  `--scan` で DAW がプラグインを調べるときのように作って消すだけ)。`python tests_link.py`。
+- まだ: 試聴は Link からではなくエンジンの出力装置から鳴る(§6 の試聴用のリングはまだ)。
 - Link の窓: エンジンにつながったら、エンジンが配るエディタを WebView2 で窓の中に出す(URL に `host=link`)。上に状態の帯と
   「BROWSER」(ふつうのブラウザで開く)。窓の大きさはソングに `"window": {w, h}`、初めては画面の作業領域の約 9 割。
   WebView2 の SDK は NuGet の `Microsoft.Web.WebView2` を `link/third_party/` に展開(git に入れない。ローダーは静的リンク)。
@@ -362,6 +382,62 @@ Link の状態(7168〜):
   ページ → `window.__JUCE__.backend.emitEvent` → Link が親の HWND に WM_KEYDOWN/WM_CHAR/WM_KEYUP(VK_SPACE)を PostMessage
   すれば Studio Pro は再生・停止した(フォーカスを動かして SendInput は効かなかった)。ただ VST3 にはプラグインから DAW の
   再生位置を動かす取り決めがないので、DAW は自分の位置から鳴り、エディタで選んだ位置と合わない。だから戻した。
+
+## 6.2 TAKE(DAW のトラックへ書き出す。2026-12-07)
+
+エディタか Link の窓から書き出しを始め、できた wav を **Link の窓の上の帯(JUCE。WebView の外)から OS のドラッグ&ドロップで**
+DAW のトラックへ渡す。調べたこと・先行例は Vault の「プラグインの使い勝手の先行例」。
+
+**範囲**: `start_beat`(省くと 0)〜 `end_beat`。`end_beat` を省くと、いちばん遅い音符・ペダルの終わり + 余韻
+(離鍵のあとの弦の長さ + 響板・部屋の IR の長さ)。エディタはループがオンならループの範囲を渡す。
+- `end_beat` を渡したときはそこで切る(鳴っている途中なら最後の 10 ms をフェード。ふつうの `export` と違って IR の長さは足さない。
+  ループの範囲どおりの長さにするため)。始まりはフェードしない(`start_beat` より前の音の続きもそのまま入る)。
+- 省いたとき: 余韻は `engine/render.py` の `release_len_s`(ダンパーが降りてから弦を計算する長さ)と `ir_len`。ペダルを踏んだまま
+  終わる音・ダンパーより長い音はダンパーが降りないので、弦を計算した長さ(−90 dB。`free_len_s`)のほうが長ければそこまで
+  (`engine/take.py` の `auto_end`)。`start_beat` がその終わりより後なら `bad_request`。
+
+**エンジン**
+- 本番の音が全部そろってから書く(`export` と同じ待ち方。`engine/server.py` の `_await_final`)。待つ間にプロジェクトが変わったら
+  新しい版を待ち直し、そろった版の音を書く(書き始めてから来た版は次の TAKE で)。サンプルレートは今のエンジンの値(Link が
+  つながっていれば DAW の値)。始めた画面が切れても最後まで書く(Link の窓から使える)。
+  形式は 32 bit float の wav に、BWF の `bext` チャンク(`TimeReference` = 始まりのサンプル位置。拍 0 = DAW の 1 小節目 = 0)。
+  soundfile は bext を書けないので RIFF を自分で書く: `fmt `(WAVE_FORMAT_IEEE_FLOAT、18 バイト)・`bext`(EBU Tech 3285 の
+  602 バイト。Version 1、Originator は `physpiano`、CodingHistory 付き)・`fact`・`data` の順。ふつうの wav として読める。
+- 置き場所: `<書類>/physpiano/takes/<project-id の頭 8 文字>/<name>_bar<小節>_r<rev>_<YYYYMMDD-HHMMSS>.wav`。
+  `name` は Link が渡したトラック名(ファイル名に使えない文字は `_`。省くと `physpiano`)。小節は `start_beat` のある小節(1 から)。
+  `.partial`(`<名前>.wav.partial`)に書いてから名前を変える。**上書きしない・消さない**(DAW は元の場所のファイルを参照するため)。
+  同じ名前があれば `-2` などを付ける。書いている途中で失敗したら、自分の `.partial` だけ消す。`<書類>/physpiano/takes` は
+  ふつうの `export` の `exports` の隣。
+- 同時に書く TAKE は 1 つ。最後の TAKE の情報をエンジンが持つ:
+  `take = {state: "idle" | "rendering" | "done" | "error", fraction, path, rev, bar, start_beat, start_s, frames, sample_rate, error}`
+  (`rev` は書いた音のプロジェクトの版。`bar` は `start_beat` のある小節(1 から。ファイル名の `bar<小節>` と同じ。Link は拍子を
+  知らないので、チップの「BAR 1」にこれを使う)。`start_s` は始まりのサンプル位置 / `sample_rate`(= `TimeReference` / `sample_rate`)。
+  `frames` は wav の長さ)。`GET /link/status` と、`kind: "take"` の `export.done` に付ける。書いたことがなければ `state: "idle"`・
+  `fraction: 0` で、ほかは null。書き始めたら `rendering`(`start_beat` だけ入る)、できたら `done`(全部入る。`fraction: 1`)、
+  失敗したら `error`(`error` に理由。`path` などは null)。例:
+  `{"state": "done", "fraction": 1.0, "path": "C:\\Users\\…\\physpiano\\takes\\1a2b3c4d\\Piano_bar1_r12_20261207-153000.wav",
+  "rev": 12, "bar": 1, "start_beat": 0.0, "start_s": 0.0, "frames": 441000, "sample_rate": 44100, "error": null}`
+- 画面からの `export`(`kind: "take"`)と Link からの `POST /link/take` は同じ仕事。どちらから始めても、画面には `export.progress` /
+  `export.done` / `export.error` を送る(Link から始めたときの `req` は `"link-take-<番号>"`)。
+
+**Link の帯**
+- チップを 1 つ置く。状態:
+  1. `idle`・`error`: 「EXPORT TAKE」のボタン(押すと `POST /link/take`。トラック名を `name` に)。`error` なら赤く、理由はツールチップ
+  2. `rendering`: 「TAKE 43%」
+  3. `done`: 「⇲ TAKE r123 · BAR 1 · 3:12」。つかんで 4 px 動いたら、`path` のファイルを OS のドラッグ&ドロップで出す
+     (`juce::DragAndDropContainer::performExternalDragDropOfFiles`)
+  4. `done` で、今の `rev` と TAKE の `rev` が違う: 同じ表示に「OLD」を付ける(ドラッグはできる。押すと書き直す)
+- 右クリック: Explorer(Finder)で開く・パスをコピー・書き直す。
+- テンポがずれている警告が出ている間は、チップに赤い点(書き出した音は秒で固定されるため)。
+- **LIVE / MUTED の切り替え**: TAKE をトラックに置いたあと、Link の出力と二重に鳴らないように。MUTED なら Link は無音を出し、
+  バウンスでも待たない。DAW のソングに保存する(`"muted": true`)。
+
+**エディタ**
+- FILE ▸ Export take(Ctrl+Shift+E)。`export` に `kind: "take"` を付けて送る(ループがオンならその範囲、オフなら `start_beat: 0` で
+  `end_beat` を省く)。できたら、Link の中なら「Link の窓の上の TAKE を DAW のトラックへドラッグ」と知らせ、ブラウザでは場所を知らせる。
+
+**まだ**: 24 bit の選択、4 GB を越える wav(RF64。192 kHz のステレオで約 46 分。今は書く前に断る)、
+Studio Pro で確かめること(落とした位置・BWF の位置で戻せるか・Alt で差し替え・192 kHz で 5 分の大きいファイル)。
 
 ## 7. 画面(第1段階で作る範囲)
 
@@ -509,17 +585,29 @@ Link の状態(7168〜):
 - 数値は細い線のスライダー、選ぶものは選択肢。既定から変えた項目には赤い点を付け、押すと既定に戻る。
 
 ### データ
-ハンマーの重さ・ダンパーの速さと「詳細」の弦の値は `instrument.tone` にまとめる(`docs/schema/` に入れた。エンジンは読む)。
-省いた項目はエンジンの既定。共鳴弦には効かない。
+ハンマーの重さ・ダンパーの速さと「詳細」の弦の値・版は `instrument.tone` にまとめる(`docs/schema/` に入れた。エンジンは読む)。
+省いた項目はエンジンの既定。つまみは共鳴弦には効かない(音色の版は効く)。
 ```jsonc
 "tone": {"hammer_mass": 1.0, "damper_t60": 0.25, "sustain": 1.0, "prompt": 0.6, "strike": 1.0, "inharm": 1.0,
-         "long": 1.0, "mid_felt": 0.6}
+         "long": 1.0, "mid_felt": 0.6, "version": 6, "nonlinear": "physical3", "board": "v8"}
 ```
-- 弦の非線形・音色の版・響板の版(`nonlinear`・`version`・`board`)はエンジン全体で1つの設定(モジュールの定数)なので、
-  まだプロジェクトごとには変えられない。画面は送ってよい(エンジンは知らない項目として読み飛ばす)。
-- `long` は縦振動(ファントム倍音)の強さの倍率で、既定の弦の非線形の縦の重みにかける。音域の弱め方(A4 から上はなし)は
-  そのままなので、A4 より下だけに効く。0 で縦振動なし。
+- **版の 3 つ**(2026-12-07 からエンジンがプロジェクトごとに読む。それまではエンジン全体の設定だけで、読み飛ばしていた):
+  | 項目 | 値 | 省いたとき | かかるところ |
+  |---|---|---|---|
+  | `version`(音色の版) | 1〜6 の整数 | `params.TONE_VERSION`(エンジン 0.4.0 は 6) | 弾いた弦・ダンパーが降りないときの長さ・共鳴弦・ストレッチ調律(版で弦の硬さ B が変わる)・下書き |
+  | `nonlinear`(弦の非線形) | `physical3`・`physical`・`soft`・`off`・`tension`・`long`・`both` | `strings.NONLINEAR`(physical3) | 弾いた弦・下書き。`long` の倍率はこれの縦の重みにかける |
+  | `board`(響板の版) | `v8`・`v4`・`v3`・`v2`・`v1` | `body.BOARD`(v8) | 響板・部屋の IR・駒の結合・アクションの音・鍵の底と離鍵の音・1 音ずつの補正(弦にはかからない) |
+  - 知らない値・型が違うときは、ほかの項目と同じ `invalid_project`(`path` は `/instrument/tone/version` など)。選択肢は画面の
+    `CHOICES`(`editor/src/model/instrument.ts`)とスキーマの `enum` で同じにしておく(エディタのテストが確かめる)。
+  - **省いたプロジェクトは、いつもその時点のエンジンの既定で鳴らす**(ユーザーの決定)。既定の版を上げたら、版を書いていない
+    曲の音もストレッチ調律も変わってよい。画面は既定を選ぶと項目を消す(書かない)ので、ふつうに作った曲は版を書かない。
+    昔の音で残したい曲だけ、版を選んで書く。既定と同じ値を書いたときの音は、省いたときとビット単位で同じ。
+  - 変えたときの計算し直し: 音色の版・弦の非線形は全部の音の弦(つまみの弦の値と同じ)。響板の版は部屋のつまみと同じで、
+    響板・部屋の段だけ(弦も共鳴弦も計算し直さない。駒の結合・アクションの音はキャッシュの弦から作り直す)。
+- `long` は縦振動(ファントム倍音)の強さの倍率で、弦の非線形(`nonlinear`。省けばエンジンの既定)の縦の重みにかける。
+  音域の弱め方はそのままなので、physical3・physical・soft では A4 より下だけに効く。0 で縦振動なし。
 - `mid_felt` は中音域(A3〜D#5 で全量、G2・C6 に向けて 0)のフェルトの硬さの倍率(音色の版 6 の既定 0.6、1 でやわらかくしない)。
+  省くか 0.6 なら音色の版の値(版 5 まではやわらかくしない)。
 - 下書きは、ダンパーの速さだけ変えたときは作り直さない(離したあとの減衰を鳴らすときにかける)。
 
 ### 仕込み(プリペアド)
@@ -531,7 +619,7 @@ Link の状態(7168〜):
   いちばん近い鍵と同じ仕込みの鍵だけを選ぶ(物体は鍵に付くので、別の仕込みの鍵に移ると音色まで変わるため)。
 
 ### エンジンにつなぐ
-エンジンは `/mockups/instrument.html` を配る(port・token を URL に付けてリダイレクト)。そこから開くと WebSocket でつながり、
+エンジンは `/mockups/instrument.html` を配る(起動したときに表示する port・token 付きの URL で開く。token なしでは使い方のページを返し、token は渡さない)。そこから開くと WebSocket でつながり、
 鍵盤・弦のクリックは `audition`(下書き)、試し弾きはフレーズをプロジェクトの音符として `project.set` し `transport.play`、
 つまみは 0.3 秒止まったら `project.set`。計算の進み具合は `status` から出す。ファイルを直接開いたときは WebAudio の仮の音。
 
@@ -641,7 +729,7 @@ Link の状態(7168〜):
 - **弦ごとの仕込み**: 表の `strings`(1 から数えた弦の番号。低くずらした弦から順)が効く。本数より大きい番号は鳴らすときに無視し、読むときに注意。
 - **表の頭**: `category`(basic / piece / sample)と `summary` を書ける。`/preps/index.json` に category が入り、`/preps/objects.json` も配る(token が要る)。
 - **仕込んだ音の試聴**(`audition` の `final: true`): その鍵の本物の弦をその場で計算し、弦のキャッシュに入れる(2 回目は約 0.04 秒)。
-  1 回目は中音で 0.1〜1 秒(物体と鍵による)、エンジンを起動して最初の 1 回だけ numba のコンパイルで約 5 秒。計算中に次の試聴が来たら古いほうは鳴らさない。
+  1 回目は中音で 0.1〜1 秒(物体と鍵による)、エンジンを起動して最初の 1 回だけ numba のコンパイルで約 5 秒。計算中に次の試聴・`audition.stop` が来たら古いほうは鳴らさない(計算の間も WebSocket の受信は止めない)。
   モックは下書きの音(仕込みなし)。
 - **物体のプリセット**: rubber・rubber_soft・rubber_hard・felt・weight(= screw)・screw_light・screw_heavy・bolt・bolt_loose・washer に、
   nut・paper_clip・eraser・weather_strip・coin・harmonic を足した(値は物理として妥当な目安。聴いて詰める)。

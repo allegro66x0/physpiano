@@ -220,6 +220,58 @@ def n_strings_for(f0):
     return 1 if f0 < 40.0 else (2 if f0 < 90.0 else 3)
 
 
+# ----------------------------------------------------------------------------
+# 既定の値の指紋(計算のキャッシュの鍵に入れる)
+# ----------------------------------------------------------------------------
+# params・strings・body・sympathetic のモジュールに置いた大文字の名前(TONE_VERSION・LONG_FADE_PHYS3・DETUNE_FLOOR_HZ・
+# EVEN_DB・BOARD_SPECS など)は、どれも音を決める既定の値。聴き比べのスクリプトはこれを書き換えて鳴らすので、キャッシュ
+# (engine.render の弦・共鳴弦・下書き、perform の共鳴弦、tuning のストレッチ)の鍵に名前を 1 つずつ足す代わりに、全部の
+# 値の指紋を入れる(以前は足し忘れた名前があり、設定を変えても前の結果が返った)。
+_SIG_MODULES = ("params", "strings", "body", "sympathetic")
+_SIG_SKIP = frozenset({"NONLINEAR_DOC", "PAR_MIN_THREADS"})   # 説明の文と、速さだけの切り替え(音は変わらない)
+_SIG_DATA = (bool, int, float, str, type(None), tuple, list, dict)
+_sig_names: dict = {}   # モジュール名 → (モジュールの vars, その大きさ, 名前の並び)
+_sig_memo: dict = {}    # モジュール名の tuple → (値の参照, その id の tuple, 指紋)
+
+
+def _sig_sources(modules):
+    """[(モジュール名, vars, 大文字の名前の並び)]。名前の並びは、モジュールに名前が増えたときだけ作り直す。"""
+    out = []
+    for mn in modules:
+        nn = _sig_names.get(mn)
+        if nn is None or nn[1] != len(nn[0]):
+            import importlib
+            d = vars(importlib.import_module(mn))
+            names = sorted(n for n in list(d) if n[:1].isupper() and n == n.upper() and n not in _SIG_SKIP)
+            nn = _sig_names[mn] = (d, len(d), names)
+        out.append((mn, nn[0], nn[2]))
+    return out
+
+
+def defaults_sig(modules=_SIG_MODULES) -> str:
+    """modules に置いた既定の値の指紋(16 桁の 16 進)。値が同じなら、別のプロセスでも同じ指紋になる。
+
+    毎回すべての値を文字にすると 0.4 ms かかる(下書きの鍵などで何千回も呼ぶ)ので、値の参照が前と同じなら前の指紋を
+    返す。名前に別の値を入れたとき(params.TONE_VERSION = 5 など)と、dict の 1 段目の値を入れ替えたとき
+    (body.BOARD_SPECS["v8"] = {...}、body.V4_ACTION["gain"] = 2 など)に計算し直す。dict の中の dict をその場で
+    書き換えたとき(BOARD_SPECS["v8"]["fix"] = …)は気づかないので、書き換えるなら 1 段目ごと入れ替える。"""
+    modules = tuple(modules)
+    srcs = _sig_sources(modules)
+    refs = [d.get(n) for _, d, names in srcs for n in names]
+    for v in [v for v in refs if type(v) is dict]:
+        refs += v.values()
+    ids = tuple(map(id, refs))
+    memo = _sig_memo.get(modules)
+    # 前の参照を memo に持っているので、その間に同じ id が別のものに使い回されることはない
+    if memo is not None and memo[1] == ids:
+        return memo[2]
+    import hashlib
+    vals = [(mn, n, d[n]) for mn, d, names in srcs for n in names if isinstance(d.get(n), _SIG_DATA)]
+    sig = hashlib.blake2b(repr(vals).encode("utf-8"), digest_size=8).hexdigest()
+    _sig_memo[modules] = (refs, ids, sig)
+    return sig
+
+
 @dataclass
 class NoteParams:
     f0: float

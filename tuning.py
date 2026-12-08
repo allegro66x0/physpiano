@@ -190,7 +190,7 @@ DEFAULT_STRETCH = 1.0
 
 
 def stretched(tuning: Tuning, strength: float = 1.0, **kw) -> Tuning:
-    """tuning にストレッチをかけた写し。kw は Stretch の項目(rule・inharm・fs・partials)。strength 0 でなし。"""
+    """tuning にストレッチをかけた写し。kw は Stretch の項目(rule・inharm・fs・partials・tone)。strength 0 でなし。"""
     return replace(tuning, stretch=Stretch(float(strength), **kw) if strength else None)
 
 
@@ -230,6 +230,8 @@ class Stretch:
     partials : "model" = 弦の差分法の格子の固有振動数(strings.tune_scheme。書き出した音と 0.1 セント以内で
                一致する)、"ideal" = 連続の硬い弦 n f0 √((1+Bn²)/(1+B))(格子の分散で、高い倍音は
                これより低く出る。C5 の 4 倍音で 3 セント、C6 の 2 倍音で 1 セント)
+    tone     : 音色の版(params.NoteParams.tone。None なら params.TONE_VERSION)。版で弦の硬さ B が変わるので、
+               鳴らす弦と同じ版にする(エンジンはプロジェクトの instrument.tone.version を渡す)
 
     決め方: 下の音 f と上の音 2f のオクターブに要る広がり Δ(f) を、合わせる倍音どうしが一致する値
     Δ_k(f) = 1200 log2[(r_2k(f) / 2k) / (r_k(2f) / k)](r_n = n 倍音 / 基音)の重み付き平均とし、
@@ -243,6 +245,7 @@ class Stretch:
     inharm: float = 1.0
     fs: int = 44100
     partials: str = "model"
+    tone: int | None = None
 
     def __post_init__(self):
         if not (0.0 <= self.strength <= 2.0):
@@ -255,7 +258,11 @@ class Stretch:
     def octave_cents(self, f: float) -> float:
         """下の音 f のオクターブに要る広がり Δ(f) [セント](強さ 1 のとき)。"""
         import numpy as np
-        xs, ds = _delta_grid(self.rule, float(self.inharm), int(self.fs), self.partials)
+        from params import defaults_sig
+        # 倍音の位置は弦の既定(音色の版の B・格子)で決まるので、その指紋もキャッシュの鍵に入れる(以前は入っておらず、
+        # params.TONE_VERSION を書き換えても前の版の Δ を返した)
+        xs, ds = _delta_grid(self.rule, float(self.inharm), int(self.fs), self.partials,
+                             defaults_sig(("params", "strings")), self.tone)
         return float(np.interp(math.log2(f), xs, ds))
 
     def _c(self, f: float) -> float:
@@ -279,10 +286,10 @@ class Stretch:
         return self.strength * self.raw_cents(f)
 
 
-def partial_ratios(f0: float, ns, inharm: float = 1.0, fs: int = 44100, partials: str = "model"):
-    """弦の n 倍音の周波数 / 基音(ns の各 n)。partials は Stretch と同じ。"""
+def partial_ratios(f0: float, ns, inharm: float = 1.0, fs: int = 44100, partials: str = "model", tone=None):
+    """弦の n 倍音の周波数 / 基音(ns の各 n)。partials・tone(音色の版)は Stretch と同じ。"""
     from params import NoteParams
-    p = NoteParams(float(f0), inharm=inharm)
+    p = NoteParams(float(f0), inharm=inharm, tone=tone)
     if partials == "ideal":
         return [n * math.sqrt((1 + p.B * n * n) / (1 + p.B)) for n in ns]
     from strings import internal_params, tune_scheme
@@ -313,8 +320,9 @@ def _rule_weights(rule, f):
 
 
 @lru_cache(maxsize=32)
-def _delta_grid(rule, inharm, fs, partials):
-    """log2 f の格子と、そこでの Δ(f) [セント]。"""
+def _delta_grid(rule, inharm, fs, partials, sig=None, tone=None):
+    """log2 f の格子と、そこでの Δ(f) [セント]。sig は弦の既定の指紋(キャッシュの鍵にするだけ。中では使わない)。
+    tone: 音色の版(None なら params.TONE_VERSION)"""
     import numpy as np
     lo, hi, per = _GRID
     xs = np.linspace(lo, hi, int((hi - lo) * per) + 1)
@@ -323,8 +331,8 @@ def _delta_grid(rule, inharm, fs, partials):
         f = 2.0 ** x
         d = 0.0
         for k, w in _rule_weights(rule, f).items():
-            r_lo = partial_ratios(f, [2 * k], inharm, fs, partials)[0]
-            r_hi = 1.0 if k == 1 else partial_ratios(2 * f, [k], inharm, fs, partials)[0]
+            r_lo = partial_ratios(f, [2 * k], inharm, fs, partials, tone)[0]
+            r_hi = 1.0 if k == 1 else partial_ratios(2 * f, [k], inharm, fs, partials, tone)[0]
             d += w * 1200 * math.log2((r_lo / (2 * k)) / (r_hi / k))
         ds.append(d)
     ds = np.array(ds)

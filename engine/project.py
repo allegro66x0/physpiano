@@ -21,6 +21,9 @@ properties・items・prefixItems・min/max・enum・const・oneOf・$ref)を自�
     (render_midi.py と同じ)。音律にない鍵の音符は "silent"
   - preparations: null か {toml}(prep_table.py。TOML の文字列をそのまま読む)
   - instrument.voicing: [鍵, 値] の折れ線を鍵ごとに評価(間は直線、端より外は端の値)
+  - instrument.tone: 弦のつまみと、音色の版(version)・弦の非線形(nonlinear)は read_tone(CNote.tone)、響板の版(board)は
+    read_board(Compiled.board)。版の 3 つは省けば None で、鳴らすときのエンジンの既定(params.TONE_VERSION・strings.NONLINEAR・
+    body.BOARD)になる(既定の版を上げると、版を書いていないプロジェクトの音・ストレッチ調律も変わる)
   - soft(ソフトペダル)は打鍵した瞬間の値を 1/64 に量子化して Note.una_corda に入れる(キャッシュの鍵と同じ値)
 """
 from __future__ import annotations
@@ -294,6 +297,23 @@ def bar_start_beats(meter, bars):
     return out
 
 
+def bar_of_beat(meter, beat: float) -> int:
+    """拍 → その拍のある小節の番号(1 始まり。bar_start_beats の逆)。小節の頭ちょうどはその小節に数える
+    (浮動小数で 1e-9 拍だけ手前になっても)。TAKE のファイル名と take の bar(§6.2)に使う。"""
+    last = {}
+    for m in meter:
+        last[m["bar"]] = m
+    pts = [last[b] for b in sorted(last)]
+    start, bar = 0.0, 1
+    per = pts[0]["num"] * 4 / pts[0]["den"]
+    for m in pts[1:]:
+        nxt = start + (m["bar"] - bar) * per    # この拍子の点の小節の頭
+        if beat < nxt - 1e-9:
+            break
+        start, bar, per = nxt, m["bar"], m["num"] * 4 / m["den"]
+    return bar + max(0, int(math.floor((beat - start) / per + 1e-9)))
+
+
 # ----------------------------------------------------------------------------
 # ペダル(§2.4)
 # ----------------------------------------------------------------------------
@@ -377,14 +397,15 @@ def voicing_at(polyline, key: float) -> float:
 # ----------------------------------------------------------------------------
 # 音律・仕込み
 # ----------------------------------------------------------------------------
-def make_tuning(spec, stretch=None, fs: int = 44100):
+def make_tuning(spec, stretch=None, fs: int = 44100, tone=None):
     """tuning の項目 → tuning.Tuning。読めなければ ProjectError(tuning_error)。
-    stretch: ストレッチ調律の強さ(instrument.stretch。None なら tuning.DEFAULT_STRETCH、0 でなし)"""
+    stretch: ストレッチ調律の強さ(instrument.stretch。None なら tuning.DEFAULT_STRETCH、0 でなし)
+    tone: 音色の版(instrument.tone.version。None なら params.TONE_VERSION)。ストレッチの量は弦の硬さ B で決まり、B は版で変わる"""
     from tuning import DEFAULT_STRETCH, stretched
     s = DEFAULT_STRETCH if stretch is None else float(stretch)
     tu = _base_tuning(spec)
     try:
-        return stretched(tu, s, fs=fs) if s else tu
+        return stretched(tu, s, fs=fs, tone=tone) if s else tu
     except ValueError as e:
         raise ProjectError("invalid_project", str(e), "/instrument/stretch") from None
 
@@ -570,19 +591,43 @@ class CNote:
 
 # 弦の音色のつまみ(instrument.tone)→ params.NoteParams の引数。None は NoteParams の既定のまま。
 # 引数が None の項目は NoteParams ではなく render_note(nonlinear=)に渡す(tone_nonlinear)
+# version(音色の版)・nonlinear(弦の非線形)は、省けば None のまま持ち、鳴らすときのエンジンの既定(params.TONE_VERSION・
+# strings.NONLINEAR)になる。弦にかかるので、ほかのつまみと同じく CNote.tone に入れる(弦・共鳴弦の並び・下書きのキャッシュの鍵、
+# change_time の比べ方がそのまま効く)。響板の版(board)は弦にかからないので、ここには入れない(read_board・Compiled.board)
 TONE_KEYS = (("hammer_mass", "hammer_mass", 1.0), ("damper_t60", "T60_release", 0.25), ("sustain", "sustain", 1.0),
              ("prompt", "prompt", None), ("strike", "strike", 1.0), ("inharm", "inharm", 1.0),
-             ("long", None, 1.0), ("mid_felt", "mid_felt", 0.6))
+             ("long", None, 1.0), ("mid_felt", "mid_felt", 0.6), ("version", "tone", None), ("nonlinear", None, None))
+_TONE_TYPE = {"version": int, "nonlinear": str}   # ほかの項目は float
+_TONE_INDEX = {name: i for i, (name, _, _) in enumerate(TONE_KEYS)}
 
 
 def read_tone(inst) -> tuple:
     """instrument.tone → TONE_KEYS の順の値の tuple(省いた項目は既定)。"""
     t = inst.get("tone") or {}
-    return tuple(None if t.get(name, d) is None else float(t.get(name, d)) for name, _, d in TONE_KEYS)
+    return tuple(None if t.get(name, d) is None else _TONE_TYPE.get(name, float)(t.get(name, d))
+                 for name, _, d in TONE_KEYS)
+
+
+def read_board(inst):
+    """instrument.tone.board(響板の版)。省けば None(鳴らすときのエンジンの既定 body.BOARD)。"""
+    b = (inst.get("tone") or {}).get("board")
+    return None if b is None else str(b)
+
+
+def tone_value(tone: tuple, name: str):
+    """read_tone の tuple から 1 つ(TONE_KEYS の名前で)。tuple が短い(省いた)ときは None。"""
+    i = _TONE_INDEX[name]
+    return tone[i] if tone and len(tone) > i else None
+
+
+def tone_version(tone: tuple):
+    """選んだ音色の版(instrument.tone.version)。省けば None(params.TONE_VERSION)。"""
+    return tone_value(tone, "version")
 
 
 def tone_kwargs(tone: tuple, release=True) -> dict:
-    """read_tone の tuple → NoteParams の引数(既定と同じ値は入れない)。release=False ならダンパー(T60_release)を除く(下書き用)。"""
+    """read_tone の tuple → NoteParams の引数(既定と同じ値は入れない)。release=False ならダンパー(T60_release)を除く(下書き用)。
+    音色の版(version)は選んであれば tone= で入れる(省けば入れない = params.TONE_VERSION)。"""
     kw = {}
     for (name, arg, d), v in zip(TONE_KEYS, tone or ()):
         if arg is None or v is None or v == d or (arg == "T60_release" and not release):
@@ -597,21 +642,24 @@ def tone_release(tone: tuple) -> float:
 
 
 def tone_long(tone: tuple) -> float:
-    """縦振動(ファントム倍音)の強さの倍率(instrument.tone.long。1 = 既定の strings.NONLINEAR のまま)。"""
+    """縦振動(ファントム倍音)の強さの倍率(instrument.tone.long。1 = 弦の非線形の設定のまま)。"""
     return float(tone[6]) if tone and len(tone) > 6 and tone[6] is not None else 1.0
 
 
 def tone_nonlinear(tone: tuple):
-    """render_note(nonlinear=) に渡すもの。縦の倍率が 1 なら "default"(strings.NONLINEAR のまま)。
-    それ以外は既定の設定の long_gain に倍率をかける(音域の弱め方 long_fade はそのまま。0 なら縦振動なし)。"""
+    """render_note(nonlinear=) に渡すもの。土台は選んだ弦の非線形(instrument.tone.nonlinear。省けば "default" =
+    strings.NONLINEAR)。縦の倍率が 1 なら土台のまま。それ以外は土台の long_gain に倍率をかける(音域の弱め方 long_fade は
+    そのまま。0 なら縦振動なし)。"""
+    nl = tone_value(tone, "nonlinear")
+    nl = "default" if nl is None else nl
     g = tone_long(tone)
     if g == 1.0:
-        return "default"
+        return nl
     from dataclasses import replace
     import strings
-    base = strings.nonlinear_config("default")
+    base = strings.nonlinear_config(nl)
     if base is None or not base.longitudinal:
-        return "default"   # 既定で縦振動を解いていなければ、倍率をかけるものがない
+        return nl   # 縦振動を解いていなければ(off・tension など)、倍率をかけるものがない
     if g <= 0.0:
         return replace(base, longitudinal=False)
     return replace(base, long_gain=base.long_gain * g)
@@ -642,7 +690,8 @@ class Compiled:
     tuning_sig: tuple = ()
     preps_sig: str | None = None
     mistune: tuple = (1.0, 0)       # 調律の狂い (instrument.mistune, mistune_seed)
-    tone: tuple = ()                # 弦の音色のつまみ(read_tone)
+    tone: tuple = ()                # 弦の音色のつまみと音色の版・弦の非線形(read_tone)
+    board: str | None = None        # 響板の版(read_board)。None = 鳴らすときのエンジンの既定(body.BOARD)
     bend: tuple = ()                # ピッチベンド ((秒, セント), ...)。() = なし(bend_seconds)
     grid: tuple = ()                # 微分音の弦(§8.13): pitch_grid の格子の高さ(名目、昇順)。() = 鍵 = 弦
     offsets: dict = field(default_factory=dict)   # 鍵 → 音律でのずれ [セント](名目。make_pitch_grid と同じ軸)
@@ -676,14 +725,15 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
     from midi_io import velocity_to_speed
     validate(doc)
     tm = TempoMap(doc["tempo"])
-    tu = make_tuning(doc["tuning"], doc["instrument"].get("stretch"), fs)
+    inst = doc["instrument"]
+    tone = read_tone(inst)
+    # ストレッチの量は弦の硬さ B で決まり、B は音色の版で変わるので、選んだ版で計算する
+    tu = make_tuning(doc["tuning"], inst.get("stretch"), fs, tone_version(tone))
     keys = tuning_keys(tu)
     key_f0 = {k["key"]: float(tu.hz(k["key"])) for k in keys}
     pt = make_preps(doc["preparations"])
-    inst = doc["instrument"]
     poly = inst["voicing"]
     mis = (float(inst.get("mistune", 1.0)), int(inst.get("mistune_seed", 0)))
-    tone = read_tone(inst)
     soft_pts = doc["pedals"]["soft"]
     grid = make_pitch_grid(doc.get("pitch_grid"))
     offsets = nominal_offsets(doc["tuning"]) if grid else {}
@@ -731,5 +781,5 @@ def compile_project(doc, fs: int = 44100) -> Compiled:
         gain_db=float(inst["gain_db"]), prep_table=pt,
         tuning_sig=tuple((k["key"], k["f0"]) for k in keys),
         preps_sig=None if doc["preparations"] is None else doc["preparations"]["toml"],
-        mistune=mis, tone=tone, bend=bend_seconds(doc.get("bend"), tm), grid=grid, offsets=offsets,
+        mistune=mis, tone=tone, board=read_board(inst), bend=bend_seconds(doc.get("bend"), tm), grid=grid, offsets=offsets,
     )

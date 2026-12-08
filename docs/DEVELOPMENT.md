@@ -73,7 +73,8 @@ python check.py  # 音程・倍音・減衰の数値チェック
 | tests_speed.py | 高速化の前後で音が変わっていないことの確認と、前後の時間 |
 | bass_measure.py / bass_strings.py | 低音の倍音ごとの T60・倍音レベル・アタックの帯域の測り方 / 音色の版の聴き比べ(`out/bass_strings/`)と report.md |
 | tests_tone_version.py | 音色の版: 既定が版を足す前(3fe7ce3)とビット単位で同じこと、切り替え、版 2・3 の音程・単調な減衰・アタック |
-| tests_defaults.py / legacy_defaults.py | 今の既定(版 5・響板 v4・非線形 physical・ストレッチ 1)の確認 / 以前の既定に戻す `pin()`(以前のコミットとビット単位で比べるテストが頭で呼ぶ) |
+| tests_defaults.py / legacy_defaults.py | 今の既定(版 6・響板 v8・非線形 physical3・ストレッチ 1)の確認 / 以前の既定に戻す `pin()`(以前のコミットとビット単位で比べるテストが頭で呼ぶ) |
+| tests_golden.py / golden/default_sound.json | 今の既定の音のゴールデン: エンジンの書き出しで A0〜C8 の pp・ff、ペダルの和音、仕込みの 1 音を鳴らし、音量の時間変化・帯域・左右の相関を比べる(幅つき。7 秒ほど)。**既定の音をわざと変えたら、聴いて確かめてから `python tests_golden.py --update`** |
 
 ## 音律(Scala)
 
@@ -164,7 +165,8 @@ python tools/fake_link.py [--seconds 4] [--sr 48000] [--offline] [--project p.js
                                        # 偽の Link: DAW なしで共有バッファを読んで wav に
 ```
 
-- 起動すると画面の URL(`http://127.0.0.1:<port>/?port=…&token=…`)を表示し、
+- 起動すると画面の URL(`http://127.0.0.1:<port>/?port=…&token=…`)を表示し(token なしの `/` は使い方のページで、
+  token は渡さない。同じ PC のほかのプロセスに token を取られないように)、
   `%LOCALAPPDATA%\physpiano\engine.json` に `{port, pid, token}` を書く。`editor/dist` があれば画面も配る
   (`cd editor && npm run build`)。Vite の開発サーバーからつなぐときは `--allow-origin` でその Origin を許す。
 - プロジェクト(`project.set`)を受けるたびに全体を計算し直す(第1段階)。音ごとの弦はキャッシュするので、
@@ -181,7 +183,7 @@ python tools/fake_link.py [--seconds 4] [--sr 48000] [--offline] [--project p.js
 - スレッドの総数は `--threads`(既定 コア数 − 2)。numba の並列もこの数。プロセスの優先度は下げる。
 - **physpiano Link とのつなぎ**(`docs/app_design.md` §6.1。`engine/linkapi.py`・`engine/buffer.py`):
   - Link が `POST /link/attach` してから、計算した音を共有バッファ
-    `%LOCALAPPDATA%\physpiano\buffers\<project-id>.<generation>.ppbuf` にも書く(下書き 1・本番 2・古い本番 3・空 0 の
+    `%LOCALAPPDATA%\physpiano\buffers\<pid>-<乱数>\<project-id>.<generation>.ppbuf`(エンジンごとのフォルダ)にも書く(下書き 1・本番 2・古い本番 3・空 0 の
     ブロックごとの状態つき)。`project.set` を受けたら、変わったところから後ろの本番を古い本番に下げる。
   - 50 Hz でバッファの「Link の状態」(7168〜)を読む。heartbeat が 0.5 秒止まったら Link なし。Link が再生中はスタンドアロン再生を
     止め(`transport.play` は `error: host_playing`)、画面に `host` を 20 Hz ほどで送る。DAW のサンプルレートが 0.3 秒続けて違えば、

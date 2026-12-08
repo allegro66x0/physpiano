@@ -7,6 +7,7 @@ import { setPedalRange } from "./pedal";
 import { trimOverlaps } from "./notes";
 import { contextOfProject, stringIdOf } from "./pitchGrid";
 import { TempoError, normalizeTempo } from "./time";
+import { setRoot, setTuningSetting, type TuningSetting } from "./tuning";
 import {
   FORMAT,
   KEY_MAX,
@@ -214,6 +215,29 @@ export function upsertNotes(p: Project, changed: readonly Note[]): Project {
   for (const n of changed) if (!existing.has(n.id)) notes.push(n);
   const ctx = contextOfProject(p);
   return { ...p, notes: trimOverlaps(notes, new Set(byId.keys()), (n) => stringIdOf(n, ctx)) };
+}
+
+/**
+ * 同じ弦に重なった音符を切る(§2.3。並びの後の音が勝つ)。変わらなければ同じ版を返す。
+ * 弦は音律で決まる(格子の音律では高さごと、ほかは鍵ごと。§8.13)ので、音律を替えると、別の弦だった音符が同じ弦に重なる
+ */
+export function trimNoteOverlaps(p: Project): Project {
+  const ctx = contextOfProject(p);
+  const notes = trimOverlaps(p.notes, new Set(), (n) => stringIdOf(n, ctx));
+  if (notes.length === p.notes.length && notes.every((n, i) => n === p.notes[i])) return p;
+  return { ...p, notes };
+}
+
+/** 音律を替える(譜面のツールバー)。替えて同じ弦に重なった音符は、音符を動かしたときと同じ規則で切る */
+export function withTuning(p: Project, s: TuningSetting): Project {
+  const next = setTuningSetting(p, s);
+  return next === p ? p : trimNoteOverlaps(next);
+}
+
+/** 主音を替える(鍵ごとに調律する音律)。withTuning と同じく重なりを切る */
+export function withRoot(p: Project, root: number): Project {
+  const next = setRoot(p, root);
+  return next === p ? p : trimNoteOverlaps(next);
 }
 
 export function deleteNotes(p: Project, ids: ReadonlySet<string>): Project {

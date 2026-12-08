@@ -74,7 +74,8 @@ def test_bitexact(commit):
     for f0, kw in cases:
         kw_ref = dict(kw)
         if "preps" in kw:
-            kw_ref["preps"] = [pr.Prep(**{f.name: getattr(q, f.name) for f in fields(q)}) for q in kw["preps"]]
+            # 古いコミットの Prep の項目だけで作る(今の Prep には strings(弦の指定。None = 全弦で以前と同じ)が増えた)
+            kw_ref["preps"] = [pr.Prep(**{f.name: getattr(q, f.name) for f in fields(pr.Prep)}) for q in kw["preps"]]
         x, _, sc, hf = strings.render_note(f0, return_info=True, **kw)
         y, _, sc2, hf2 = sr.render_note(f0, return_info=True, **kw_ref)
         assert np.array_equal(x, y) and np.array_equal(hf, hf2), (f0, kw, float(np.max(np.abs(x - y))))

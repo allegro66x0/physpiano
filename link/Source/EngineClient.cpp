@@ -140,10 +140,25 @@ void EngineClient::setError (const juce::String& e)
     stickyAt = juce::Time::getMillisecondCounterHiRes();
 }
 
+void EngineClient::wantEngine (double delayMs) noexcept
+{
+    const auto t = juce::Time::getMillisecondCounterHiRes() + delayMs;
+    auto cur = wantAtMs.load();
+    while (t < cur && ! wantAtMs.compare_exchange_weak (cur, t))
+    {
+    }
+    notify();
+}
+
 void EngineClient::setSavedProject (const juce::String& json)
 {
+    wantEngine(); // ソングを開いた(§6: ソングを開いたらエンジンを画面なしで起動)
     const juce::ScopedLock sl (lock);
     savedProject = json;
+    // DAW から来た中身(ソングを開いた・DAW の undo・プリセット)がいちばん新しい。前にエンジンから取った版を捨てる
+    // (以前は残っていて、エンジンがいない間はずっと古い版を保存していた)
+    latestProject = json;
+    latestRev = -1;
     ++savedVersion;
     needAttach = true;
     notify();
@@ -163,14 +178,16 @@ EngineInfo EngineClient::getInfo() const
 
 SharedBuffer* EngineClient::acquireBuffer() noexcept
 {
-    const int a = active.load (std::memory_order_acquire);
-    inUse.store (a, std::memory_order_release);
+    // inUse を書いてから active を読み直す。switchBuffer は active を書いてから inUse を読む。この「書いてから読む」の
+    // 組み合わせは release / acquire では並べ替わりうる(x86 でも)ので、seq_cst にする(どちらかが必ず相手の書いた値を見る)
+    const int a = active.load (std::memory_order_seq_cst);
+    inUse.store (a, std::memory_order_seq_cst);
     if (a < 0)
         return nullptr;
     // 入れ替わった直後なら、新しいほうを使い直す
-    if (active.load (std::memory_order_acquire) != a)
+    if (active.load (std::memory_order_seq_cst) != a)
     {
-        inUse.store (-1, std::memory_order_release);
+        inUse.store (-1, std::memory_order_seq_cst);
         return nullptr;
     }
     return slots[a].get();
@@ -178,7 +195,7 @@ SharedBuffer* EngineClient::acquireBuffer() noexcept
 
 void EngineClient::releaseBuffer() noexcept
 {
-    inUse.store (-1, std::memory_order_release);
+    inUse.store (-1, std::memory_order_seq_cst);
 }
 
 bool EngineClient::readEngineJson()
@@ -223,18 +240,24 @@ void EngineClient::switchBuffer (const juce::String& path)
     const int a = active.load();
     if (a >= 0 && slots[a] != nullptr && slots[a]->getFile().getFullPathName() == path)
         return;
+    if (a < 0 && path.isEmpty())
+        return;
     const int next = a == 0 ? 1 : 0;
-    // 入れ替える前に、空いている枠がオーディオのスレッドに使われていないことを確かめる
-    for (int i = 0; i < 100 && inUse.load() == next; ++i)
+    // 入れ替える前に、空いている枠がオーディオのスレッドに使われていないことを確かめる。使われていれば今回は入れ替えず、
+    // 次の周回(0.5 秒後)にやり直す。使用中の枠を上書きするとマップが外れ、オーディオのスレッドが落ちる(DAW ごと)。
+    // 以前は 200 ms 待ったあと上書きしていたので、バウンスの待ち(最長 30 秒)の間にエンジンが落ちて起動し直すと落ちた
+    for (int i = 0; i < 100 && inUse.load (std::memory_order_seq_cst) == next; ++i)
         juce::Thread::sleep (2);
+    if (inUse.load (std::memory_order_seq_cst) == next)
+        return;
     slots[next] = path.isNotEmpty() ? SharedBuffer::open (juce::File (path)) : nullptr;
-    active.store (slots[next] != nullptr ? next : -1, std::memory_order_release);
-    // 古い枠は、オーディオのスレッドが使わなくなってから閉じる
+    active.store (slots[next] != nullptr ? next : -1, std::memory_order_seq_cst);
+    // 古い枠は、オーディオのスレッドが使わなくなってから閉じる(使われ続けていれば残し、次に空き枠として選ぶときに閉じる)
     if (a >= 0)
     {
-        for (int i = 0; i < 200 && inUse.load() == a; ++i)
+        for (int i = 0; i < 200 && inUse.load (std::memory_order_seq_cst) == a; ++i)
             juce::Thread::sleep (2);
-        if (inUse.load() != a)
+        if (inUse.load (std::memory_order_seq_cst) != a)
             slots[a].reset();
     }
 }
@@ -264,7 +287,9 @@ void EngineClient::run()
             {
                 const juce::ScopedLock sl (lock);
                 attach = needAttach || ! info.attached;
-                saved = savedProject;
+                // 送るのは手元でいちばん新しい版(エンジンから取った版、DAW から来ればその版)。以前はいつもソングを開いた
+                // 時点の版を送っていたので、エンジンが落ちて起動し直すと、それまでの編集が消えた
+                saved = latestProject.isNotEmpty() ? latestProject : savedProject;
                 ver = savedVersion;
             }
             if (attach)
@@ -310,6 +335,19 @@ void EngineClient::run()
                     now.pending = (int) v.getProperty ("pending", 0);
                     const auto eta = v.getProperty ("eta_s", juce::var());
                     now.etaS = eta.isVoid() ? -1.0 : (double) eta;
+                    const auto tk = v.getProperty ("take", juce::var());
+                    if (tk.isObject())
+                    {
+                        const auto num = [&tk] (const char* k, double d) { const auto x = tk.getProperty (k, juce::var()); return x.isVoid() ? d : (double) x; };
+                        now.take.state = tk.getProperty ("state", "idle").toString();
+                        now.take.fraction = num ("fraction", 0.0);
+                        now.take.path = tk.getProperty ("path", juce::var()).isString() ? tk.getProperty ("path", "").toString() : juce::String();
+                        now.take.rev = (juce::int64) num ("rev", -1.0);
+                        now.take.bar = (int) num ("bar", 0.0);
+                        now.take.frames = (juce::int64) num ("frames", 0.0);
+                        now.take.sampleRate = (int) num ("sample_rate", 0.0);
+                        now.take.error = tk.getProperty ("error", juce::var()).isString() ? tk.getProperty ("error", "").toString() : juce::String();
+                    }
                     if (! (bool) v.getProperty ("attached", true))
                     {
                         const juce::ScopedLock sl (lock);
@@ -347,10 +385,12 @@ void EngineClient::run()
             switchBuffer ({});
 
         // エンジンがいない(engine.json がない・つながらない)なら、自動で起動する(§6: ソングを開いたらエンジンを画面なしで起動)。
-        // 起動したエンジンが生きている間は待つ(起動に 10 秒ほどかかる。numba を読み込み直すときはもっと)
+        // 起動したエンジンが生きている間は待つ(起動に 10 秒ほどかかる。numba を読み込み直すときはもっと)。
+        // ただし、この Link が使われ始めてから(wantEngine)。以前は作っただけで起動したので、DAW がプラグインを調べるたびにエンジンが立ち上がった
         const bool alive = checkEngineProcess (now.connected);
-        const auto sinceStart = juce::Time::getMillisecondCounterHiRes() - lastStartMs.load();
-        if (! now.connected && ! alive && sinceStart > 20000.0)
+        const auto nowMs = juce::Time::getMillisecondCounterHiRes();
+        const auto sinceStart = nowMs - lastStartMs.load();
+        if (! now.connected && ! alive && sinceStart > 20000.0 && nowMs >= wantAtMs.load())
         {
             log (now.engineFound ? "engine.json found but the engine does not answer -> starting the engine" : "no engine.json -> starting the engine");
             startEngine();
@@ -424,6 +464,24 @@ void EngineClient::showEditor()
         return;
     // この Link が先に消えてもよいように、port と token を写して送る
     juce::Thread::launch ([p = port, t = token] { httpRequest (p, t, "POST", "/app/show", "{}", nullptr); });
+}
+
+void EngineClient::startTake (const juce::String& trackName)
+{
+    if (port == 0)
+        return;
+    auto* o = new juce::DynamicObject();
+    o->setProperty ("instance", instance);
+    if (trackName.isNotEmpty())
+        o->setProperty ("name", trackName);
+    const auto body = juce::JSON::toString (juce::var (o), true);
+    // showEditor と同じく、この Link が先に消えてもよいように写して送る。書いている途中(409)なら何もしない
+    juce::Thread::launch ([p = port, t = token, body]
+    {
+        int st = 0;
+        const auto res = httpRequest (p, t, "POST", "/link/take", body, &st);
+        log ("take -> HTTP " + juce::String (st) + " " + res.substring (0, 120));
+    });
 }
 
 void EngineClient::startEngine()

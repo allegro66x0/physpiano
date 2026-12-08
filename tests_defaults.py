@@ -65,11 +65,36 @@ def test_explicit():
     b0, b4 = build_bank(f0s), build_bank(f0s, loss2=True, tune2=True)
     check(same(b0.r_free, b4.r_free) and same(b0.cos_th, b4.cos_th) and same(b0.gain, b4.gain),
           "build_bank: 既定 = loss2・tune2")
+    # 共鳴弦は弾いた弦と同じ版で作る(版 5 は F2〜A#2 の弦の硬さ B が版 6 と違う)
+    sf = [87.31, 110.0, 220.0, 1046.5]
+    bd, b6, b5 = build_bank(sf), build_bank(sf, tone=6), build_bank(sf, tone=5)
+    check(same(bd.cos_th, b6.cos_th) and same(bd.r_free, b6.r_free) and same(bd.gain, b6.gain)
+          and not same(bd.cos_th, b5.cos_th), "build_bank: 既定 = 版 6、tone=5 なら版 5 の弦")
+    import perform
+    perform._BANK_CACHE.clear()
+    render_performance([Note(0.0, 110.0, 1.0, 0.2)], [(0.0, 1.0)], length=0.3, normalize=False, tone={"tone": 5},
+                       string_f0s=sf)
+    (bk,) = perform._BANK_CACHE.values()
+    check(same(bk.cos_th, b5.cos_th) and same(bk.r_free, b5.r_free) and same(bk.gain, b5.gain),
+          'render_performance(tone={"tone": 5}): 共鳴弦も版 5(以前は B などが既定の版のままだった)')
     notes = [Note(0.0, 65.406, 1.5, 0.8), Note(0.1, 196.0, 1.0, 0.6), Note(0.3, 261.63, 1.0, 0.4)]
     ped = [(0.0, 1.0), (1.0, 0.0)]
     y0 = render_performance(notes, ped, tail=0.4, normalize=False)
     y1 = render_performance(notes, ped, tail=0.4, normalize=False, tone={"tone": 6}, nonlinear="physical3", board="v8")
     check(same(y0, y1), "render_performance: 既定 = 版 6 + physical3 + v8")
+
+
+def test_n_strings():
+    """弦の本数の境目は 1 通り: strings.unison_layout の既定(本数を省いたとき)は params.n_strings_for と同じ
+    (40 Hz 未満 = D#1 まで 1 本、90 Hz 未満 = F2 まで 2 本、F#2 から上 3 本。以前の unison_layout は 41 / 100 Hz で、
+    F#2・G2 を 2 本にしていた)。エンジン・render_note は NoteParams.n_strings を渡すので、こちらに合わせる。"""
+    from strings import string_cents, unison_layout
+    fs_ = [27.5, 38.9, 39.99, 40.0, 40.5, 41.2, 87.31, 89.9, 90.0, 92.5, 97.999, 99.9, 100.0, 261.63, 4186.0]
+    check(all(len(unison_layout(f)) == params.n_strings_for(f) == NoteParams(f).n_strings
+              and len(string_cents(NoteParams(f))) == params.n_strings_for(f) for f in fs_),
+          "弦の本数: unison_layout の既定 = params.n_strings_for = NoteParams.n_strings(40 / 90 Hz)")
+    check([params.n_strings_for(440.0 * 2 ** ((m - 69) / 12)) for m in (27, 28, 41, 42)] == [1, 2, 2, 3],
+          "12 平均律で D#1 は 1 本、E1〜F2 は 2 本、F#2 から 3 本")
 
 
 def test_version5():
@@ -150,12 +175,10 @@ def test_board_v8():
 
 
 def test_board_v4():
-    """響板 v4: 打鍵の衝撃は speed を渡したときだけ・低音のローパスは A3 くらいまで・高域の持ち上げは v3 より小さい。"""
+    """響板 v4: 打鍵の音は鍵の底・アクション・離鍵の音で足す・高域の持ち上げは v3 より小さい。"""
     x = render_note(523.25, 2.5, 0.3)
     check(same(body.bridge_coupling(x, 523.25, board="v4"), body.bridge_coupling(x, 523.25, board="v3")),
-          "v4: C5・speed なしでは v3 と同じ(ローパスも衝撃もなし)")
-    check(same(body.bridge_coupling(x, 523.25, board="v4", speed=2.26), body.bridge_coupling(x, 523.25, board="v4")),
-          "v4: C5 の bridge_coupling は速さによらない(低い打鍵の音は鍵の底の音 key_force に置き換えた)")
+          "v4: C5 の bridge_coupling は v3 と同じ(高音のローパスは C6 から。打鍵の音は鍵の底の音 key_force で別に足す)")
     # 鍵の底の音: 先触れの「カチッ」が主な音の約 50 ms 前、mf では主な音が弦の打鍵と同時。弱いと主な音が遅れる。同じ音は同じ
     pre, k = body.key_force(523.25, 2.26)
     pre_pp, _ = body.key_force(523.25, 1.0)
@@ -178,8 +201,6 @@ def test_board_v4():
     body.add_action_noise(N, 100, 2093.0, 2.26)
     check(np.array_equal(N[:100 + len(y) - pre], y[pre - 100:]) and np.all(N[100 + len(y) - pre:] == 0),
           "v4: add_action_noise は打鍵のサンプルの前から足し、配列の外は切る")
-    check(body.bass_lp_cutoff(65.41) is None and body.bass_lp_cutoff(65.41, board="v3") is None,
-          "v4: 低音のローパスはかけない(縦振動まで消してこもったため外した)")
     t3, t4 = body._target_db(np.array([1000.0, 5000.0]), board="v3"), body._target_db(np.array([1000.0, 5000.0]), board="v4")
     check((t4[1] - t4[0]) < (t3[1] - t3[0]) - 3, "v4: 1 kHz → 5 kHz の持ち上げが v3 より 3 dB 以上小さい")
 
@@ -237,6 +258,7 @@ if __name__ == "__main__":
         sys.stdout.reconfigure(encoding="utf-8")
     test_values()
     test_explicit()
+    test_n_strings()
     test_version5()
     test_version6()
     test_board_v8()

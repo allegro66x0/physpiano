@@ -2,9 +2,8 @@
 // 12・24・19 平均律・純正律・ミーントーン / 自分の .scl。鍵ごとに調律する音律(12 音)は主音も選ぶ。
 
 import { useRef } from "react";
-import {
-  NOTE_NAMES, TUNING_PRESETS, canPickRoot, identifyTuning, parseScl, presetSetting, setRoot, setTuningSetting, settingFromScl,
-} from "../model/tuning";
+import { withRoot, withTuning } from "../model/project";
+import { NOTE_NAMES, TUNING_PRESETS, canPickRoot, identifyTuning, parseScl, presetSetting, settingFromScl } from "../model/tuning";
 import type { EditorStore } from "../store";
 
 export function TuningSelect({ store }: { store: EditorStore }) {
@@ -18,7 +17,8 @@ export function TuningSelect({ store }: { store: EditorStore }) {
       return;
     }
     if (id === "file") return;
-    store.apply(setTuningSetting(store.project, presetSetting(id, cur.root)));
+    // 替えて同じ弦に重なった音符は切る(withTuning。音符を動かしたときと同じ規則)
+    store.apply(withTuning(store.project, presetSetting(id, cur.root)));
   };
   const hint = preset
     ? preset.hint
@@ -38,7 +38,7 @@ export function TuningSelect({ store }: { store: EditorStore }) {
         <option value="__file">Load .scl…</option>
       </select>
       {canPickRoot(p) ? (
-        <select value={cur.root} title="主音(音律の 0 段目にする音)。A4 は 440 Hz のまま" onChange={(e) => store.apply(setRoot(store.project, Number(e.target.value)))}>
+        <select value={cur.root} title="主音(音律の 0 段目にする音)。A4 は 440 Hz のまま" onChange={(e) => store.apply(withRoot(store.project, Number(e.target.value)))}>
           {NOTE_NAMES.map((n, i) => (
             <option key={n} value={i}>
               {n}
@@ -63,7 +63,7 @@ export function TuningSelect({ store }: { store: EditorStore }) {
             store.emit();
             return;
           }
-          store.apply(setTuningSetting(store.project, settingFromScl(text, f.name, cur.root)));
+          store.apply(withTuning(store.project, settingFromScl(text, f.name, cur.root)));
         }}
       />
     </label>

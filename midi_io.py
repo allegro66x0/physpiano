@@ -24,41 +24,62 @@ def _varlen(d, i):
 
 
 def _events(d):
-    """(tick, kind, data) を全トラックから集める。"""
+    """(tick, kind, data) を全トラックから集める。
+
+    途中で切れたファイルは、読めたところまで使う: トラックの見出し(MTrk)がもう見つからなければそこで終わり、
+    トラックの長さがファイルより長ければファイルの終わりまで、イベントの途中で切れていればそのイベントの前まで。
+    以前は見出しをファイルの終わりより先まで探し続けて、無限ループになった。
+    ヘッダーが切れている・トラックが 1 つも読めないときは ValueError。"""
     if d[:4] != b"MThd":
         raise ValueError("MIDI ファイルではない")
+    if len(d) < 14:
+        raise ValueError("MIDI ファイルが途中で切れている(ヘッダー)")
     _, ntr, div = struct.unpack(">HHH", d[8:14])
     i = 8 + struct.unpack(">I", d[4:8])[0]
     ev = []
+    n_read = 0
     for _ in range(ntr):
-        while d[i:i + 4] != b"MTrk":  # ゴミがあれば読み飛ばす
-            i += 1
+        i = d.find(b"MTrk", i)   # ゴミがあれば読み飛ばす
+        if i < 0 or i + 8 > len(d):
+            break                # 見出しがない(ファイルが切れている)。読めたトラックだけ使う
         L = struct.unpack(">I", d[i + 4:i + 8])[0]
-        j, end = i + 8, i + 8 + L
+        j, end = i + 8, min(i + 8 + L, len(d))
+        n_read += 1
         tick = 0
         status = 0x90  # 先頭のランニングステータスは note on とみなす
         while j < end:
-            dt, j = _varlen(d, j)
-            tick += dt
-            b = d[j]
-            if b == 0xFF:  # メタイベント
-                typ = d[j + 1]
-                ln, j = _varlen(d, j + 2)
-                if typ == 0x51:
-                    ev.append((tick, "tempo", int.from_bytes(d[j:j + 3], "big")))
-                j += ln
-                continue
-            if b in (0xF0, 0xF7):  # SysEx
-                ln, j = _varlen(d, j + 1)
-                j += ln
-                continue
-            if b & 0x80:
-                status = b
-                j += 1
-            hi = status & 0xF0
-            nbytes = 1 if hi in (0xC0, 0xD0) else 2
-            data = d[j:j + nbytes]
+            try:
+                dt, j = _varlen(d, j)
+                b = d[j]
+                if b == 0xFF:  # メタイベント
+                    typ = d[j + 1]
+                    ln, j = _varlen(d, j + 2)
+                    if j + ln > len(d):
+                        break    # メタイベントの途中で切れている
+                    if typ == 0x51:
+                        ev.append((tick + dt, "tempo", int.from_bytes(d[j:j + 3], "big")))
+                    j += ln
+                    tick += dt
+                    continue
+                if b in (0xF0, 0xF7):  # SysEx
+                    ln, j = _varlen(d, j + 1)
+                    j += ln
+                    tick += dt
+                    continue
+                st = status
+                if b & 0x80:
+                    st = b
+                    j += 1
+                hi = st & 0xF0
+                nbytes = 1 if hi in (0xC0, 0xD0) else 2
+                if j + nbytes > len(d):
+                    break        # イベントの途中で切れている
+                data = d[j:j + nbytes]
+            except IndexError:
+                break            # 長さ・見出しの途中で切れている
             j += nbytes
+            tick += dt
+            status = st
             if hi == 0x90 and data[1] > 0:
                 ev.append((tick, "on", (status & 0x0F, data[0], data[1])))
             elif hi == 0x80 or (hi == 0x90 and data[1] == 0):
@@ -70,6 +91,8 @@ def _events(d):
             elif hi == 0xB0 and data[0] == 66:
                 ev.append((tick, "sostenuto", data[1] / 127.0))
         i = end
+    if ntr and not n_read:
+        raise ValueError("MIDI ファイルが途中で切れている(トラックが 1 つも読めない)")
     return div, sorted(ev, key=lambda e: (e[0], e[1] != "tempo", e[1] == "on"))
 
 
@@ -105,7 +128,7 @@ def read_midi(path, start=0.0, end=None, with_soft=False, with_sostenuto=False):
             sostenuto.append((t, data))
     notes.sort()
     if end is None:
-        end = max(s + du for s, _, _, du in notes)
+        end = max((s + du for s, _, _, du in notes), default=0.0)
     notes = [(s - start, n, v, du) for s, n, v, du in notes if start <= s < end]
     def clip(evs):
         # 区間の頭の状態を引き継ぐ

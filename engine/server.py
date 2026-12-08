@@ -5,11 +5,13 @@
 - `ws://127.0.0.1:<port>/ws?token=<token>`: token と Origin(同じオリジン。Origin のない接続 = Link などの
   ブラウザでないもの)を確かめる。開発用に --allow-origin で足せる(例 http://localhost:5173)。
   HTTP の Host も 127.0.0.1 / localhost に限る(DNS リバインディング対策)。
-- `editor/dist` があれば静的ファイルとして配る。`/` を開くと `/?port=…&token=…` にリダイレクトする。
+- `editor/dist` があれば静的ファイルとして配る。画面は `/?port=…&token=…`(起動したときに表示する URL・Link の窓・
+  /app/show が開く)。token なしの `/` は使い方のページを返し、token は渡さない(token が正しく port が違うときだけ直した URL へ)。
 - 1 本の接続 = 1 つのプロジェクト。画面が 2 つつながったら後から来たほうを優先し、前の接続には
   `error: replaced` を送って切る。切れてもキャッシュは残す。
 
-受けるメッセージ(§4.1): hello・project.set・view・transport.play・transport.stop・audition・audition.stop・export。
+受けるメッセージ(§4.1): hello・project.set・view・transport.play・transport.stop・audition・audition.stop・export
+(kind: "take" は DAW のトラックに置く用の TAKE。§6.2。take.py)。
 link.* の WebSocket のメッセージは使わない(Link は共有バッファ + HTTP。§6.1。linkapi.py)→ bad_request。
 送るメッセージ(§4.2): hello.ok・tuning.keys・status(§4.3。rev が変わった最初は full、そのあとは変わった音符だけ。
 多くても 5 Hz)・transport(再生中は 20 Hz)・export.progress / export.done / export.error・error。
@@ -23,13 +25,18 @@ import secrets
 import socket
 import sys
 import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
+from urllib.parse import urlencode
 
 from aiohttp import WSMsgType, web
 
 from . import ENGINE_VERSION, PROTOCOL, ROOT, state_dir
-from .linkapi import LinkMixin
-from .project import ProjectError, compile_project, make_tuning, sample_of, tuning_keys
+from .linkapi import LinkMixin, compile_checked
+from .project import ProjectError, make_tuning, sample_of, tuning_keys
+from .take import ExportFail, TakeMixin
 
 STATUS_HZ = 5
 TRANSPORT_HZ = 20
@@ -64,13 +71,22 @@ def pick_port(host="127.0.0.1", start=DEFAULT_PORT, tries=20) -> int:
         return s.getsockname()[1]
 
 
-class Engine(LinkMixin):
-    """サーバー1つ分の状態(計算・再生・接続)。Link とのつなぎは LinkMixin(linkapi.py)。"""
+class Final(NamedTuple):
+    """そろった本番(_await_final の戻り値)。どれも同じ版のもの"""
+    y: object            # ステレオ float32(拍 0 = サンプル 0)
+    cp: object           # その版の Compiled
+    rev: int
+    fs: int
+    doc: dict            # その版のプロジェクト
+    strings_end: int | None   # その版の弦の音の終わり [サンプル](render.Plan.strings_end)
+
+
+class Engine(LinkMixin, TakeMixin):
+    """サーバー1つ分の状態(計算・再生・接続)。Link とのつなぎは LinkMixin(linkapi.py)、TAKE は TakeMixin(take.py)。"""
 
     def __init__(self, fs=None, audio=True, port=None, static_dir=None, allow_origins=(), export_dir=None,
-                 write_state=True, string_cache_bytes=1 << 30):
+                 write_state=True, string_cache_bytes=1 << 30, take_dir=None):
         from .player import Player
-        from .render import Renderer
         self.audio = audio
         dev_fs = Player.default_samplerate() if audio else None
         self.fs = int(fs or dev_fs or 44100)
@@ -79,11 +95,13 @@ class Engine(LinkMixin):
         self.static_dir = Path(static_dir) if static_dir else ROOT / "editor" / "dist"
         self.allow_origins = set(allow_origins)
         self.export_dir = Path(export_dir) if export_dir else documents_dir() / "physpiano" / "exports"
+        # TAKE の置き場所(§6.2)。export_dir だけ渡したとき(テスト)は、その中に置く(本物の書類フォルダに書かない)
+        self._take_init(Path(take_dir) if take_dir else self.export_dir / "takes" if export_dir
+                        else documents_dir() / "physpiano" / "takes")
         self.write_state = write_state
         self.string_cache_bytes = string_cache_bytes
         self.loop: asyncio.AbstractEventLoop | None = None
-        self.renderer = Renderer(self.fs, on_buffer=self._on_buffer, on_error=self._on_render_error,
-                                 string_cache_bytes=string_cache_bytes)
+        self.renderer = self._new_renderer()
         self.player = Player(self.fs) if audio else None
         self.ws: web.WebSocketResponse | None = None   # 今の画面の接続
         self.conns: set = set()
@@ -91,22 +109,80 @@ class Engine(LinkMixin):
         self.cp = None             # その Compiled
         self.rev = None
         self.project_id = None
+        # プロジェクトを変える入口(画面の project.set・Link の attach・画面の hello・サンプルレートの切り替え)を 1 つずつ通す。
+        # どれも compile を await する間にほかの入口が割り込めるので、以前は _switch_fs が await から戻ったあと、
+        # その間に届いた新しい版の rev で古い文書を計算した
+        self._proj_lock = asyncio.Lock()
         self._sent_tuning = None   # 最後に送った tuning.keys の中身
         self._sent_preps = 0       # 最後に送った preps.keys の仕込み表(0 = まだ送っていない)
         self._last_status = {}     # ws → (rev, notes, coverage, pending)
+        self._aud_seq = 0          # 試聴の通し番号(届いた順)
+        self._aud_cut = 0          # この番号までの試聴は鳴らさない(audition.stop を受けた)
+        self._aud_key = {}         # 鍵 → その鍵の最後の試聴の番号
+        # 試聴の計算は専用のスレッドで 1 つずつ(final と下書きで別。final の計算中も下書きの試聴はすぐ鳴る)。
+        # 以前は既定の executor に出していたので、final を連打すると要らなくなったものまで並んで計算し、同じ executor を
+        # 使う compile・mark_stale_from などが待たされた
+        self._aud_pool = {True: ThreadPoolExecutor(1, thread_name_prefix="audition-final"),
+                          False: ThreadPoolExecutor(1, thread_name_prefix="audition")}
+        self._bg: set = set()      # 待たない仕事の task(_spawn)
         self.runner = None
         self.state_path = state_dir() / "engine.json"
         self._link_init()
 
+    def _new_renderer(self):
+        """今の fs の Renderer。on_buffer にはどの Renderer からかを付ける(サンプルレートを切り替えたあと、
+        閉じる途中の古い Renderer が出したバッファを新しい再生・共有バッファに入れないため)"""
+        from .render import Renderer
+        r = Renderer(self.fs, string_cache_bytes=self.string_cache_bytes)
+        r.on_buffer = lambda buf, rev: self._on_buffer(buf, rev, r)
+        r.on_error = lambda msg: self._on_render_error(msg, r)
+        return r
+
     # --- 計算のスレッドから -------------------------------------------------------
-    def _on_buffer(self, buf, rev):
+    def _on_buffer(self, buf, rev, r=None):
+        if r is not None and r is not self.renderer:
+            return   # 作り直す前の Renderer(サンプルレートが違う)
         if self.player is not None:
             self.player.set_buffer(buf)
-        self._link_publish(buf, rev)   # Link がつながっていれば共有バッファにも
+        self._link_publish(buf, rev, r)   # Link がつながっていれば共有バッファにも
 
-    def _on_render_error(self, msg):
+    def _on_render_error(self, msg, r=None):
+        if r is not None and r is not self.renderer:
+            # 閉じる途中の古い Renderer(サンプルレートを切り替えた)の失敗は、今の音とは関係ないので画面には送らない
+            print(f"physpiano engine: 作り直す前の Renderer の失敗(画面には送らない): {msg.get('message')}", file=sys.stderr)
+            return
         if self.loop is not None:
-            self.loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._send_all(msg)))
+            self.loop.call_soon_threadsafe(lambda: self._spawn(self._send_all(msg), "render_error を送る"))
+
+    # --- 待たない仕事・定期の仕事 -----------------------------------------------------
+    def _spawn(self, coro, name):
+        """待たない仕事(書き出し・試聴・サンプルレートの切り替え・送るだけのもの)を task にする。task の参照を持っておき
+        (asyncio は弱い参照しか持たないので、終わる前に消えることがある)、例外で終わったら記録する(以前は黙って消えた)。"""
+        t = asyncio.ensure_future(coro)
+        self._bg.add(t)
+
+        def done(t):
+            self._bg.discard(t)
+            if not t.cancelled() and t.exception() is not None:
+                print(f"physpiano engine: {name} が例外で終わった", file=sys.stderr)
+                traceback.print_exception(t.exception())
+
+        t.add_done_callback(done)
+        return t
+
+    async def _keep_running(self, name, fn):
+        """定期の仕事(status・transport・Link の状態)を回し続ける。例外で抜けたら記録して 1 秒後に作り直す。
+        以前は 1 回の例外でその task が黙って止まり、status も transport も二度と送られなかった。"""
+        while True:
+            try:
+                await fn()
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                print(f"physpiano engine: 定期の仕事 {name} が例外で止まった。1 秒後に作り直す", file=sys.stderr)
+                traceback.print_exc()
+                await asyncio.sleep(1.0)
 
     # --- 送る ---------------------------------------------------------------------
     async def _send(self, ws, msg):
@@ -139,10 +215,40 @@ class Engine(LinkMixin):
             return web.Response(status=403, text="Host が違う")
         return await handler(request)
 
-    async def handle_root(self, request):
+    def _usage_page(self, status=200):
+        """token なし・違う token で画面(/・/mockups/)を開いたときの使い方。token は渡さない。
+        違う token(403)は、たいていエンジンが起動し直して token が変わったあと、前の画面を読み込み直したもの
+        (エディタは「読み込み直す」を勧める)。そのときは、開き直す場所が分かるように先に書く"""
+        restarted = ("この URL の token は、今動いているエンジンのものではない(エンジンが起動し直すと token が変わる)。\n"
+                     "下のどちらかから開き直す(このページを読み込み直しても戻らない)。\n\n") if status == 403 else ""
+        return web.Response(status=status, content_type="text/plain", charset="utf-8", text=(
+            f"physpiano engine {ENGINE_VERSION}\n\n"
+            + restarted +
+            "エディタは token の付いた URL で開く:\n"
+            "- エンジンを起動したときに表示される「画面: http://127.0.0.1:<port>/?port=…&token=…」\n"
+            "- DAW では physpiano Link の窓(上の BROWSER のボタンで、ふつうのブラウザでも開ける)\n\n"
+            "token は、同じ PC のほかのプログラムがエンジンを勝手に使わないための鍵なので、ここでは渡さない。\n"))
+
+    def _page_query(self, request, path):
+        """画面のページの token と port を確かめる。→ None(そのまま配る)か、返す Response。
+        token がない・違う: 使い方のページ(以前は token 付きの URL にリダイレクトしていたので、同じ PC のほかのプロセスが
+        / を開くだけで token を取れた)。token が正しくて port がない・違う: port を直した URL へ(ほかの項目は残す)"""
         q = request.query
-        if q.get("token") != self.token or q.get("port") != str(self.port):
-            raise web.HTTPFound(f"/?port={self.port}&token={self.token}")
+        tok = q.get("token")
+        if tok is None:
+            return self._usage_page()
+        if not secrets.compare_digest(tok.encode("utf-8"), self.token.encode("utf-8")):
+            return self._usage_page(403)
+        if q.get("port") != str(self.port):
+            qq = dict(q)
+            qq["port"] = str(self.port)
+            raise web.HTTPFound(f"{path}?{urlencode(qq)}")
+        return None
+
+    async def handle_root(self, request):
+        bad = self._page_query(request, "/")
+        if bad is not None:
+            return bad
         index = self.static_dir / "index.html"
         if index.is_file():
             return web.FileResponse(index)
@@ -158,11 +264,11 @@ class Engine(LinkMixin):
         return web.FileResponse(p)
 
     async def handle_mockup(self, request):
-        """docs/mockups/ の画面の試作(例 /mockups/instrument.html)。/ と同じく port・token を URL に付けて開かせる。"""
-        q = request.query
+        """docs/mockups/ の画面の試作(例 /mockups/instrument.html)。/ と同じく port・token の付いた URL で開く。"""
         name = request.match_info["name"]
-        if q.get("token") != self.token or q.get("port") != str(self.port):
-            raise web.HTTPFound(f"/mockups/{name}?port={self.port}&token={self.token}")
+        bad = self._page_query(request, f"/mockups/{name}")
+        if bad is not None:
+            return bad
         base = (ROOT / "docs" / "mockups").resolve()
         p = (base / name).resolve()
         if p.parent != base or not p.is_file():
@@ -224,7 +330,6 @@ class Engine(LinkMixin):
                 try:
                     await self.dispatch(ws, state, msg)
                 except Exception as e:  # noqa: BLE001
-                    import traceback
                     traceback.print_exc()
                     err = {"type": "error", "code": "internal", "message": f"{type(e).__name__}: {e}"}
                     if "req" in msg:
@@ -263,11 +368,12 @@ class Engine(LinkMixin):
         if t == "audition":
             return await self.on_audition(ws, msg, req)
         if t == "audition.stop":
+            self._aud_cut = self._aud_seq   # 計算中の試聴は、できても鳴らさない
             if self.player is not None:
                 self.player.audition_stop()
             return
         if t == "export":
-            asyncio.ensure_future(self.on_export(ws, msg))
+            self._spawn(self.on_export(ws, msg), "export")
             return
         if t.startswith("link."):
             return await self._bad(ws, f"{t} は使わない(physpiano Link は共有バッファ + HTTP。§6.1)", req)
@@ -284,21 +390,34 @@ class Engine(LinkMixin):
             return await self._bad(ws, "client は \"editor\" か \"link\"")
         state["hello"] = True
         state["client"] = client
-        self._sent_preps = 0   # 新しい画面には、次の project.set で仕込みを送り直す
         if client == "editor":
             old, self.ws = self.ws, ws
             if old is not None and old is not ws and not old.closed:
                 await self._send(old, {"type": "error", "code": "replaced", "message": "別の画面が接続した"})
                 await old.close()
-        pid = self.project_id if self.project_id is not None else msg.get("project_id")
-        await self._send(ws, {"type": "hello.ok", "engine_version": ENGINE_VERSION, "protocol": PROTOCOL,
-                              "project_id": pid, "sample_rate": self.fs})
-        # 接続したときの鍵の表(プロジェクトがまだなければ 12 平均律)
-        keys = self.cp.keys if self.cp is not None else tuning_keys(make_tuning(None, fs=self.fs))
-        await self._send(ws, {"type": "tuning.keys", "rev": self.rev if self.rev is not None else 0, "keys": keys})
-        if ws is self.ws:
-            self._last_status.pop(ws, None)
-            await self._link_on_hello(ws)   # Link がつながっていれば、DAW のソングの版を画面に渡す
+        async with self._proj_lock:   # _link_on_hello が rev を上げる(ほかの入口と同じく 1 つずつ)
+            # 新しい画面には、次の project.set で仕込み・テンポの点の多すぎも送り直す(ロックの中で戻す。外で戻すと、
+            # ロックを待つ間に入った attach などが、まだ hello.ok を送っていないこの画面のつもりで印を付け直す)
+            self._sent_preps = 0
+            self._tempo_warned = False
+            pid = self.project_id if self.project_id is not None else msg.get("project_id")
+            await self._send(ws, {"type": "hello.ok", "engine_version": ENGINE_VERSION, "protocol": PROTOCOL,
+                                  "project_id": pid, "sample_rate": self.fs})
+            state["ready"] = True   # hello.ok を送った(ほかの入口がこの画面に project.load などを送ってよい)
+            # 接続したときの鍵の表(プロジェクトがまだなければ 12 平均律)
+            keys = self.cp.keys if self.cp is not None else tuning_keys(make_tuning(None, fs=self.fs))
+            await self._send(ws, {"type": "tuning.keys", "rev": self.rev if self.rev is not None else 0, "keys": keys})
+            if ws is self.ws:
+                self._last_status.pop(ws, None)
+                await self._link_on_hello(ws)   # Link がつながっていれば、DAW のソングの版を画面に渡す
+
+    def _ready_ws(self):
+        """今の画面の接続。まだ hello.ok を送っていなければ None(hello がロックを待っている間に、ほかの入口が
+        project.load などを hello.ok より先に送らないように)"""
+        ws = self.ws
+        if ws is None or ws.closed or not self._ws_state.get(ws, {}).get("ready"):
+            return None
+        return ws
 
     async def on_project_set(self, ws, msg):
         rev, doc = msg.get("rev"), msg.get("project")
@@ -309,16 +428,18 @@ class Engine(LinkMixin):
                 self.ws = ws
             else:
                 return await self._bad(ws, "project.set を送れるのは最後に hello した画面だけ")
-        if self._guard_set(ws, doc):
-            return   # project.load を渡した直後に届いた、読み込む前のプロジェクト(DAW のソングの版を守る)
-        fs = self.fs
-        try:
-            cp = await asyncio.get_running_loop().run_in_executor(None, compile_project, doc, fs)
-        except ProjectError as e:
-            return await self._send(ws, e.to_msg(rev=rev))
-        if fs != self.fs:   # 計算している間にサンプルレートが変わった
-            cp = await asyncio.get_running_loop().run_in_executor(None, compile_project, doc, self.fs)
-        await self._set_project(doc, cp, rev, ws)
+        # compile を待つ間に attach・サンプルレートの切り替えが割り込まないように、入口のロックを持ったまま入れ替える
+        # (fs もこの間は変わらない)
+        async with self._proj_lock:
+            if ws is not self.ws:
+                return   # ロックを待つ間に別の画面が hello した(この画面は replaced。後から来た画面を優先する)
+            if self._guard_set(ws, doc, rev):
+                return   # project.load より前に画面が送っていたプロジェクト(DAW のソングの版を守る)
+            try:
+                cp = await asyncio.get_running_loop().run_in_executor(None, compile_checked, doc, self.fs)
+            except ProjectError as e:
+                return await self._send(ws, e.to_msg(rev=rev))
+            await self._set_project(doc, cp, rev, ws)
 
     async def on_play(self, ws, msg, req):
         beat = msg.get("beat", 0.0)
@@ -350,18 +471,62 @@ class Engine(LinkMixin):
         cp = self.cp
         if cp is not None and key not in cp.key_f0:
             return await self._send(ws, {"type": "error", "code": "tuning_error", "message": f"鍵 {key} は音律で鳴らない", **req})
+        # 計算はスレッドに出して、ここでは待たない。final(仕込んだ音)は低音で数秒かかり、以前はその間 WebSocket の受信が
+        # 止まって audition.stop・transport.stop も次の試聴も効かなかった
+        self._aud_seq += 1
+        seq = self._aud_seq
+        self._aud_key[key] = seq
+        self._spawn(self._audition(ws, req, seq, msg.get("final") is True, cp, key, float(cents), int(vel),
+                                   float(min(len_s, 30.0))), "audition")
+
+    def _audition_live(self, seq, key, final) -> bool:
+        """試聴 seq の音ができたとき、まだ鳴らしてよいか。audition.stop のあと・同じ鍵の新しい試聴のあとは鳴らさない。
+        final は計算が長いので、ほかの鍵でも新しい試聴が来ていれば鳴らさない(数秒後に前の音が鳴りださないように)"""
+        if seq <= self._aud_cut or self._aud_key.get(key) != seq:
+            return False
+        return not final or seq == self._aud_seq
+
+    async def _audition(self, ws, req, seq, final, cp, key, cents, vel, len_s):
+        r = self.renderer
         # final: true = 仕込んだ音(本物の弦をその場で計算。2 回目からはキャッシュ)。なければ下書き
-        fn = self.renderer.audition_final if msg.get("final") is True else self.renderer.audition_audio
-        y = await asyncio.get_running_loop().run_in_executor(
-            None, fn, cp, key, float(cents), int(vel), float(min(len_s, 30.0)))
-        if y is None:
+        fn = r.audition_final if final else r.audition_audio
+        def run():
+            # 始める前に確かめる: 順番を待つ間に新しい試聴・stop が来ていれば計算しない(連打したとき、間のものは飛ばす)
+            if not self._audition_live(seq, key, final):
+                return None
+            return fn(cp, key, cents, vel, len_s)
+
+        try:
+            y = await asyncio.get_running_loop().run_in_executor(self._aud_pool[final], run)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            return await self._send(ws, {"type": "error", "code": "internal",
+                                         "message": f"試聴の音を作れない: {type(e).__name__}: {e}", **req})
+        if y is None or r is not self.renderer or not self._audition_live(seq, key, final):
+            return   # 鳴らない鍵・サンプルレートが変わった・新しい試聴か stop が来た
+        player = self.player
+        if player is None:
             return
         try:
-            self.player.audition(key, y)
+            player.audition(key, y)
         except Exception as e:  # noqa: BLE001
             await self._send(ws, {"type": "error", "code": "internal", "message": f"音声の出力装置が開けない: {e}", **req})
 
     async def on_export(self, ws, msg):
+        """書き出し(待たない task)。どこで失敗しても export.error(internal)で返す。以前は例外が出ると何も返さずに
+        task が黙って終わり、画面は書き出し中のまま止まった。kind があれば TAKE(§6.2。take.py)。"""
+        try:
+            if msg.get("kind") is not None:
+                return await self._export_take(ws, msg)
+            await self._export(ws, msg)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            await self._send(ws, {"type": "export.error", "req": msg.get("req"), "code": "internal",
+                                  "message": f"書き出しに失敗した: {type(e).__name__}: {e}"})
+
+    async def _export(self, ws, msg):
         req = msg.get("req")
         sb, eb = msg.get("start_beat", 0.0), msg.get("end_beat")
         num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
@@ -371,24 +536,17 @@ class Engine(LinkMixin):
         if self.cp is None:
             return await self._send(ws, {"type": "export.error", "req": req, "code": "bad_request",
                                          "message": "プロジェクトがまだない(先に project.set)"})
-        r = self.renderer
-        total = None
-        while True:
-            rev = self.rev
-            y = r.final_for(rev)
-            if y is not None and rev == self.rev:
-                break
-            if r.failed is not None and r.failed[0] == rev:
-                return await self._send(ws, {"type": "export.error", "req": req, "code": "render_error",
-                                             "message": r.failed[1]})
-            st = r.snapshot()
-            if st.rev == rev:
-                total = max(total or 0, st.pending)
-                frac = 0.0 if not total else max(0.0, min(0.99, 1 - st.pending / total))
-                await self._send(ws, {"type": "export.progress", "req": req, "fraction": round(frac, 3)})
-            await asyncio.sleep(0.25)
-        cp = self.cp
-        fs = self.fs
+
+        async def progress(frac):
+            await self._send(ws, {"type": "export.progress", "req": req, "fraction": frac})
+
+        try:
+            fin = await self._await_final(progress, alive=lambda: not ws.closed)   # 画面が切れたら待ち続けない
+        except ExportFail as e:
+            return await self._send(ws, {"type": "export.error", "req": req, "code": e.code, "message": e.message})
+        if fin is None:
+            return
+        y, cp, fs = fin.y, fin.cp, fin.fs
         a = sample_of(cp.tempo.sec(float(sb)), fs)
         b = len(y) if eb is None else sample_of(cp.tempo.sec(float(eb)), fs)
         if b <= a:
@@ -414,6 +572,36 @@ class Engine(LinkMixin):
             return await self._send(ws, {"type": "export.error", "req": req, "code": "internal", "message": str(e)})
         await self._send(ws, {"type": "export.progress", "req": req, "fraction": 1.0})
         await self._send(ws, {"type": "export.done", "req": req, "path": str(path)})
+
+    async def _await_final(self, progress, alive=None) -> Final | None:
+        """今の版の本番がそろうのを待つ(export と TAKE の共通)。待つ間にプロジェクトが変わったら、新しい版を待ち直す
+        (書くのは、そろったときの最新の版の音。そろったあとに来た版は次の書き出しで)。サンプルレートを切り替えたら
+        新しい Renderer を待つ(古いものは本番を出さない)。
+        progress(fraction): 進み具合(0〜0.99)を知らせる。alive(): False になったら待つのをやめて None。
+        → Final(どれも同じ版のもの。await を挟まずに読む)。計算に失敗した版・プロジェクトがないときは ExportFail。"""
+        total = None
+        while True:
+            if alive is not None and not alive():
+                return None
+            if self.cp is None:
+                # サンプルレートを切り替えて計算し直せなかった(_switch_fs)。以前は来ない本番を待ち続けた
+                raise ExportFail("bad_request", "プロジェクトがない(サンプルレートを切り替えて計算し直せなかった。"
+                                                "編集すると計算し直す)")
+            r = self.renderer
+            rev = self.rev
+            y = r.final_for(rev)
+            if y is not None and rev == self.rev:
+                end = r.final_end
+                return Final(y, self.cp, rev, self.fs, self.project,
+                             end[1] if end is not None and end[0] == rev else None)
+            if r.failed is not None and r.failed[0] == rev:
+                raise ExportFail("render_error", r.failed[1])
+            st = r.snapshot()
+            if st.rev == rev:
+                total = max(total or 0, st.pending)
+                frac = 0.0 if not total else max(0.0, min(0.99, 1 - st.pending / total))
+                await progress(round(frac, 3))
+            await asyncio.sleep(0.25)
 
     # --- 定期的に送るもの ------------------------------------------------------------
     async def _status_pump(self):
@@ -494,12 +682,15 @@ class Engine(LinkMixin):
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             self.state_path.write_text(json.dumps({"port": self.port, "pid": os.getpid(), "token": self.token}),
                                        encoding="utf-8")
-        self._tasks = [asyncio.ensure_future(self._status_pump()), asyncio.ensure_future(self._transport_pump()),
-                       asyncio.ensure_future(self._link_pump())]
+        self._tasks = [asyncio.ensure_future(self._keep_running("status", self._status_pump)),
+                       asyncio.ensure_future(self._keep_running("transport", self._transport_pump)),
+                       asyncio.ensure_future(self._keep_running("link", self._link_pump))]
 
     async def stop(self):
-        for t in getattr(self, "_tasks", []):
+        for t in getattr(self, "_tasks", []) + list(self._bg):
             t.cancel()
+        for pool in self._aud_pool.values():
+            pool.shutdown(wait=False, cancel_futures=True)
         for ws in list(self.conns):
             await ws.close()
         if self.runner is not None:

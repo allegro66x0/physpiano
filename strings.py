@@ -30,7 +30,7 @@ import math
 import numpy as np
 from numba import njit
 
-from params import FS, NoteParams, Prep  # noqa: F401
+from params import FS, NoteParams, Prep, n_strings_for  # noqa: F401
 
 
 # ----------------------------------------------------------------------------
@@ -321,8 +321,9 @@ DETUNE_FLOOR_HZ = 0.1
 
 
 def unison_layout(f0: float, n: int | None = None, detune: float = 1.0) -> list[float]:
-    """各弦のデチューン [セント]。本数 n を省くとグランドピアノの張り方に合わせて
-    E1(41 Hz)未満は1本、G2(約 100 Hz)未満は2本、それより上は3本。
+    """各弦のデチューン [セント]。本数 n を省くと params.n_strings_for(NoteParams.n_strings と同じ。グランドピアノの
+    張り方で、40 Hz 未満 = D#1 までは1本、90 Hz 未満 = F2 までは2本、F#2 から上は3本)。以前はここだけ 41 / 100 Hz で、
+    F#2・G2 を2本にしていた(エンジン・render_note は NoteParams.n_strings を渡すので、音には出ていなかった)。
     デチューン幅 d は中音域で約 1 セント、高音ほど少し広く(上限 2 セント)。
     ただし周波数差で最低 0.1 Hz は離す(低音でセントだけで決めると、うなりの周期が
     数十秒になって余韻の段が音の中に現れないため)。上限 3 セント。
@@ -332,7 +333,7 @@ def unison_layout(f0: float, n: int | None = None, detune: float = 1.0) -> list[
     d_floor = 1200 * math.log2(1 + DETUNE_FLOOR_HZ / f0)
     d = min(max(d, d_floor), 3.0) * detune
     if n is None:
-        n = 1 if f0 < 41.0 else (2 if f0 < 100.0 else 3)
+        n = n_strings_for(f0)
     if n <= 1:
         return [0.0]
     if n == 2:

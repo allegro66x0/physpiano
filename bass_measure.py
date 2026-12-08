@@ -168,7 +168,7 @@ def centroid(y, t0, t1, fs=FS):
 
 def note_audio(f0, vel, p, dur=2.5, fs=FS):
     """render_note → bridge_coupling → to_audio(wet=0)(ユーザーの測り方)。(音, 弦の力, ハンマーの力)"""
-    x, _, _, hf = render_note(f0, vel, dur, params=p, return_info=True, fs=fs)
+    x, _, _, hf = render_note(f0, vel, dur, params=p, return_info=True, fs=fs)[:4]
     y = to_audio(bridge_coupling(x, f0, fs=fs), fs=fs, wet=0.0, normalize=False)
     return y, x, hf
 

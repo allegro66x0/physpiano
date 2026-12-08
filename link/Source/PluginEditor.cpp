@@ -58,6 +58,16 @@ LinkEditor::LinkEditor (LinkProcessor& p) : AudioProcessorEditor (&p), proc (p)
     addAndMakeVisible (startButton);
     browserButton.onClick = [this] { proc.getClient().showEditor(); };
     startButton.onClick = [this] { proc.getClient().startEngine(); };
+    addAndMakeVisible (takeChip);
+    addAndMakeVisible (muteButton);
+    muteButton.setTooltip ("LIVE: play the engine's sound. MUTED: output silence and don't wait in bounces "
+                           "(use after placing a TAKE on a track, so it doesn't sound twice)");
+    muteButton.onClick = [this]
+    {
+        proc.muted.store (! proc.muted.load());
+        timerCallback();
+    };
+    proc.getClient().wantEngine(); // 窓を開いた: エンジンがいなければ起動する
 
     webAvailable = juce::WebBrowserComponent::areOptionsSupported (webOptions());
     if (! webAvailable)
@@ -94,6 +104,10 @@ void LinkEditor::timerCallback()
     startButton.setVisible (! info.connected);
     browserButton.setEnabled (info.connected);
     updateWeb();
+    const bool m = proc.muted.load();
+    muteButton.setButtonText (m ? "MUTED" : "LIVE");
+    muteButton.setColour (juce::TextButton::textColourOffId, m ? red : ink);
+    takeChip.update (info, proc.getFlags().tempoMismatch.load());
     if (startWas != startButton.isVisible())
         resized();
     repaint (stripArea());
@@ -131,7 +145,14 @@ void LinkEditor::resized()
     auto strip = getLocalBounds().removeFromTop (stripHeight).reduced (8, 4);
     browserButton.setBounds (strip.removeFromRight (78));
     strip.removeFromRight (6);
-    startButton.setBounds (strip.removeFromRight (104));
+    if (startButton.isVisible())
+    {
+        startButton.setBounds (strip.removeFromRight (104));
+        strip.removeFromRight (6);
+    }
+    muteButton.setBounds (strip.removeFromRight (62));
+    strip.removeFromRight (6);
+    takeChip.setBounds (strip.removeFromRight (230));
 
     if (web != nullptr)
         web->setBounds (getLocalBounds().withTrimmedTop (stripHeight));
@@ -202,7 +223,7 @@ void LinkEditor::paint (juce::Graphics& g)
         status << "  ·  " << info.error;
         warn = true;
     }
-    const int right = (startButton.isVisible() ? startButton.getX() : browserButton.getX()) - 10;
+    const int right = takeChip.getX() - 10;
     g.setColour (warn ? red : dim);
     g.setFont (juce::Font (juce::FontOptions (11.0f)).withExtraKerningFactor (0.04f));
     g.drawText (status, strip.withRight (juce::jmax (strip.getX(), right)), juce::Justification::centredLeft, true);
@@ -233,6 +254,148 @@ void LinkEditor::paint (juce::Graphics& g)
     g.drawText (webAvailable ? "The editor appears here once the engine is connected."
                              : "WebView2 is not available. Use BROWSER to open the editor.",
                 r.removeFromTop (18), juce::Justification::centredLeft, true);
+}
+
+// ---------------------------------------------------------------------------- TAKE のチップ
+
+void TakeChip::update (const EngineInfo& info, bool warn)
+{
+    const auto before = std::make_tuple (take.state, take.fraction, take.rev, currentRev, connected, tempoWarn, take.path);
+    connected = info.connected && info.attached;
+    take = info.take;
+    currentRev = info.rev;
+    tempoWarn = warn;
+    if (take.state != "idle")
+        requestedMs = -1.0e9; // エンジンが動き始めた(か終わった)
+    setTooltip (take.state == "error" ? "TAKE failed: " + take.error
+                : take.state == "done" ? "Drag to a track in the DAW. Right-click: show in folder / copy path / export again"
+                                         + juce::String (isOld() ? ". OLD: the project changed after this take (click to export again)" : "")
+                                       : "Export the song as a wav to drag into a DAW track (Ctrl+Shift+E in the editor)");
+    if (before != std::make_tuple (take.state, take.fraction, take.rev, currentRev, connected, tempoWarn, take.path))
+        repaint();
+}
+
+void TakeChip::start()
+{
+    if (! connected || take.state == "rendering")
+        return;
+    requestedMs = juce::Time::getMillisecondCounterHiRes();
+    proc.getClient().startTake (proc.getTrackName());
+    repaint();
+}
+
+void TakeChip::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    const bool waiting = juce::Time::getMillisecondCounterHiRes() - requestedMs < 3000.0;
+    const bool rendering = take.state == "rendering" || waiting;
+    const bool done = take.state == "done" && ! waiting;
+    const bool bad = take.state == "error" && ! waiting;
+
+    g.setColour (paper);
+    g.fillRect (r);
+    if (rendering)
+    {
+        g.setColour (hair);
+        g.fillRect (r.withWidth (r.getWidth() * (float) juce::jlimit (0.0, 1.0, take.state == "rendering" ? take.fraction : 0.0)));
+    }
+    g.setColour (bad ? red : (isMouseOver() || dragging) ? ink : hair);
+    g.drawRect (r, 1.0f);
+
+    auto t = getLocalBounds().reduced (8, 0);
+    juce::String text;
+    if (rendering)
+        text = take.state == "rendering" ? "TAKE " + juce::String (juce::roundToInt (take.fraction * 100.0)) + "%" : "TAKE ...";
+    else if (done)
+    {
+        // つかむところ(3 本の線)
+        g.setColour (ink);
+        const float x = (float) t.getX(), cy = (float) t.getCentreY();
+        for (int i = -1; i <= 1; ++i)
+            g.fillRect (x, cy + (float) i * 3.0f - 0.5f, 8.0f, 1.0f);
+        t.removeFromLeft (14);
+        const auto s = juce::roundToInt (take.seconds());
+        text = "TAKE r" + juce::String (take.rev) + " · BAR " + juce::String (juce::jmax (1, take.bar)) + " · "
+               + juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2);
+    }
+    else
+        text = "EXPORT TAKE";
+
+    if (tempoWarn && done)
+    {
+        g.setColour (red);
+        g.fillEllipse ((float) t.getRight() - 5.0f, (float) t.getCentreY() - 2.5f, 5.0f, 5.0f);
+        t.removeFromRight (10);
+    }
+    if (isOld())
+    {
+        g.setColour (red);
+        g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)).withExtraKerningFactor (0.12f));
+        g.drawText ("OLD", t.removeFromRight (28), juce::Justification::centredRight);
+    }
+    g.setColour (! connected ? dim : bad ? red : ink);
+    g.setFont (juce::Font (juce::FontOptions (11.0f)).withExtraKerningFactor (0.08f));
+    g.drawText (text, t, done ? juce::Justification::centredLeft : juce::Justification::centred, true);
+}
+
+void TakeChip::mouseDown (const juce::MouseEvent& e)
+{
+    dragging = false;
+    if (e.mods.isPopupMenu())
+        showMenu();
+}
+
+void TakeChip::mouseDrag (const juce::MouseEvent& e)
+{
+    // 4 px 動いたら、書き出した wav を OS のドラッグ&ドロップで出す(WebView の外から。§6.2)
+    if (dragging || e.mods.isPopupMenu() || e.getDistanceFromDragStart() < 4 || ! canDrag())
+        return;
+    dragging = true;
+    repaint();
+    juce::DragAndDropContainer::performExternalDragDropOfFiles ({ take.path }, false, this,
+                                                                [safe = juce::Component::SafePointer<TakeChip> (this)]
+                                                                {
+                                                                    if (safe != nullptr)
+                                                                    {
+                                                                        safe->dragging = false;
+                                                                        safe->repaint();
+                                                                    }
+                                                                });
+}
+
+void TakeChip::mouseUp (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu() || dragging || e.getDistanceFromDragStart() >= 4)
+        return;
+    // 押しただけ: まだないか失敗したなら書く。古い(OLD)なら書き直す。できていて新しければ何もしない(ドラッグで使う)
+    if (take.state == "idle" || take.state == "error" || isOld())
+        start();
+}
+
+void TakeChip::showMenu()
+{
+    juce::PopupMenu m;
+    const bool has = juce::File (take.path).existsAsFile();
+#if JUCE_MAC
+    m.addItem (1, "Show in Finder", has);
+#else
+    m.addItem (1, "Show in Explorer", has);
+#endif
+    m.addItem (2, "Copy path", take.path.isNotEmpty());
+    m.addSeparator();
+    m.addItem (3, "Export again", connected && take.state != "rendering");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                     [safe = juce::Component::SafePointer<TakeChip> (this)] (int id)
+                     {
+                         if (safe == nullptr)
+                             return;
+                         if (id == 1)
+                             juce::File (safe->take.path).revealToUser();
+                         else if (id == 2)
+                             juce::SystemClipboard::copyTextToClipboard (safe->take.path);
+                         else if (id == 3)
+                             safe->start();
+                     });
 }
 
 } // namespace physpiano
