@@ -258,19 +258,22 @@ University of Iowa MIS の Steinway B(`refs/iowa/`。ユーザーが「いちば
   Salamander = Yamaha C5 は 0.8〜1.0)。この形(E2 → F2 で段)を B にかけると、A1〜A3 で Iowa の 0.9〜1.07 倍になる。
   曲で聴き比べて「硬さを Iowa に」を選んだ。鍵ごとの整音の表はこの音で測り直した(変化は 0.3 dB 以下)、較正は変わらない
 
-## 響板の補正の作り直し(v10 の候補、2026-12-08、下書き)
+## 響板の補正の作り直し(v10・音色の版 7、2026-12-08、エンジン 0.5.0 から既定)
 
 響板 v8 の全体の補正(`body.V7_FIX`)と v6m の低域(`V5_FIX`)には、UAD Ravel を測った値が入っている。Ravel の利用許諾は
 出力を測って別の製品の参考にすることを禁じているので、公開の前に、**Iowa・Salamander・物理だけ**から作り直す。
-v5・v6 の作り方を手順として書き起こした `board_fix_lab.py` を作り、候補を 3 つ足した(`body.BOARD_SPECS` の
-`v10`・`v10b`・`v10c`)。**既定は v8 のまま**。どれにするかは聴いてから決める(未定)。
+v5・v6 の作り方を手順として書き起こした `board_fix_lab.py` を作り、候補を 3 つ作って v8 と聴き比べた(`v10`・`v10b`・`v10c`)。
+**どれも v8 と聞き分けにくかった**(Ravel を測った補正を外しても、音はほとんど損なわれない)ので、真ん中の **v10 を既定にした**
+(2026-12-08。v10b・v10c は body.py から外した。曲線は `board_fix_lab.py` の CANDIDATES、body.py の中身は 5e7cd45)。
+あわせて、補正のほかに Ravel を測って決めた値のうち、測り直して「置き換えるだけ」だったもの(docs/ravel_free_audit.md の (a))を
+入れた **音色の版 7** を既定にした。
 
 ```sh
 python board_fix_lab.py measure                  # 録音と physpiano(響板 v4)を倍音ごとに測る(6 分)→ analysis/ruler/board_fix_v4.json
 python board_fix_lab.py curve                    # 曲線の表と、候補の (Hz, dB) の点(body.py の V10_FIX などはこの出力を写したもの)
 python board_fix_lab.py measure --board v10      # 候補で測り直す(補正が効いているかの確かめ)
 python board_fix_lab.py curve --tag v10
-python board_fix_lab.py loud v8 v10 v10b v10c    # 鍵ごとの大きさ(evenness_lab と同じ測り方)を比べる
+python board_fix_lab.py loud v8 v10              # 鍵ごとの大きさ(evenness_lab と同じ測り方)を比べる
 ```
 
 手順(測り方の正は `board_fix_lab.py` の冒頭):
@@ -315,7 +318,7 @@ python board_fix_lab.py loud v8 v10 v10b v10c    # 鍵ごとの大きさ(evennes
 - v6 との比べ(作り方を再現できているか): 中高域の形(1.1〜1.8 kHz の山、2.5〜4 kHz のへこみ)は v6 と同じ向き。へこみは
   v6 より浅い(−3.5 dB、v6 は −6 dB)。違いは、左右の扱い・雑音の床・その後に変えた弦(中音のフェルトなど)
 
-### 候補
+### 候補(聴き比べたもの。既定にしたのは v10)
 
 | 版 | 全体の補正 | 1 音ずつ(E5 から上) |
 |---|---|---|
@@ -329,23 +332,36 @@ python board_fix_lab.py loud v8 v10 v10b v10c    # 鍵ごとの大きさ(evennes
 - v8 と比べると(A4 までの音): 55〜70 Hz が 7〜8 dB、100〜170 Hz が 4.5〜7 dB 少なく、250〜500 Hz が 2 dB 多い(v10c は 0.6 dB)、
   1.4〜1.8 kHz が 1.8 dB 少なく、2.5〜3.5 kHz が 2 dB 多い(v10c は 4 dB)、6〜10 kHz が 4 dB 少ない(v10b は 8 dB)
 - 鍵ごとの大きさ(mf、整音なし)は v8 と比べて、A0〜G1 が −1.4〜−3.7 dB、D2・D3 が −2.5〜−2.7 dB、D4〜G4 が +1.6〜+2.2 dB、
-  F#6〜C8 が −1.3〜−5.3 dB(v10。v10b は高音で −8.5 dB まで)。整音の表(EVEN_DB)は v8 で測ったものをそのまま使っていて、
-  候補で測り直すと表とのずれは標準偏差 0.7 dB、最大 2.2 dB(D2・D3 は v8 の補正の山で大きく出ていた分を表が下げていた)
+  F#6〜C8 が −1.3〜−5.3 dB(v10。v10b は高音で −8.5 dB まで)。v8 で測った整音の表(EVEN_DB)とのずれは、標準偏差 0.7 dB、
+  最大 2.2 dB(D2・D3 は v8 の補正の山で大きく出ていた分を表が下げていた)
 
-聴き比べは `out/board_v10/`(README.md に聴きどころ)。作り直すとき:
+聴き比べは `out/board_v10/`(README.md に聴きどころ)。作り直すとき(v10b・v10c は 5e7cd45 の body.py で):
 
 ```sh
 python modal_lab.py --no-ravel --steinway --out out/board_v10/notes --pieces pp_low pp_mid pp_high ff_low ff_mid ff_high g2 mid scale \
-  --variants v8=body.BOARD:v8 v10=body.BOARD:v10 v10b=body.BOARD:v10b v10c=body.BOARD:v10c
-python song_lab.py --out out/board_v10/songs --variants v8=body.BOARD:v8 v10=body.BOARD:v10 v10b=body.BOARD:v10b v10c=body.BOARD:v10c
+  --variants v8=body.BOARD:v8 v10=body.BOARD:v10
+python song_lab.py --out out/board_v10/songs --variants v8=body.BOARD:v8 v10=body.BOARD:v10
 ```
 
-未定(聴いてから決める):
+### 既定にしたとき(2026-12-08)
 
-- 既定をどの候補にするか(v8 のままは公開できない)
-- 選んだ版で、鍵ごとの整音の表(`evenness_lab.py`)と音量の較正(`CAL_GAIN`)を測り直すか。ゴールデンの更新
-- V6_FIX の 8 kHz より上(8.7 kHz +15・10 kHz +18・16 kHz +18 dB)は、Iowa では測れず v5 の上限(+18 dB)をそのまま使った点。
-  これも作り直すか(board_fix_lab の高域は、2 台を合わせると 9 kHz で +10 dB)
-- Ravel を測った値を含む版(v5・v6m・v7・v8・v9)と、その説明を消すか
-- 響板の補正のほかに Ravel を測って決めた値(アクションのノイズ・高音のローパス・縦振動の音域の弱め方など 7 項目)は、
-  Iowa・Salamander だけで測り直した(docs/ravel_free_audit.md。既定はまだ変えていない)
+- **響板 v10** = v4 + `V10_FIX` + 1 音ずつの補正の上側 `V6_FIX`(Iowa)+ 次の 2 つ:
+  - 整音の表を v10 と版 7 で測り直した(`body.EVEN_DB_V10`。`python evenness_lab.py`)。v8 の表(`EVEN_DB`。v8・v9 はこちらのまま)
+    とのずれは標準偏差 0.71 dB、最大 2.3 dB(D3)。響板の版ごとに表を持てるようにした(`BOARD_SPECS` の even に表の名前)
+  - 高音のローパスの C7 の k を測り直した 1.44 に(`V10_TREBLE_LP`。v4・v8 は 1.35。C8 は録音で決まらないので 1.3 のまま)
+- **音色の版 7** = 版 6 + `remeasure7`: 中高音の弦の硬さの C5 の点を 1.45 → 1.6(`params._INHARM7`)、二段減衰の初期の A#3 の点を
+  0.45 → 0.54(`params._PROMPT7`)。ほかの点(C4・C6 の弦の硬さ、A3 の初期、t60_high5 = 2.0)は測り直しても同じ値だった
+- **音量の較正(`CAL_GAIN`)は変えていない**: v10 の C4 は打鍵の直後のピークが v8 より 2.05 dB 低い(−14.05 dBFS)が、0〜0.6 s の
+  RMS は 0.1 dB しか違わない(v8 の補正は 100〜170 Hz が多く、打鍵のノックが大きかった)。ピークに合わせると、版を書いて保存した
+  曲まで 2 dB 大きくなる(CAL_GAIN は全部の版にかかる)ので、0.4.0 の値のまま。`tests_engine.py` の test_calibration は、0.4.0 の
+  既定(版 6・v8)でピーク、今の既定で RMS を確かめる
+- 選べる版の音は変わらない(`tests_versions.py` の今ある 17 組はそのまま。`board_v10`・`version_7` の 2 組が増えた)
+
+まだ Ravel を測った値が残っているところ(docs/ravel_free_audit.md の (b)・(c)。聴くか物理で決める):
+
+- アクションのノイズの量の形・全体の量・角(`V4_ACTION`。v10 も v4 から受け継ぐ)
+- 縦振動の音域の弱め方(`strings.LONG_FADE_PHYS3`。A#2〜G3 は今の physpiano のほうが倍音の外が 10 dB 多い。55・70・110 Hz の点)
+- E5 から上の 1 音ずつの補正の 8 kHz より上(`V6_FIX` の 8.7・10・16 kHz。v5 の上限 +18 dB をそのまま使った点)
+- 高音のローパスの C8、弦の硬さの C7・C8(録音で測れない。物理で決め直す)
+- Ravel を測った値を含む版(響板 v5・v6m・v7・v8・v9、音色の版 5・6)と、その説明を消すか(非線形 physical3 は既定のまま、
+  縦振動の弱め方を決め直すときに版を上げる)

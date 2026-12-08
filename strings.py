@@ -74,7 +74,8 @@ def two_stage_ratios(p, prompt: float | None = None) -> tuple[float, float]:
         import params as _pm
         t6 = bool(getattr(p, "two_stage6", False))      # 版 6(params._PROMPT6・_AFTER6。C6 より上がゆるやか)
         af = (_pm._AFTER6 if t6 else _pm._AFTER5)(p.f0) * am
-        pr = (_pm._PROMPT6 if t6 else _pm._PROMPT5)(p.f0) * (1.0 if prompt is None else float(prompt) / PROMPT)
+        r7 = t6 and bool(getattr(p, "remeasure7", False))   # 版 7(params._PROMPT7。A#3 を測り直した値に)
+        pr = (_pm._PROMPT7 if r7 else _pm._PROMPT6 if t6 else _pm._PROMPT5)(p.f0) * (1.0 if prompt is None else float(prompt) / PROMPT)
         return min(pr, 0.95 * af), af
     return (PROMPT if prompt is None else float(prompt)), AFTER * am
 

@@ -1,6 +1,6 @@
-"""今の既定(2026-12-04 から)の確認。  python tests_defaults.py
+"""今の既定(2026-12-08 から)の確認。  python tests_defaults.py
 
-1. 既定の値: 音色の版 6・響板 v8・弦の非線形 "physical3"(縦の重み 1。音域の弱め方は LONG_FADE_PHYS3、A4 から上はなし)・
+1. 既定の値: 音色の版 7・響板 v10・弦の非線形 "physical3"(縦の重み 1。音域の弱め方は LONG_FADE_PHYS3、A4 から上はなし)・
    ストレッチ 1。値を書くのは defaults.py だけで、各モジュールの名前・スキーマの default(画面の既定と同じ)がそれと同じ
 2. 既定の呼び出しが、版などを明示した呼び出しとビット単位で同じ(render_note・bridge_coupling・to_audio・
    build_bank・render_performance・エンジンの音律)
@@ -52,8 +52,8 @@ def test_one_place():
 
 
 def test_values():
-    check(params.TONE_VERSION == 6, "params.TONE_VERSION = 6")
-    check(body.BOARD == "v8", 'body.BOARD = "v8"')
+    check(params.TONE_VERSION == 7, "params.TONE_VERSION = 7")
+    check(body.BOARD == "v10", 'body.BOARD = "v10"')
     check(strings.NONLINEAR == "physical3" and strings.LONG_GAIN_PHYSICAL == 1.0 and strings.LONG_GAIN_SOFT == 0.1,
           'strings.NONLINEAR = "physical3"(縦の重み 1。"soft" は 0.1 のまま)')
     cfg = strings.nonlinear_config("default")
@@ -63,30 +63,30 @@ def test_values():
           '"default" の縦の弱め方は LONG_FADE_PHYS3(A4 から上はなし)')
     check(tuning.DEFAULT_STRETCH == 1.0, "tuning.DEFAULT_STRETCH = 1")
     p = NoteParams(98.0)
-    check(p.tone == 6 and p.loss2 and p.hammer_pos2 and p.strike_spread == 0.15e-3 and p.sym_tune2 and not p.hammer2
+    check(p.tone == 7 and p.remeasure7 and p.loss2 and p.hammer_pos2 and p.strike_spread == 0.15e-3 and p.sym_tune2 and not p.hammer2
           and p.hammer_treble5 and p.two_stage5 and p.two_stage6 and p.b_spread == 0.015 and p.mid_felt == 0.6 and p.inharm_iowa == 1.0,
-          "NoteParams の既定は版 6 の中身")
+          "NoteParams の既定は版 7 の中身")
 
 
 def test_explicit():
     for f0 in (49.0, 97.99886, 261.63, 1046.5):
         a = render_note(f0, 2.5, 0.6)
-        b = render_note(f0, 2.5, 0.6, params=NoteParams(f0, tone=6), nonlinear="physical3")
-        check(same(a, b), f"render_note @ {f0:.1f} Hz: 既定 = 版 6 + physical3")
-        check(same(body.bridge_coupling(a, f0), body.bridge_coupling(a, f0, board="v8")),
-              f"bridge_coupling @ {f0:.1f} Hz: 既定 = v8")
+        b = render_note(f0, 2.5, 0.6, params=NoteParams(f0, tone=7), nonlinear="physical3")
+        check(same(a, b), f"render_note @ {f0:.1f} Hz: 既定 = 版 7 + physical3")
+        check(same(body.bridge_coupling(a, f0), body.bridge_coupling(a, f0, board="v10")),
+              f"bridge_coupling @ {f0:.1f} Hz: 既定 = v10")
     x = render_note(97.99886, 2.5, 0.8)
-    check(same(body.to_audio(x, f0=97.99886, normalize=False), body.to_audio(x, f0=97.99886, board="v8", normalize=False)),
-          "to_audio: 既定 = v8")
+    check(same(body.to_audio(x, f0=97.99886, normalize=False), body.to_audio(x, f0=97.99886, board="v10", normalize=False)),
+          "to_audio: 既定 = v10")
     _, f0s = piano_keys()
     b0, b4 = build_bank(f0s), build_bank(f0s, loss2=True, tune2=True)
     check(same(b0.r_free, b4.r_free) and same(b0.cos_th, b4.cos_th) and same(b0.gain, b4.gain),
           "build_bank: 既定 = loss2・tune2")
-    # 共鳴弦は弾いた弦と同じ版で作る(版 5 は F2〜A#2 の弦の硬さ B が版 6 と違う)
-    sf = [87.31, 110.0, 220.0, 1046.5]
-    bd, b6, b5 = build_bank(sf), build_bank(sf, tone=6), build_bank(sf, tone=5)
-    check(same(bd.cos_th, b6.cos_th) and same(bd.r_free, b6.r_free) and same(bd.gain, b6.gain)
-          and not same(bd.cos_th, b5.cos_th), "build_bank: 既定 = 版 6、tone=5 なら版 5 の弦")
+    # 共鳴弦は弾いた弦と同じ版で作る(版 5 は F2〜A#2 の弦の硬さ B が版 6・7 と違う。版 7 は C5 が版 6 と違う)
+    sf = [87.31, 110.0, 220.0, 523.25, 1046.5]
+    bd, b7, b6, b5 = build_bank(sf), build_bank(sf, tone=7), build_bank(sf, tone=6), build_bank(sf, tone=5)
+    check(same(bd.cos_th, b7.cos_th) and same(bd.r_free, b7.r_free) and same(bd.gain, b7.gain)
+          and not same(bd.cos_th, b6.cos_th) and not same(bd.cos_th, b5.cos_th), "build_bank: 既定 = 版 7、tone=5・6 ならその版の弦")
     import perform
     perform._BANK_CACHE.clear()
     render_performance([Note(0.0, 110.0, 1.0, 0.2)], [(0.0, 1.0)], length=0.3, normalize=False, tone={"tone": 5},
@@ -97,8 +97,8 @@ def test_explicit():
     notes = [Note(0.0, 65.406, 1.5, 0.8), Note(0.1, 196.0, 1.0, 0.6), Note(0.3, 261.63, 1.0, 0.4)]
     ped = [(0.0, 1.0), (1.0, 0.0)]
     y0 = render_performance(notes, ped, tail=0.4, normalize=False)
-    y1 = render_performance(notes, ped, tail=0.4, normalize=False, tone={"tone": 6}, nonlinear="physical3", board="v8")
-    check(same(y0, y1), "render_performance: 既定 = 版 6 + physical3 + v8")
+    y1 = render_performance(notes, ped, tail=0.4, normalize=False, tone={"tone": 7}, nonlinear="physical3", board="v10")
+    check(same(y0, y1), "render_performance: 既定 = 版 7 + physical3 + v10")
 
 
 def test_n_strings():
@@ -158,6 +158,48 @@ def test_version6():
     check(b(55.0) == b(55.0, tone=5) and b(261.63) == b(261.63, tone=5) and abs(b(110.0) / b(110.0, tone=5) - 1.65) < 1e-9
           and b(87.31) / b(87.31, tone=5) > b(82.41) / b(82.41, tone=5) + 0.3 and b(110.0, inharm_iowa=0.0) == b(110.0, tone=5),
           "弦の硬さ: A1・C4 は版 5 と同じ、A2 で 1.65 倍、E2 → F2 で段、inharm_iowa 0 でかけない")
+
+
+def test_version7():
+    """版 7 = 版 6 のうち、Ravel を測って決めた値を Iowa・Salamander で測り直した値に: 中高音の弦の硬さの C5 の点(1.45 → 1.6)と
+    二段減衰の初期の A#3 の点(0.45 → 0.54)だけが違う(点の間は PCHIP なので、隣の点までの間も少し動く)。"""
+    from strings import two_stage_ratios
+    b = lambda f, t: NoteParams(f, tone=t).B  # noqa: E731
+    check(all(b(f, 7) == b(f, 6) for f in (55.0, 82.41, 110.0, 261.63, 1046.5, 2093.0, 3000.0, 4186.0))
+          and abs(b(523.25, 7) / b(523.25, 6) - 1.6 / 1.45) < 1e-9 and 1.0 < b(440.0, 7) / b(440.0, 6) < 1.6 / 1.45,
+          "版 7 の弦の硬さ: 点は C5 だけ 1.6 / 1.45 倍(A2 より下・C7 より上と、ほかの点は版 6 と同じ)")
+    tr = lambda f, t: two_stage_ratios(NoteParams(f, tone=t))  # noqa: E731
+    check(all(tr(f, 7) == tr(f, 6) for f in (98.0, 110.0, 220.0, 261.63, 300.0, 440.0, 523.25, 600.0, 1046.5, 4186.0))
+          and tr(233.08, 7)[0] == 0.54 and tr(233.08, 6)[0] == 0.45 and tr(233.08, 7)[1] == tr(233.08, 6)[1],
+          "版 7 の二段減衰: 初期の点は A#3 だけ 0.54(版 6 は 0.45)。A3 より下・C4 から上と余韻は同じ")
+    p6, p7 = NoteParams(440.0, tone=6), NoteParams(440.0, tone=7)
+    check(p7.t60_high5 == p6.t60_high5 == 2.0 and p7.T60_high == p6.T60_high and p7.K_H == p6.K_H,
+          "版 7: 高い倍音の T60(2.0)・ハンマーは版 6 と同じ")
+
+
+def test_board_v10():
+    """響板 v10: 全体の補正は V10_FIX、1 音ずつの補正の上側は V6_FIX、高音のローパスの C7 は 1.44、整音は自分の表 EVEN_DB_V10。
+    UAD Ravel を測った補正(V7_FIX・V5_FIX・V6M_FIX)を使わない。"""
+    sp = body._spec("v10")
+    check(sp["fix"] is body.V10_FIX and sp["note_fix"][0] is body.V6_FIX and sp["note_fix"][1] is body.V10_FIX,
+          "v10: 補正は V10_FIX と V6_FIX だけ(V7_FIX・V6M_FIX を使わない)")
+    check(body.treble_lp(2093.0, board="v10")[0] == 2093.0 * 1.44 and body.treble_lp(2093.0, board="v8")[0] == 2093.0 * 1.35
+          and body.treble_lp(4186.0, board="v10") == body.treble_lp(4186.0, board="v8")
+          and body.treble_lp(1046.5, board="v10") == body.treble_lp(1046.5, board="v8"),
+          "v10: 高音のローパスは C7 だけ 1.44(v4・v8 は 1.35)")
+    check(body.even_table("v10") is body.EVEN_DB_V10 and body.even_table("v8") is body.EVEN_DB and body.even_table("v4") is None
+          and len(body.EVEN_DB_V10) == 88 and body.EVEN_DB_V10 != body.EVEN_DB,
+          "整音: v10 は EVEN_DB_V10(88 鍵。v8 の表と違う)、v8 は EVEN_DB、v4 はなし")
+    x = render_note(622.25, 1.0, 0.5)
+    saved = body.EVEN_DB_V10
+    try:
+        body.EVEN_DB_V10 = tuple((m, 0.0) for m, _ in saved)
+        flat = body.bridge_coupling(x, 622.25, board="v10")
+    finally:
+        body.EVEN_DB_V10 = saved
+    r = np.max(np.abs(body.bridge_coupling(x, 622.25, board="v10"))) / np.max(np.abs(flat))
+    want_db = -body.EVEN_AMOUNT * dict(body.EVEN_DB_V10)[75]
+    check(abs(20 * np.log10(r) - want_db) < 0.01, f"整音: D#5 は v10 で {20 * np.log10(r):+.2f} dB(表から {want_db:+.2f} dB。実行中に書き換えた表を読む)")
 
 
 def test_board_v8():
@@ -280,7 +322,9 @@ if __name__ == "__main__":
     test_n_strings()
     test_version5()
     test_version6()
+    test_version7()
     test_board_v8()
+    test_board_v10()
     test_board_v4()
     test_long_fade()
     test_engine_tuning()

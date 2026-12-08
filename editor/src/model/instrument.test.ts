@@ -30,7 +30,7 @@ describe("楽器の設定(model/instrument.ts)", () => {
     expect(numValue(inst, "mass")).toBe(1);
     expect(numValue(inst, "damper")).toBe(0.25);
     expect(numValue(inst, "wet")).toBe(0.3);
-    expect(choiceValue(inst, "tone_version")).toBe("6");
+    expect(choiceValue(inst, "tone_version")).toBe("7");
     expect(isDefault(inst, "prompt")).toBe(true);
   });
 
