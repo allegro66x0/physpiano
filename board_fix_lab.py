@@ -10,11 +10,13 @@ v5・v6 の補正の作り方(docs/ruler.md「音色の版 6」、body.py の V5
     python board_fix_lab.py loud v8 v10             # 鍵ごとの大きさ(K 特性、0〜0.4 s)を 2 つの響板で比べる
 
 ■ 手順
-  1. 録音の単音と、同じ鍵・強さの physpiano(響板 v4)を、打鍵の時刻でそろえる
+  1. 録音の単音と、同じ鍵・強さの physpiano(響板 v4)を、打鍵の時刻でそろえる(打鍵の時刻は _onset。2026-12-08 に、
+     Iowa の pp で雑音の始まりを打鍵と取りちがえていたのを直した。直す前の結果が analysis/ruler/board_fix_v4.json)
      (録音: Iowa = Steinway B の pp・mf・ff の全部、Salamander = Yamaha C5 の 12 音 × pp・mf・ff に近い段)
   2. 倍音ごとに、中心のまわりをガウス窓で取り出した複素包絡の、打鍵から 0.05〜0.3 s の RMS(hybrid_lab.decompose と同じ)。
      左右は別々に測って、パワーで平均する(モノに混ぜない)
-  3. 録音の倍音は、雑音の床より SNR_DB 以上大きいものだけ使う(雑音の床 = 同じ窓で測った、打鍵の前と最後の 1 秒の小さいほう)
+  3. 録音の倍音は、雑音の床より SNR_DB 以上大きいものだけ使う(雑音の床 = 同じ窓で測った、打鍵の前と最後の 1 秒の小さいほう。
+     打鍵の前は、録音の頭のほぼ無音を除く)
   4. 差 d = 録音 − physpiano [dB] を、周波数の関数 c(f) と、音ごとの音量のずれ o の和に分ける。
      c は 1/6 オクターブの区間ごとの中央値(1 つの音の中では区間の中の倍音を平均してから、音どうしの中央値をとる。
      倍音の多い低音に引っぱられないように)。o は音ごとの (d − c) の中央値。録音のゲインは分からないので o は捨てる
@@ -110,8 +112,26 @@ def render_phys(midi, vel):
 # ----------------------------------------------------------------------------
 # 倍音ごとの大きさ
 # ----------------------------------------------------------------------------
+def _env_floor(e):
+    """1 ms ごとの包絡 [dB] の雑音の床(ほぼ無音のところを除いた下から 10 %)"""
+    v = e[e > -150.0]
+    return float(np.percentile(v, 10)) if len(v) else -300.0
+
+
 def _onset(x2):
-    return ruler.onset(np.sqrt(np.mean(x2 ** 2, axis=1)), FS)
+    """打鍵の時刻 [サンプル]: 包絡(1 ms、左右の RMS)がピークの −30 dB と、雑音の床の +15 dB の高いほうを超えたところ。
+    ruler.onset(ピークの −30 dB だけ)は、Iowa の pp(ピークが雑音の床の 25〜30 dB 上しかない)で、録音の頭の無音のあと
+    雑音が始まるところを打鍵と取りちがえていた(2026-12-08 に直した。pp の 11 音と C7 の mf で 0.06〜0.38 s 早かった)。
+    physpiano と Salamander は雑音の床が低いので ruler.onset と同じ"""
+    e = ruler._env_db(np.sqrt(np.mean(x2 ** 2, axis=1)), FS)
+    thr = max(float(e.max()) - 30.0, _env_floor(e) + 15.0)
+    return int(np.argmax(e > thr)) * max(1, int(0.001 * FS))
+
+
+def _noise_start(x2):
+    """録音の頭のほぼ無音(Iowa は雑音が始まる前に −90 dBFS くらいの無音がある)が終わるところ [サンプル]"""
+    e = ruler._env_db(np.sqrt(np.mean(x2 ** 2, axis=1)), FS)
+    return int(np.argmax(e > _env_floor(e) - 6.0)) * max(1, int(0.001 * FS))
 
 
 def _align(x2, i0):
@@ -144,7 +164,8 @@ def partial_levels(x2, midi, noise=True):
     dm = hybrid_lab.decompose(xa.mean(axis=1), midi)
     segs = []
     if noise:
-        pre = x2[: max(0, i0 - int(0.02 * FS))]
+        a = _noise_start(x2)   # 頭の無音は雑音の床に入れない(入れると床が低く出て、雑音を倍音として使う)
+        pre = x2[a: max(a, i0 - int(0.02 * FS))]
         if len(pre) >= int(0.15 * FS):
             segs.append(pre[-int(1.0 * FS):])
         if len(x2) - i0 > 6 * FS:
