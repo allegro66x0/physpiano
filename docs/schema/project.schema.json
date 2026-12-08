@@ -82,9 +82,9 @@
           "type": "object",
           "description": "弦の音色のつまみと版(docs/app_design.md §8.7)。どれも省くと既定(params.NoteParams と同じ。version・nonlinear・board は読んだときのエンジンの既定)。つまみは共鳴弦には効かない(version は効く)。知らない項目は無視する",
           "properties": {
-            "version": {"type": "integer", "enum": [1, 2, 3, 4, 5, 6], "description": "音色の版(params.TONE_PRESETS)。弾いた弦・共鳴弦・ストレッチ調律(版で弦の硬さ B が変わる)にかかる。省くとエンジンの既定(params.TONE_VERSION。エンジン 0.4.0 は 6)。既定の版が上がると、省いたプロジェクトの音・調律も変わる"},
-            "nonlinear": {"type": "string", "enum": ["physical3", "physical", "soft", "off", "tension", "long", "both"], "description": "弦の幾何学的な非線形(strings.nonlinear_config)。long の倍率はこれの縦の重みにかける。省くとエンジンの既定(strings.NONLINEAR。エンジン 0.4.0 は physical3)"},
-            "board": {"type": "string", "enum": ["v8", "v4", "v3", "v2", "v1"], "description": "響板の版(body.BOARD_SPECS)。響板・アクションの音・1 音ずつの補正にかかる(弦にはかからない)。省くとエンジンの既定(body.BOARD。エンジン 0.4.0 は v8)"},
+            "version": {"type": "integer", "enum": [1, 2, 3, 4, 5, 6, 7], "default": 7, "description": "音色の版(params.TONE_PRESETS)。弾いた弦・共鳴弦・ストレッチ調律(版で弦の硬さ B が変わる)にかかる。省くとエンジンの既定(params.TONE_VERSION。エンジン 0.5.0 は 7、0.4.0 は 6)。既定の版が上がると、省いたプロジェクトの音・調律も変わる"},
+            "nonlinear": {"type": "string", "enum": ["physical3", "physical", "soft", "off", "tension", "long", "both"], "default": "physical3", "description": "弦の幾何学的な非線形(strings.nonlinear_config)。long の倍率はこれの縦の重みにかける。省くとエンジンの既定(strings.NONLINEAR。エンジン 0.4.0・0.5.0 は physical3)"},
+            "board": {"type": "string", "enum": ["v10", "v8", "v4", "v3", "v2", "v1"], "default": "v10", "description": "響板の版(body.BOARD_SPECS)。響板・アクションの音・1 音ずつの補正にかかる(弦にはかからない)。省くとエンジンの既定(body.BOARD。エンジン 0.5.0 は v10、0.4.0 は v8)"},
             "hammer_mass": {"type": "number", "minimum": 0.25, "maximum": 4, "description": "ハンマーの重さの倍率。省くと 1"},
             "damper_t60": {"type": "number", "minimum": 0.02, "maximum": 5, "description": "ダンパーが降りたあとの T60 [s](ダンパーの速さ)。省くと 0.25"},
             "sustain": {"type": "number", "minimum": 0.25, "maximum": 4, "description": "余韻の長さの倍率。省くと 1"},

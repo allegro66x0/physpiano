@@ -491,9 +491,9 @@ def test_tone_versions_read():
         t = compile_project(dict(d, instrument={**d["instrument"], "tone": {"nonlinear": nl, "long": 3.0}})).tone
         assert tone_nonlinear(t) == nl
     # 知らない値・型が違う
-    for name, v in (("version", 7), ("version", 0), ("version", "6"), ("version", 5.5), ("version", None), ("version", True),
+    for name, v in (("version", 8), ("version", 0), ("version", "6"), ("version", 5.5), ("version", None), ("version", True),
                     ("nonlinear", "default"), ("nonlinear", "physical2"), ("nonlinear", False), ("nonlinear", None),
-                    ("board", "v9"), ("board", "V8"), ("board", 8)):
+                    ("board", "v9"), ("board", "v10b"), ("board", "V8"), ("board", 8)):
         dd = copy.deepcopy(d)
         dd["instrument"]["tone"] = {name: v}
         expect_error(dd, "invalid_project", f"/instrument/tone/{name}")
@@ -642,7 +642,7 @@ def _board_change(fs=44100):
     d4["instrument"]["room"]["wet"] = 0.6
     d4["notes"][4]["vel"] = 30
     assert render.change_time(cp1, compile_project(d4, fs)) == (0.0, False)
-    # 先触れ: 今の既定(v8)は鍵の底の音・アクションの音が打鍵より前から鳴るので前にずらす。v3 にはないので音符の時刻のまま
+    # 先触れ: 今の既定(v10)は鍵の底の音・アクションの音が打鍵より前から鳴るので前にずらす。v3 にはないので音符の時刻のまま
     d5 = copy.deepcopy(d)
     d5["notes"][4]["vel"] = 30
     t_note = compile_project(d5, fs).notes[4].t
@@ -676,21 +676,29 @@ def test_calibration():
 
 
 def _calibration():
+    """CAL_GAIN は CAL_REF_TONE(0.4.0 の既定: 版 6・響板 v8)の C4 のピークで決めた。今の既定(版 7・響板 v10)はピークが
+    2 dB 低いが、大きさ(0〜0.6 s の RMS)は 0.3 dB 以内で同じ(だから測り直していない。engine/render.py の CAL_GAIN)"""
     d = load("project_min.json")
     d["notes"] = [{"id": "c4", "beat": 0, "len": 2.0, "key": 60, "cents": 0.0, "vel": 100}]   # 120 bpm で 1 秒
+    ref = copy.deepcopy(d)
+    ref["instrument"].setdefault("tone", {}).update(render.CAL_REF_TONE)
+    yr, _ = render.render_offline(compile_project(ref, 44100), 44100)
+    assert abs(20 * math.log10(np.max(np.abs(yr))) - render.CAL_PEAK_DBFS) < 0.1
     y, _ = render.render_offline(compile_project(d, 44100), 44100)
     pk = 20 * math.log10(np.max(np.abs(y)))
-    assert abs(pk - render.CAL_PEAK_DBFS) < 0.1, pk
+    n = int(0.6 * 44100)
+    rms = lambda a: 10 * math.log10(np.mean(np.asarray(a, float)[:n] ** 2))  # noqa: E731
+    assert abs(rms(y) - rms(yr)) < 0.3, (rms(y), rms(yr))
     d["instrument"]["gain_db"] = -6.0
     y2, _ = render.render_offline(compile_project(d, 44100), 44100)
     assert abs(20 * math.log10(np.max(np.abs(y2))) - (pk - 6.0)) < 1e-3
 
 
 def test_ir_cache_keeps_board():
-    """微分音の曲で 1 音ずつの補正の FIR(響板 v8)が増えても、響板・部屋の IR を捨てて作り直さない。
+    """微分音の曲で 1 音ずつの補正の FIR(響板 v8・v10)が増えても、響板・部屋の IR を捨てて作り直さない。
     以前は FIR も IR と同じ表に入れて、先に入れたものから 48 件に減らしていたので、24 平均律の曲を書き出すたびに
     いちばん重い響板の IR を作り直した。"""
-    with legacy_defaults.current():   # 1 音ずつの補正は今の既定の響板(v8)にだけある
+    with legacy_defaults.current():   # 1 音ずつの補正は今の既定の響板(v10。v8 にもある)にだけある
         _ir_cache_keeps_board()
 
 

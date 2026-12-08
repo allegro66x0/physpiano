@@ -31,7 +31,8 @@
 筐体・蓋: 蓋と側板からの初期反射を数本(2〜11 ms)。蓋を閉じる(lid=0)と弱く暗くなる。
 部屋: 中規模の部屋(RT60 約 1.3 s)。オクターブ帯域ごとに残響時間を変えたノイズで作る。
 
-響板の版(BOARD / to_audio(board=)。既定 "v1" はここまでの説明のとおりで、音は変えていない)
+響板の版(BOARD / to_audio(board=)。"v1" はここまでの説明のとおり(以前の響板。音は変えていない)。今の既定は
+defaults.py の BOARD(v10)。画面で選べるのは v10・v8・v4・v3・v2・v1(docs/schema の enum)で、ほかは候補)
   "v2": 低音が「弦の音そのまま」に聞こえるのを直す実験。実物(Ege ら 2013 など)に寄せて
     - モードの損失係数 η ≈ 2.3 %(Q ≈ 43、ばらつきあり)。低いモードは T60 が 1 s 前後鳴る(ボディの鳴り)
     - 低中音域の山谷を、山は +12 dB まで・谷は −5 dB までの非対称に残す(倍音が1本だけ消えない)
@@ -52,7 +53,9 @@ import numpy as np
 from numba import njit
 from scipy.signal import butter, fftconvolve, sosfilt
 
+import defaults as _defaults
 from params import FS
+import action as _action   # 打鍵・離鍵の音の部品の中身
 
 # 響板・筐体・部屋の IR の表。取り出すたびに後ろへ回す(_cached)ので、前のほうほど長く使っていない。
 # engine/render.py の _trim_ir_cache が前から捨てる(以前は 1 音ずつの補正の FIR も同じ表に入っていて、先に入れたものから
@@ -84,8 +87,10 @@ WARMTH_DB = 3.0  # 100〜300 Hz のふくらみ [dB](0 で平ら)の既定値。
 #         Salamander Grand と比べて決めた。docs/ruler.md)
 #   "v5"〜"v7": v4 + 録音から決めた伝わり方の補正(fix。下の V5_FIX など)
 #   "v8": v4 + 補正を音域で切り替え(A4 までは v7 = Ravel、E5 から v6m = Iowa の中高域。音の大きさは変えない)+ 鍵ごとの
-#         大きさの整音(EVEN_DB × EVEN_AMOUNT)。既定。2026-12-04
-BOARD = "v8"
+#         大きさの整音(EVEN_DB × EVEN_AMOUNT)。2026-12-04〜12-08 の既定
+#   "v10": v8 の補正から UAD Ravel を測った値をなくし、Iowa・Salamander だけで作り直したもの(V10_FIX)+ 整音の表を
+#         測り直したもの(EVEN_DB_V10)+ 高音のローパスの C7 を測り直したもの(V10_TREBLE_LP)。既定。2026-12-08
+BOARD =_defaults.BOARD   # 既定の値は defaults.py に書く。実行中に変えて試すときはこの名前に書く
 
 # --- v2 の定数 ---------------------------------------------------------------
 V2_ETA = 0.023        # モードの損失係数の平均(Ege, Boutillon, Rébillat 2013: 1〜3 %、平均 2.3 %)。Q ≈ 43
@@ -287,10 +292,10 @@ NOTE_FIX_KEYS = (69.0, 76.0)    # A4 まで v7、E5 から v6m
 # 1 音ずつの補正で音の大きさを変えない(既定。2026-12-04)。False だと E5〜B5 が v7 より 1.4〜3 dB 大きくなり、
 #   旋律(雨だれの F5・D♭5 など)が「前に張り付き気味で浮く」と言われた
 NOTE_FIX_NEUTRAL = True
-# 鍵ごとの大きさの整音(既定 0.7。2026-12-04。響板の版に even があるもの = v8・v9 だけに効く): EVEN_DB = ((MIDI, dB), ...) は「鍵ごとの大きさ(mf、K 特性の 0〜0.4 s)の、
+# 鍵ごとの大きさの整音(0.7。2026-12-04。響板の版に even があるもの = v8・v9・v10 だけに効く。v10 は自分の表 EVEN_DB_V10): EVEN_DB = ((MIDI, dB), ...) は「鍵ごとの大きさ(mf、K 特性の 0〜0.4 s)の、
 #   ±4 半音でならした線からのずれ」(evenness_lab.py で測る)。1 音ずつ −EVEN_AMOUNT × ずれ をかける(間の高さは log f で直線)。
 #   ずれは響板のモードの山谷に基音が乗るかどうかで決まり、隣の鍵と 3〜9 dB 違うことがある(D♯5 −6.8、F5 +2.2 など)
-# 2026-12-04 に版 6(中音のフェルト 0.6・弦の硬さ Iowa)・響板 v8(NOTE_FIX_NEUTRAL = True)で測った値
+# 2026-12-04 に版 6(中音のフェルト 0.6・弦の硬さ Iowa)・響板 v8(NOTE_FIX_NEUTRAL = True)で測った値(v8・v9 の表。v10 は EVEN_DB_V10)
 EVEN_DB = ((21, -0.1), (22, 1.7), (23, -1.9), (24, 0.1), (25, -1.7), (26, 0.2), (27, -1.9), (28, 3.1), (29, 1.5),
            (30, 2.5), (31, 4.1), (32, -0.5), (33, -0.7), (34, 0.5), (35, -1.4), (36, 0.4), (37, -0.0), (38, 1.7),
            (39, -0.3), (40, -0.4), (41, -2.8), (42, 2.4), (43, 1.8), (44, -1.7), (45, -1.0), (46, 0.9), (47, -0.1),
@@ -316,6 +321,45 @@ BOARD_SPECS["v8"] = dict(BOARD_SPECS["v4"], fix=V7_FIX, note_fix=(V6M_FIX, V7_FI
 # 90〜143 Hz で +6〜+11 dB 多かった(「低音が垢抜けない」)。250 Hz より上と 1 音ずつの補正は v8 と同じ
 V9_FIX = tuple((f, {80.0: 2.0, 115.0: 3.0, 150.0: 1.0}.get(f, g)) for f, g in V7_FIX)
 BOARD_SPECS["v9"] = dict(BOARD_SPECS["v4"], fix=V9_FIX, note_fix=(V6M_FIX, V7_FIX), even=True)
+# --- v10(既定。2026-12-08): UAD Ravel を使わずに作り直した補正(Iowa・Salamander・物理だけ) ------------------------------
+# 公開の前に、v8 の補正から市販の音源(UAD Ravel)を測った値をなくした版。作り方は board_fix_lab.py(v5・v6 の作り方を
+# 書き起こしたもの): 「録音 − physpiano(v4 の響板、版 6 の弦。測ったときの既定)」を倍音ごとに集め(Iowa の全部 66 音と Salamander の
+# 12 音 × pp・mf・ff)、1/6 オクターブごとの中央値を 1/2 オクターブでならした。下の点は python board_fix_lab.py curve の
+# 出力をそのまま写したもの(手で直した点はない)。v6 のときと違うのは:
+#   - 左右を別々に測ってパワーで平均した(モノに混ぜない)。Iowa は左右でうなりの位相が違い、モノに混ぜると 110〜125 Hz が
+#     6〜10 dB 低く測れていた(v6 の「110〜170 Hz が −3〜−8 dB」の多くはこれ)
+#   - 雑音の床(同じ窓で測った、打鍵の前と最後の 1 秒)より 15 dB 上の倍音だけを使った。Iowa は 6 kHz より上で残る倍音が少ない
+#   - 測れない帯域(2 台とも 9 kHz より上。Iowa だけなら 56 Hz より下も)は、測れた端の値で平らにのばした(ほかの版の値は写さない)
+# 2 台は 250 Hz より下でよく合う(56〜62 Hz が −10〜−14、110 Hz が +4〜+9、140〜250 Hz が −2〜−5 dB。110 Hz の山は
+# 2 台のほとんどの音でそろうので、physpiano の響板の側の谷)。中高域は違う(Salamander = Yamaha C5 は 300 Hz〜1 kHz が −5〜−11、
+# 3〜4.5 kHz が +3〜+4。Iowa = Steinway B は 1.1〜1.8 kHz が +2〜+3、2.5〜4 kHz が −2〜−4)。
+#   V10_FIX : 中高域(300 Hz〜4.5 kHz)は Iowa、低域(150 Hz より下)と高域(6.3 kHz より上)は 2 台を合わせて当てはめたもの
+#             (Iowa は高域で雑音の床より上の倍音が少なく、低域は 2 台がそろうので 2 台で数を増やす)
+#   ほかに Iowa だけ(v10b)・2 台を合わせたもの(v10c)の候補を作って v8 と聴き比べたが、どれも v8 と聞き分けにくかったので、
+#   真ん中の v10 にした(候補の曲線は board_fix_lab.py の CANDIDATES。docs/ruler.md「響板の補正の作り直し」)
+# 1 音ずつの補正(A4 → E5 で 0 → 1)の上側は V6_FIX(Iowa)。250 Hz より上は V6M_FIX と同じなので、E5 から上の色は v8 と同じ。
+# v8 と違うのはほかに 2 つ:
+#   - 高音のローパス(V10_TREBLE_LP): C7 の k を Iowa・Salamander だけで測り直した 1.44 に(v4 は 1.35。docs/ravel_free_audit.md
+#     の 2。C6 の 5.0 はかけないのと同じ。C8 は録音で決まらないので v4 の 1.3 のまま)
+#   - 整音の表(EVEN_DB_V10): v10 の響板と版 7 の弦で測り直したもの(evenness_lab.py)
+V10_FIX = ((31.0, -14.5), (56.0, -12.0), (62.0, -10.0), (70.0, -5.0), (79.0, -2.0), (110.0, 4.0), (120.0, 2.0), (140.0, -3.0),
+           (200.0, -1.5), (220.0, -4.0), (250.0, -2.0), (280.0, -1.5), (400.0, -3.0), (560.0, 1.5), (630.0, 0.0), (790.0, 0.0),
+           (1400.0, 2.5), (3600.0, -3.5), (4000.0, -2.5), (4500.0, 0.0), (7100.0, 6.0), (8000.0, 8.5), (9000.0, 10.0),
+           (16000.0, 10.0))
+V10_TREBLE_LP = (((1046.5, 5.0), (2093.0, 1.44), (4186.0, 1.3)), 4, 700.0)
+# EVEN_DB_V10: EVEN_DB と同じ測り方(evenness_lab.py)で、既定(版 7・v10・physical3)を EVEN_AMOUNT = 0 にして測った(2026-12-08)
+EVEN_DB_V10 = ((21, -0.1), (22, 1.1), (23, -1.4), (24, 0.5), (25, -1.6), (26, -1.0), (27, -2.1), (28, 2.7), (29, 0.5),
+               (30, 1.9), (31, 2.0), (32, 0.2), (33, -0.8), (34, 0.9), (35, -0.7), (36, 1.3), (37, -0.2), (38, -0.0),
+               (39, -0.2), (40, -0.3), (41, -2.2), (42, 2.7), (43, 2.0), (44, -1.3), (45, -0.7), (46, 0.5), (47, 0.5),
+               (48, 0.4), (49, -0.0), (50, -0.1), (51, -0.3), (52, -0.4), (53, -0.8), (54, 0.4), (55, 1.1), (56, 0.7),
+               (57, -1.5), (58, 2.1), (59, 0.5), (60, -0.8), (61, 1.0), (62, -1.5), (63, -3.8), (64, 0.1), (65, 1.4),
+               (66, -0.0), (67, -0.2), (68, 1.5), (69, -0.5), (70, 2.8), (71, -0.4), (72, -1.7), (73, 4.0), (74, -3.0),
+               (75, -6.3), (76, -0.1), (77, 2.5), (78, 1.4), (79, -1.3), (80, -0.0), (81, 0.4), (82, 0.1), (83, -1.0),
+               (84, 5.0), (85, -3.4), (86, -3.9), (87, 0.4), (88, 5.0), (89, 2.6), (90, 0.6), (91, -2.3), (92, 0.4),
+               (93, 5.7), (94, -3.5), (95, 1.9), (96, -0.5), (97, 1.6), (98, 0.7), (99, -3.0), (100, 2.2), (101, -3.8),
+               (102, 0.0), (103, 0.1), (104, -4.4), (105, -3.3), (106, 3.9), (107, -1.0), (108, 2.1))
+BOARD_SPECS["v10"] = dict(BOARD_SPECS["v4"], fix=V10_FIX, note_fix=(V6_FIX, V10_FIX), treble_lp=V10_TREBLE_LP,
+                          even="EVEN_DB_V10")
 BOARDS = ("v1",) + tuple(BOARD_SPECS)
 
 
@@ -331,7 +375,7 @@ _NOTE_FIX_MAX = 512
 
 
 def note_fix_fir(f0, fs=FS, board=None):
-    """1 音ぶんの補正(v8 の note_fix)の最小位相 FIR。かけないなら None"""
+    """1 音ぶんの補正(v8・v9・v10 の note_fix)の最小位相 FIR。かけないなら None"""
     b_ = _board(board)
     nf = None if (b_ == "v1" or f0 is None) else _spec(b_).get("note_fix")
     if not nf:
@@ -600,7 +644,7 @@ def _soundboard_pair(fs=FS, seed=7, length=None, brightness=0.0, warmth_db=None,
     2) 実測した 1/3 オクターブの包絡が目標 T(f) に合うよう、各モードの振幅を補正する
        (細かい山谷=響板の個性はそのまま残る)
     3) 微分して音圧にする(T(f) は「微分した力」に対する特性なので、全体で力 → 音圧 = T·ω)
-    board: "v1"(None なら BOARD)/ "v2" / "v3"。length は省くと v1 = 1.5 s、v2・v3 = BOARD_SPECS の length
+    board: BOARDS のどれか(None なら BOARD)。length は省くと v1 = 1.5 s、ほかは BOARD_SPECS の length
     """
     board = _board(board)
     if board != "v1":
@@ -895,154 +939,61 @@ def _spec_key(d):
     return repr(d)
 
 
-def _pts(pts, f0):
-    return float(np.interp(np.log(f0), np.log([f for f, _ in pts]), [a for _, a in pts]))
+def _remember(key, make, limit=True):
+    """_ACTION_CACHE から key の音を返す。なければ make() で作って入れる(limit なら、入れる前に 2048 個を超えていたら空にする。
+    離鍵の音は以前から limit なし)。"""
+    if key in _ACTION_CACHE:
+        return _ACTION_CACHE[key]
+    out = make()
+    if limit and len(_ACTION_CACHE) > 2048:
+        _ACTION_CACHE.clear()
+    _ACTION_CACHE[key] = out
+    return out
 
 
 def action_noise(f0, speed, fs=FS, board=None):
     """アクションのノイズ(V4_ACTION)→ (pre, ステレオの音 (n, 2))。音は打鍵の pre サンプル前から始まる(響板を通さない)。
-    響板の版に action がない(v3 まで)か、その音域で量が 0 なら None。乱数は (f0, 速さ) で決まる(同じ音はいつも同じ)。"""
+    響板の版に action がない(v3 まで)か、その音域で量が 0 なら None。乱数は (f0, 速さ) で決まる(同じ音はいつも同じ)。
+    中身は action.noise。"""
     b_ = _board(board)
     ac = None if (b_ == "v1" or speed is None or f0 is None) else _spec(b_).get("action")
-    if not ac or speed <= 0:
-        return None
-    lv = _pts(ac["level"], f0)
-    if lv <= 0:
+    if not ac or speed <= 0 or _action.curve(ac["level"], f0) <= 0:
         return None
     key = (b_, round(float(f0), 2), round(float(speed), 4), fs, _spec_key(ac))
-    if key in _ACTION_CACHE:
-        return _ACTION_CACHE[key]
-    rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000))])
-    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], *ACTION_PRE_RANGE) * fs)
-    nb = int(ac["burst_s"] * 6 * fs)
-    tb = np.arange(nb) / fs
-    env = (1 - np.exp(-tb / 0.0005)) * np.exp(-tb / ac["burst_s"])
-    fc = min(_pts(ac["corner"], f0), 0.4 * fs)
-    t_lo, t_hi = ac["t60"]
-    n_ir = int(t_lo * 1.2 * fs)
-    t = np.arange(n_ir) / fs
-    lp = butter(int(ac.get("lp_order", 2)), fc, "lowpass", fs=fs, output="sos")
-    hp = butter(2, 60.0, "highpass", fs=fs, output="sos")
-    split = butter(2, 0.5 * fc, "lowpass", fs=fs, output="sos")
-    chans = []
-    for _ in range(2):   # 左右で別々の雑音(左右の相関を小さく)
-        e = np.zeros(pre + nb)
-        e[:nb] += ac["pre_gain"] * rng.standard_normal(nb) * env
-        e[pre:pre + nb] += rng.standard_normal(nb) * env
-        w = rng.standard_normal(n_ir)
-        low = sosfilt(split, w)
-        ir = low * np.exp(-t * 6.91 / t_lo) + (w - low) * np.exp(-t * 6.91 / t_hi)
-        ir = sosfilt(hp, sosfilt(lp, ir))
-        ir /= np.sqrt(np.sum(ir ** 2))
-        chans.append(fftconvolve(e, ir))
-    y = np.stack(chans, axis=1) * (ac["gain"] * lv * (speed / 2.26) ** ac["speed_exp"])
-    if len(_ACTION_CACHE) > 2048:
-        _ACTION_CACHE.clear()
-    _ACTION_CACHE[key] = (pre, y)
-    return pre, y
+    return _remember(key, lambda: _action.noise(f0, speed, fs, ac, ACTION_PRE_RANGE))
 
 
 def action_force(f0, speed, fs=FS, board=None):
     """アクションのノイズのうち響板を通す分(V4_ACTION_BOARD)→ (pre, 駒の力の列)。力の列は打鍵の pre サンプル前から。
-    響板の版に action_board がないか、その音域で量が 0 なら None。乱数は (f0, 速さ) で決まる。"""
+    響板の版に action_board がないか、その音域で量が 0 なら None。乱数は (f0, 速さ) で決まる。中身は action.noise_force。"""
     b_ = _board(board)
     ac = None if (b_ == "v1" or speed is None or f0 is None) else _spec(b_).get("action_board")
-    if not ac or speed <= 0:
-        return None
-    lv = _pts(ac["level"], f0)
-    if lv <= 0:
+    if not ac or speed <= 0 or _action.curve(ac["level"], f0) <= 0:
         return None
     key = ("board", b_, round(float(f0), 2), round(float(speed), 4), fs, _spec_key(ac))
-    if key in _ACTION_CACHE:
-        return _ACTION_CACHE[key]
-    rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000)), 1])
-    pre = int(np.clip(ac["pre_s"] * (2.26 / speed) ** ac["pre_exp"], *ACTION_PRE_RANGE) * fs)
-    nb = int(ac["burst_s"] * 6 * fs)
-    tb = np.arange(nb) / fs
-    env = (1 - np.exp(-tb / 0.0005)) * np.exp(-tb / ac["burst_s"])
-    e = np.zeros(pre + nb)
-    e[:nb] += ac["pre_gain"] * rng.standard_normal(nb) * env
-    e[pre:pre + nb] += rng.standard_normal(nb) * env
-    n = int(max(b[3] for b in ac["bands"]) * 1.2 * fs)
-    t = np.arange(n) / fs
-    w = rng.standard_normal(n)
-    ir = np.zeros(n)
-    for lo, hi, db, t60 in ac["bands"]:
-        ir += 10 ** (db / 20) * sosfilt(butter(2, [lo, min(hi, 0.45 * fs)], "bandpass", fs=fs, output="sos"), w) \
-            * np.exp(-t * 6.91 / t60)
-    if ac.get("lp"):
-        fc, order = ac["lp"]
-        ir = sosfilt(butter(order, min(fc, 0.45 * fs), "lowpass", fs=fs, output="sos"), ir)
-    ir /= np.sqrt(np.sum(ir ** 2))
-    y = fftconvolve(e, ir) * (ac["gain"] * lv * (speed / 2.26) ** ac["speed_exp"])
-    if len(_ACTION_CACHE) > 2048:
-        _ACTION_CACHE.clear()
-    _ACTION_CACHE[key] = (pre, y)
-    return pre, y
-
-
-def _events_force(events, fs, thud_s, tick, rng, jitter):
-    """[(時刻 [s], 振幅)] の事象(「ゴトッ」+「コツ」)を並べた力の列(時刻 0 = 列の先頭)。"""
-    L = max(3, int(thud_s * fs))
-    Lt = max(3, int(tick[0] * fs))
-    thud = np.hanning(L)
-    tk = tick[1] * np.hanning(Lt)
-    end = max(t for t, _ in events)
-    out = np.zeros(int(end * fs) + L + 2)
-    for t, a in events:
-        i = int(round(t * fs))
-        out[i:i + L] += a * thud
-        out[i:i + Lt] += a * tk
-    return out
+    return _remember(key, lambda: _action.noise_force(f0, speed, fs, ac, ACTION_PRE_RANGE))
 
 
 def key_force(f0, speed, fs=FS, board=None):
     """鍵の底の音(V4_KEY。先触れの「カチッ」・主な「ゴトッ」・跳ね返り)→ (pre, 駒の力の列)。列は弦の打鍵の pre サンプル前から。
-    響板の版に key がないか speed が None なら None。ゆらぎは (f0, 速さ) で決まる。"""
+    響板の版に key がないか speed が None なら None。ゆらぎは (f0, 速さ) で決まる。中身は action.key_force。"""
     b_ = _board(board)
     k = None if (b_ == "v1" or speed is None or f0 is None) else _spec(b_).get("key")
     if not k or speed <= 0:
         return None
     key = ("key", b_, round(float(f0), 2), round(float(speed), 4), fs, _spec_key(k))
-    if key in _ACTION_CACHE:
-        return _ACTION_CACHE[key]
-    rng = np.random.default_rng([int(round(f0 * 100)), int(round(speed * 1000)), 2])
-    sp, of = zip(*k["offset"])
-    t_main = float(np.interp(speed, sp, of))
-    jt, ja = k["jitter"]
-    ev = [(k["click"][0], k["click"][1]), (0.0, 1.0)]
-    t = 0.0
-    for gap, db in k["bounces"]:
-        t += max(0.005, gap + rng.normal(0.0, jt))
-        ev.append((t, 10 ** ((db + rng.normal(0.0, ja)) / 20)))
-    t0 = min(et for et, _ in ev) + t_main            # いちばん早い事象の、弦の打鍵に対する時刻(負 = 前)
-    ev = [(et + t_main - t0, a) for et, a in ev]
-    y = _events_force(ev, fs, k["thud_s"], k["tick"], rng, k["jitter"]) * k["amp"] * (speed / 2.26) ** k["speed_exp"]
-    pre = int(round(-t0 * fs))
-    if len(_ACTION_CACHE) > 2048:
-        _ACTION_CACHE.clear()
-    _ACTION_CACHE[key] = (pre, y)
-    return pre, y
+    return _remember(key, lambda: _action.key_force(f0, speed, fs, k))
 
 
 def release_force(f0, fs=FS, board=None):
-    """離鍵の音(V4_RELEASE)→ 駒の力の列(列の先頭 = 鍵を離した瞬間)。響板の版に release がなければ None。"""
+    """離鍵の音(V4_RELEASE)→ 駒の力の列(列の先頭 = 鍵を離した瞬間)。響板の版に release がなければ None。
+    中身は action.release_force。"""
     b_ = _board(board)
     r = None if (b_ == "v1" or f0 is None) else _spec(b_).get("release")
     if not r:
         return None
     key = ("release", b_, round(float(f0), 2), fs, _spec_key(r))
-    if key in _ACTION_CACHE:
-        return _ACTION_CACHE[key]
-    rng = np.random.default_rng([int(round(f0 * 100)), 3])
-    jt, ja = r["jitter"]
-    ev, t = [], 0.0
-    for gap, db in r["events"]:
-        t += max(0.0, gap + (rng.normal(0.0, jt) if gap > 0 else 0.0))
-        ev.append((t, 10 ** ((db + rng.normal(0.0, ja)) / 20)))
-    y = _events_force(ev, fs, r["thud_s"], r["tick"], rng, r["jitter"]) * r["amp"]
-    _ACTION_CACHE[key] = y
-    return y
+    return _remember(key, lambda: _action.release_force(f0, fs, r), limit=False)
 
 
 def add_release_force(F, i_off, f0, fs=FS, board=None):
@@ -1080,6 +1031,24 @@ def add_action_noise(N, i0, f0, speed, fs=FS, board=None):
         N[lo:hi] += y[lo - a:hi - a]
 
 
+def add_note_parts(F, N, i0, i_off, f0, speed, fs=FS, board=None):
+    """1 音ぶんの、弦の力のほかの部品を足す。書き出し・下書き・試聴(engine/render.py)と perform で同じものを同じ順に足す。
+      F(駒の力の合計): 打鍵のサンプル i0 にアクションの音の響板を通す分と鍵の底の音、鍵を離したサンプル i_off に離鍵の音
+      N(響板を通さないステレオの合計 (n, 2)): 打鍵のサンプル i0 にアクションのノイズ
+    先触れは i0 より前から。範囲の外は切る。音の部品を足すときは、ここと note_pre・max_pre_s に足す。"""
+    add_action_force(F, i0, f0, speed, fs, board)
+    add_action_noise(N, i0, f0, speed, fs, board)
+    add_release_force(F, i_off, f0, fs, board)
+
+
+def note_pre(f0, speed, fs=FS, board=None):
+    """1 音ぶんの部品(add_note_parts)の、打鍵より前から鳴るサンプル数のいちばん長いもの。打鍵の前から鳴る部品がその音・
+    響板の版になければ None(試聴で前を空けるのに使う。響板の版全体の上限は max_pre_s)。"""
+    pres = [a[0] for a in (action_noise(f0, speed, fs, board), action_force(f0, speed, fs, board),
+                           key_force(f0, speed, fs, board)) if a is not None]
+    return max(pres) if pres else None
+
+
 def action_audio(N, fs=FS, wet=0.3, room_size=1.0, **_):
     """アクションのノイズ N(ステレオ、響板を通さない)に部屋の響きをかける(弦と同じ部屋。左右は別々に)。"""
     if N is None or not np.any(N):
@@ -1096,8 +1065,19 @@ def action_audio(N, fs=FS, wet=0.3, room_size=1.0, **_):
     return out
 
 
+def even_table(board=None):
+    """響板の版の整音の表((MIDI, dB), ...)。かけないなら None。BOARD_SPECS の even が True なら EVEN_DB、名前なら
+    このモジュールのその名前(v10 は "EVEN_DB_V10")。どちらも実行中に書き換えた値を読む。"""
+    b_ = _board(board)
+    ev = None if b_ == "v1" else _spec(b_).get("even")
+    if not ev:
+        return None
+    return EVEN_DB if ev is True else globals()[ev]
+
+
 def treble_lp(f0, fs=FS, board=None):
-    """高音の弦の力にかけるローパス (遮断 [Hz], 次数)(V4_TREBLE_LP)。かけないなら None。"""
+    """高音の弦の力にかけるローパス (遮断 [Hz], 次数)(BOARD_SPECS の treble_lp。v4〜v9 は V4_TREBLE_LP、v10 は V10_TREBLE_LP)。
+    かけないなら None。"""
     b_ = _board(board)
     tl = None if (b_ == "v1" or f0 is None) else _spec(b_).get("treble_lp")
     if not tl or f0 < tl[2]:
@@ -1117,7 +1097,7 @@ def bridge_coupling(x, f0, knock=None, fs=FS, board=None):
     高音の駒は響板の端に近く、低いモードの腹から外れている。f0 の半分より下
     (ハンマーが押している間の準静的な力 = ノック音)を knock_gain(f0, knock, board) 倍にする
     (knock の既定は 0.25)。和音を混ぜる前に1音ずつかけ、混ぜたものを to_audio に渡す使い方を想定。
-    v1(既定): f0 が 150 Hz 以下なら何もしない。v2・v3: 倍率は knock_gain(v2 は低音で 1 より大きい)。
+    v1: f0 が 150 Hz 以下なら何もしない。v2・v3: 倍率は knock_gain(v2 は低音で 1 より大きい)。
     v4 から: 高音の弦の力にローパス(treble_lp)をかけてから結合する。打鍵の音(鍵の底・アクション・離鍵)は
     add_action_force などで別に足す。
     """
@@ -1130,9 +1110,10 @@ def bridge_coupling(x, f0, knock=None, fs=FS, board=None):
     nfx = note_fix_fir(f0, fs, board)
     if nfx is not None:
         x = fftconvolve(x, nfx)[: len(x)]
-    if EVEN_AMOUNT and EVEN_DB and _board(board) != "v1" and _spec(_board(board)).get("even"):
+    ev = even_table(board)
+    if EVEN_AMOUNT and ev:
         m = 69.0 + 12.0 * np.log2(float(f0) / 440.0)
-        x = x * 10 ** (-EVEN_AMOUNT * float(np.interp(m, [k for k, _ in EVEN_DB], [d for _, d in EVEN_DB])) / 20)
+        x = x * 10 ** (-EVEN_AMOUNT * float(np.interp(m, [k for k, _ in ev], [d for _, d in ev])) / 20)
     b_ = _board(board)
     if b_ == "v1" or _spec(b_)["knock"] is None:
         if f0 <= 150:
@@ -1164,7 +1145,7 @@ def to_audio(x, fs=FS, wet=0.3, room_size=1.0, lid=1.0, width=1.0, brightness=0.
                  (ハンマーが押している間の準静的な力 = ノック音)を knock 倍に弱める。
                  和音をまとめて通すとき(f0=None)はかけない
     warmth_db  : 100〜300 Hz のふくらみ [dB](None なら WARMTH_DB = 3)。IR のキャッシュの鍵にも入る
-    board      : 響板の版 "v1" / "v2" / "v3"(None なら BOARD。既定 "v3")。IR のキャッシュの鍵にも入る
+    board      : 響板の版(BOARDS のどれか。None なら BOARD = defaults.py の既定)。IR のキャッシュの鍵にも入る
     """
     board = _board(board)
     x = np.asarray(x, dtype=np.float64)

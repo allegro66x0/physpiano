@@ -30,6 +30,7 @@ import math
 import numpy as np
 from numba import njit
 
+import defaults as _defaults
 from params import FS, NoteParams, Prep, n_strings_for  # noqa: F401
 
 
@@ -73,7 +74,10 @@ def two_stage_ratios(p, prompt: float | None = None) -> tuple[float, float]:
         import params as _pm
         t6 = bool(getattr(p, "two_stage6", False))      # 版 6(params._PROMPT6・_AFTER6。C6 より上がゆるやか)
         af = (_pm._AFTER6 if t6 else _pm._AFTER5)(p.f0) * am
-        pr = (_pm._PROMPT6 if t6 else _pm._PROMPT5)(p.f0) * (1.0 if prompt is None else float(prompt) / PROMPT)
+        # 版 7(remeasure7): A#3 の点を測り直した値に。_PROMPT7_LO は _PROMPT5 の A#3 だけを変えたもの(C4 から上は同じ)
+        r7 = bool(getattr(p, "remeasure7", False))
+        fn = (_pm._PROMPT7 if t6 else _pm._PROMPT7_LO) if r7 else (_pm._PROMPT6 if t6 else _pm._PROMPT5)
+        pr = fn(p.f0) * (1.0 if prompt is None else float(prompt) / PROMPT)
         return min(pr, 0.95 * af), af
     return (PROMPT if prompt is None else float(prompt)), AFTER * am
 
@@ -972,14 +976,14 @@ LONG_FADE_PHYS3 = ((55.0, 1.0), (70.0, 0.4), (110.0, 0.4), (117.0, 0.22), (208.0
 
 # 既定の非線形(render_note・render_performance の nonlinear="default" がこれになる)。
 # False にすると以前(2026-11-27 まで)の既定と同じオフ。"soft" は 2026-11-27〜12-02、"physical" は 12-02〜12-04 の既定
-NONLINEAR = "physical3"
+NONLINEAR = _defaults.NONLINEAR   # 既定の値は defaults.py に書く。実行中に変えて試すときはこの名前に書く
 
 
 def nonlinear_config(x):
     """render_note(nonlinear=x) の x → Nonlinear か None(オフ)。
     False / None / "off" … オフ(以前とビット単位で同じ)
     True / "both"        … 両方(張力の揺れ + 縦振動)
-    "default"            … NONLINEAR(既定 "soft")
+    "default"            … NONLINEAR(今の既定。defaults.py の NONLINEAR = "physical3")
     "soft"               … 両方、縦の重みを LONG_GAIN_SOFT(0.1)に弱め、LONG_FADE_SOFT で中高音(A4 から上)は縦なし
     "physical"           … 両方、縦の重みは物理どおり(LONG_GAIN_PHYSICAL)、音域の弱め方は "soft" と同じ
     "physical2"          … "physical" の音域の弱め方を録音に合わせた点の列 LONG_FADE_PHYS2 に(2026-12-03 の候補)

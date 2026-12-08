@@ -30,7 +30,7 @@ describe("楽器の設定(model/instrument.ts)", () => {
     expect(numValue(inst, "mass")).toBe(1);
     expect(numValue(inst, "damper")).toBe(0.25);
     expect(numValue(inst, "wet")).toBe(0.3);
-    expect(choiceValue(inst, "tone_version")).toBe("6");
+    expect(choiceValue(inst, "tone_version")).toBe("7");
     expect(isDefault(inst, "prompt")).toBe(true);
   });
 
@@ -55,6 +55,8 @@ describe("楽器の設定(model/instrument.ts)", () => {
       const en = tone[c.key].enum as unknown[];
       expect(new Set(c.options.map(c.toData)), id).toEqual(new Set(en)); // 並びは画面の順(新しいものから)
       expect(c.options, id).toContain(c.def);
+      // 既定はエンジンの既定(defaults.py)と同じ。スキーマの default が両方をつなぐ(エンジン側は tests_defaults.py が確かめる)
+      expect(c.toData(c.def), id).toEqual(tone[c.key].default);
       let p = newProject();
       expect(choiceValue(p.instrument, id)).toBe(c.def);
       const other = c.options.find((o) => o !== c.def)!;

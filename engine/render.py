@@ -21,9 +21,10 @@
 ■ 音量の較正(§3.4): normalize しない。出力 = body_part(...) × CAL_GAIN × 10^(gain_db / 20)。
   CAL_GAIN は「gain_db = 0・既定の楽器(warmth 3 dB、wet 0.3、room 1、lid 1、width 1、brightness 0、resonance 1)・
   44.1 kHz で、C4(12 平均律)・vel 100・1 秒押さえた単音(ペダルなし)のステレオのピークが −12 dBFS」になる定数。
-  エンジンの版 0.4.0(音色の版 6・響板 v8)で測り直した値(0.3.0 は 0.008093、0.1.0 では 0.02255。v4 は響板の高域を下げて
+  エンジンの版 0.4.0(音色の版 6・響板 v8。CAL_REF_TONE)で測り直した値(0.3.0 は 0.008093、0.1.0 では 0.02255。v4 は響板の高域を下げて
   単位エネルギーに正規化するので、中低音が約 9 dB 大きくなる分を戻している。アクションのノイズ・鍵の底の音のピークも含む。
-  tests_engine.py の test_calibration が確かめる)。
+  tests_engine.py の test_calibration が確かめる)。0.5.0 の既定(版 7・響板 v10)は、C4 のピークが 2 dB 低い(−14 dBFS)が、
+  大きさ(RMS)はほぼ同じなので測り直していない(下の CAL_GAIN のコメント)。
 
 ■ 段のキャッシュ: 音符・ペダル・音律・共鳴が前の版と同じ(部屋・蓋・明るさ・warmth・gain・響板の版だけ変えた)なら、
   F_sym をそのまま使い、響板・部屋の段だけ計算し直す。そのときはつまみの操作が止まるのを 0.3 秒待つ。F_audio も前の版のまま
@@ -57,6 +58,10 @@ from .project import Compiled, prep_numbers, sample_of, tone_kwargs, tone_nonlin
 # gain_db = 0 のとき C4・vel 100 の単音のピークが −12 dBFS になる定数(上の docstring)
 # 0.01849 は音色の版 1・響板 v1・非線形なし(エンジン 0.1)の値。0.2 の既定の音は 1.7 dB 小さいので合わせ直した
 CAL_GAIN = 0.006343   # エンジン 0.4.0(音色の版 6・中音のフェルト 0.6・響板 v8 と整音・physical3)で測り直した。0.3.0 は 0.008093
+# 0.5.0(版 7・響板 v10)では測り直さない(2026-12-08): v10 の C4 は打鍵の直後(30 ms ごろ)のピークが v8 より 2.05 dB 低い
+# (−14.05 dBFS)が、0〜0.6 s の RMS は 0.1 dB しか違わない(v8 の補正は 100〜170 Hz が多く、打鍵のノックが大きかった)。
+# ピークに合わせると、既定の曲も、版を書いて保存した曲(CAL_GAIN は全部の版にかかる)も 2 dB 大きくなるので、0.4.0 の値のまま
+CAL_REF_TONE = {"version": 6, "board": "v8", "nonlinear": "physical3"}   # CAL_GAIN を決めた楽器(0.4.0 の既定。test_calibration)
 CAL_PEAK_DBFS = -12.0
 
 MAX_FREE_S = 30.0    # ダンパーが降りないときの弦の長さの上限 [s]
@@ -387,7 +392,7 @@ class Mixed(NamedTuple):
 
 def _audio_forces(cp: Compiled, plan: Plan, cache: StringCache, raw=True):
     """キャッシュの弦 → (F_raw(raw=False なら None), F_audio, N)。F_audio・N は響板の版(cp.board)で作る。"""
-    from body import add_action_force, add_action_noise, add_release_force, bridge_coupling
+    from body import add_note_parts, bridge_coupling
     fs, n, board = plan.fs, plan.n, cp.board
     F_raw = np.zeros(n) if raw else None
     F_audio = np.zeros(n)
@@ -401,9 +406,8 @@ def _audio_forces(cp: Compiled, plan: Plan, cache: StringCache, raw=True):
         if raw:
             F_raw[jb.i0:jb.i0 + m] += x[:m]
         F_audio[jb.i0:jb.i0 + m] += bridge_coupling(x, jb.f0r, fs=fs, board=board)[:m]
-        add_action_force(F_audio, jb.i0, jb.f0r, jb.cn.speed, fs, board)   # 響板 v4: アクションの音(響板を通す分)
-        add_action_noise(N, jb.i0, jb.f0r, jb.cn.speed, fs, board)   # 〃(響板を通さず左右に広がる分)
-        add_release_force(F_audio, jb.i0 + max(1, int(round(jb.cn.dur * fs))), jb.f0r, fs, board)   # 離鍵の音
+        # 響板 v4 から: アクションの音(響板を通す分・通さず左右に広がる分)・鍵の底の音・離鍵の音
+        add_note_parts(F_audio, N, jb.i0, jb.i0 + max(1, int(round(jb.cn.dur * fs))), jb.f0r, jb.cn.speed, fs, board)
     return F_raw, F_audio, N
 
 
@@ -808,7 +812,7 @@ class Renderer:
 
     def _draft_mix(self, cp: Compiled, plan: Plan):
         import perform
-        from body import add_action_force, add_action_noise, add_release_force
+        from body import add_note_parts
         F = np.zeros(plan.n)
         N = np.zeros((plan.n, 2))
         board = cp.board
@@ -819,9 +823,8 @@ class Renderer:
             x = bend_warp(x, jb.i0, cp.bend, self.fs)
             m = min(len(x), plan.n - jb.i0)
             F[jb.i0:jb.i0 + m] += x[:m]
-            add_action_force(F, jb.i0, jb.f0r, jb.cn.speed, self.fs, board)   # 本番と同じアクションの音
-            add_action_noise(N, jb.i0, jb.f0r, jb.cn.speed, self.fs, board)
-            add_release_force(F, jb.i0 + max(1, int(round(jb.cn.dur * self.fs))), jb.f0r, self.fs, board)
+            # 本番と同じアクションの音・鍵の底の音・離鍵の音
+            add_note_parts(F, N, jb.i0, jb.i0 + max(1, int(round(jb.cn.dur * self.fs))), jb.f0r, jb.cn.speed, self.fs, board)
         y = perform.body_part(F, np.zeros(plan.n), self.fs, N=N, tail=True, **body_kw(cp))
         return (y * (CAL_GAIN * 10 ** (cp.gain_db / 20))).astype(np.float32)
 
@@ -862,20 +865,15 @@ class Renderer:
             self.cache.renders += 1
         if gen != self._aud_gen:
             return None   # もっと新しい試聴が来た
-        from body import (action_force, action_noise, add_action_force, add_action_noise, add_release_force,
-                          bridge_coupling, key_force)
+        from body import add_note_parts, bridge_coupling, note_pre
         board = cp.board if cp is not None else None   # 響板の版(None = body.BOARD)
         F = bridge_coupling(x.astype(np.float64), f0r, fs=fs, board=board)
-        pres = [a[0] for a in (action_noise(f0r, cn.speed, fs, board), action_force(f0r, cn.speed, fs, board),
-                               key_force(f0r, cn.speed, fs, board)) if a is not None]
+        pre = note_pre(f0r, cn.speed, fs, board)
         N = None
-        if pres:   # 先触れのぶん前を空ける
-            pre = max(pres)
+        if pre is not None:   # 先触れのぶん前を空ける
             F = np.concatenate([np.zeros(pre), F])
             N = np.zeros((len(F), 2))
-            add_action_force(F, pre, f0r, cn.speed, fs, board)
-            add_action_noise(N, pre, f0r, cn.speed, fs, board)
-            add_release_force(F, pre + int(max(0.02, len_s) * fs), f0r, fs, board)
+            add_note_parts(F, N, pre, pre + int(max(0.02, len_s) * fs), f0r, cn.speed, fs, board)
         kw = body_kw(cp) if cp is not None else {}
         gain = CAL_GAIN * 10 ** ((cp.gain_db if cp is not None else 0.0) / 20)
         y = perform.body_part(F, np.zeros(len(F)), fs, N=N, tail=True, **kw)

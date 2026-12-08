@@ -10,6 +10,8 @@ import math
 
 import numpy as np
 
+import defaults as _defaults
+
 FS = 44100
 
 
@@ -122,13 +124,17 @@ _T60H = _curve([1.6, 1.7, 1.8, 2.0, 1.6, 1.1, 0.6, 0.3])
 #   6 : 5 + 弦ごとの B のばらつきを 6 % → 1.5 %(中音のシャラシャラを減らす)+ 高音の二段減衰をゆるやかに(two_stage6)
 #       + 中音域のフェルトを 0.6 倍にやわらかく(mid_felt。曲にすると中音域が薄かった)
 #       + 低音〜中低音の弦の硬さ B を Steinway B(Iowa)に合わせる(inharm_iowa。F2〜A#2 で 1.65 倍)。
-#       Iowa(Steinway B)・Ravel・Salamander と聴き比べて決めた(既定。2026-12-04。docs/ruler.md「版 6」)
+#       Iowa(Steinway B)・Ravel・Salamander と聴き比べて決めた(2026-12-04。docs/ruler.md「版 6」)
+#   7 : 6 の値のうち、市販の音源(UAD Ravel)を測って決めたものを Iowa・Salamander だけで測り直した値に(remeasure7。
+#       docs/ravel_free_audit.md の (a))。変わるのは中高音の弦の硬さの C5 の点(_INHARM7。1.45 → 1.6)と、二段減衰の初期の
+#       A#3 の点(_PROMPT7。0.45 → 0.54)だけ。ほかの点(C4・C6 の弦の硬さ、A3 の初期、t60_high5)は測り直しても同じ値だった
+#       (既定。2026-12-08)
 # hammer_pos2 : 打弦位置だけを版 2 の値(_XH2)にする(hammer2 が True なら hammer2 のほうが効く)
 # sym_tune2   : 共鳴弦(sympathetic.build_bank)の倍音の周波数を弾いた弦の格子にそろえる(版 4。
 #               版 1〜3 の共鳴弦は基音が f0·√(1+B) と高く、格子の分散も入っていない)
 #   版 4 の共鳴弦は loss2 も弾いた弦と同じ形(perform.render_performance が tone の版から選ぶ)
 # ----------------------------------------------------------------------------
-TONE_VERSION = 6
+TONE_VERSION = _defaults.TONE_VERSION   # 既定の値は defaults.py に書く。実行中に変えて試すときはこの名前に書く
 TONE_PRESETS = {
     1: dict(loss2=False, hammer2=False, beta_H=0.0, strike_spread=0.0),
     2: dict(loss2=True, hammer2=True, beta_H=0.0, strike_spread=0.0),
@@ -140,6 +146,7 @@ TONE_PRESETS = {
             hammer_treble5=True, two_stage5=True, inharm5=True, b_spread=0.015, t60_high5=2.0, two_stage6=True,
             mid_felt=0.6, inharm_iowa=1.0),
 }
+TONE_PRESETS[7] = dict(TONE_PRESETS[6], remeasure7=True)
 
 # 版 2 のハンマー(hammer2。A0〜C4 を見直し、C5 から上は版 1 と同じ値。C4 はフェルトだけ 50 → 55 N で、
 # A2 → C4 で硬さが単調に増えるようにした)
@@ -192,10 +199,30 @@ def _AFTER6(f0):
     return _AFTER5(f0) if f0 <= 523.25 else _AFTER6_HI(f0)
 
 
+# remeasure7(版 7。2026-12-08): 初期の T60(0.15〜1 s の基音)を Iowa の mf(半音ずつ)と Salamander で測り直した
+#   (ravel_free_lab.py。docs/ravel_free_audit.md の 3)。A3 は 2 台を合わせて 0.62(Iowa 0.45・Salamander 0.80。0.6 のまま)、
+#   A#3 は Iowa だけで 0.54。点は _PROMPT5 と同じ並びで A#3 だけ違う(PCHIP なので A3〜C4 の間も動く。C4 は谷なので C4 から上は同じ)。
+#   C5 より上は版 6 と同じ(_PROMPT6_HI)。余韻(_AFTER6)は測り直していないので版 6 のまま
+#                        A0     A2     A3     A#3    C4      C5      C6      C7      C8
+_PROMPT7_LO = _curve([0.6, 0.6, 0.6, 0.54, 0.21, 0.24, 0.10, 0.11, 0.2],
+                     [27.5, 110.0, 220.0, 233.08, 261.63, 523.25, 1046.5, 2093.0, 4186.0])
+
+
+def _PROMPT7(f0):
+    """C5 までは _PROMPT7_LO(A#3 の点だけ版 6 と違う)、C5 より上は _PROMPT6_HI(C5 で同じ値につながる)"""
+    return _PROMPT7_LO(f0) if f0 <= 523.25 else _PROMPT6_HI(f0)
+
+
 # inharm5: 中高音の弦の硬さ B を大きく(_B にかける倍率)。物差しで測った B が、録音 2 つ(Salamander・Ravel)の A4〜C6 の
 #   0.6〜0.75 倍、C4 で 0.8 倍だった(倍音の並びが整いすぎて、弦の張りが弱い)。低音は録音と合っているので 1 のまま
 #                      A0   A1   A2   C4    C5    C6    C7    C8
 _INHARM5 = _curve([1.0, 1.0, 1.0, 1.2, 1.45, 1.35, 1.25, 1.2])
+# remeasure7(版 7。2026-12-08): 同じ当てはめを Iowa・Salamander だけでし直した(ravel_free_lab.py。docs/ravel_free_audit.md の 4)。
+#   2 台を合わせて C4 1.18・C5 1.60・C6 1.36(Iowa 1.28・1.89・1.45、Salamander 1.13・1.43・1.34)。C4・C6 は版 5 と同じ値。
+#   C7・C8 は録音の倍音が少なく(雑音の床より上は 2〜4 本)当てはめられないので、C6 からゆるく下げた版 5 の値のまま。
+#   点は C5 だけ違う(PCHIP なので A2〜C7 の間も少し動く。A4 で 1.09 倍、E4 で 1.03 倍、G3・F6 は 0.99 倍)
+#                      A0   A1   A2   C4    C5    C6    C7    C8
+_INHARM7 = _curve([1.0, 1.0, 1.0, 1.2, 1.6, 1.35, 1.25, 1.2])
 # inharm_iowa(版 6 は 1。2026-12-04): 低音〜中低音の B を Steinway B(Iowa)に寄せる倍率。倍音の周波数から当てはめた B を半音ずつ
 #   比べると、Iowa / physpiano が A1 1.0、C2〜E2 1.2〜1.3、F2〜A#2 1.6〜1.8、C3〜D3 1.4、E3〜F3 1.3、G#3 から上 1.0
 #   (Ravel の A2 も 1.6。Salamander = Yamaha C5 は 0.8〜1.0)。巻線から鋼線に変わるあたりの Steinway の弦の硬さ
@@ -206,6 +233,8 @@ _INHARM_IOWA = _curve([1.0, 1.0, 1.25, 1.22, 1.65, 1.65, 1.4, 1.25, 1.12, 1.0, 1
 #   すぐ丸い弦の音だけが残る、(2) 同じ鍵の弦がみな同じ B なので、どの倍音も同じようにうなる(録音はほとんど揺れない倍音と
 #   大きく揺れる倍音が入り混じる)。高い倍音の T60 を 2 倍、弦ごとの B を標準偏差 6 % でばらつかせた(聴き比べで両方の版)。
 #   まだ「エレキギター感が残る」(次に詰める)
+#   2026-12-08: t60_high5 を Iowa・Salamander だけで測り直すと、A2〜C4 の中央値で 2.07(Iowa 2.6、Salamander 2.15)。
+#   2.0 のままでよい(docs/ravel_free_audit.md の 5。版 7 も 2.0)
 # two_stage5 では C4 より上の複弦のずれ(セント)も狭める(strings.string_cents)。高音でずれ(Hz)が駒の結合より大きいと
 #   3 本がばらばらに減って(弦 1 本ぶんの駒の損失で)余韻が残らない。C6 で 1.6 → 0.5 セント(0.3 Hz)
 _DETUNE5 = _curve([1.0, 1.0, 1.0, 1.0, 0.6, 0.6, 0.5, 0.5])
@@ -335,6 +364,7 @@ class NoteParams:
     two_stage5: bool = None  # type: ignore[assignment]   # 音域ごとの二段減衰(_PROMPT5・_AFTER5)
     two_stage6: bool = None  # type: ignore[assignment]   # 版 6 の二段減衰(_PROMPT6・_AFTER6。two_stage5 と一緒に)
     inharm5: bool = None  # type: ignore[assignment]      # 中高音の弦の硬さ B を大きく(_INHARM5)
+    remeasure7: bool = None  # type: ignore[assignment]   # 版 7: Iowa・Salamander で測り直した値(_INHARM7・_PROMPT7)
     b_spread: float = None  # type: ignore[assignment]    # 複弦の弦ごとの B のばらつき(標準偏差、比。strings.render_note)
     t60_high5: float = None  # type: ignore[assignment]   # 高い倍音(f_high)の T60 にかける倍率(版 5 は 2)
     # board_modal : 駒から見た響板のモードの割合 α(strings.bridge_modes。2026-12-03 の候補)。None・0 = 版 5 の駒(なめらか)。
@@ -360,7 +390,7 @@ class NoteParams:
         if self.n_strings is None:
             self.n_strings = n_strings_for(f0)
         if self.B is None:
-            self.B = _B(f0) * self.inharm * (_INHARM5(f0) if self.inharm5 else 1.0)
+            self.B = _B(f0) * self.inharm * ((_INHARM7 if self.remeasure7 else _INHARM5)(f0) if self.inharm5 else 1.0)
             if self.inharm_iowa:
                 self.B *= _INHARM_IOWA(f0) ** float(self.inharm_iowa)
         if self.T60_low is None:

@@ -21,7 +21,7 @@ import os
 import sys
 from pathlib import Path
 
-ENGINE_VERSION = "0.4.0"  # 0.4: 音色の版 6・響板 v8・非線形 physical3(2026-12-04)。0.3: 音色の版 5(高音のフェルト・音域ごとの二段減衰)。0.2: 版 4・響板 v3・非線形 soft・ストレッチ調律
+ENGINE_VERSION = "0.5.0"  # 0.5: 音色の版 7・響板 v10(UAD Ravel を測った値をなくした。2026-12-08)。0.4: 音色の版 6・響板 v8・非線形 physical3(2026-12-04)。0.3: 音色の版 5(高音のフェルト・音域ごとの二段減衰)。0.2: 版 4・響板 v3・非線形 soft・ストレッチ調律
 PROTOCOL = 1
 
 ROOT = Path(__file__).resolve().parent.parent
