@@ -147,6 +147,7 @@ TONE_PRESETS = {
             mid_felt=0.6, inharm_iowa=1.0),
 }
 TONE_PRESETS[7] = dict(TONE_PRESETS[6], remeasure7=True)
+TONE_PRESETS[8] = dict(TONE_PRESETS[7], felt8=True)
 
 # 版 2 のハンマー(hammer2。A0〜C4 を見直し、C5 から上は版 1 と同じ値。C4 はフェルトだけ 50 → 55 N で、
 # A2 → C4 で硬さが単調に増えるようにした)
@@ -168,6 +169,18 @@ _XH2 = _curve([1 / 8.6, 1 / 8.6, 1 / 8.6, 0.115, 0.10, 0.08, 0.07, 0.06])
 #   質量は「弦 1 本あたりの実効の値」で、C7 で版 4 の 0.45 倍、C8 で 0.35 倍(C6 から下は版 4 と同じ)
 _MH5 = _curve([11.0e-3, 5.5e-3, 3.6e-3, 2.9e-3, 2.5e-3, 2.0e-3, 0.77e-3, 0.49e-3])
 _F1MM5 = _curve([5.0, 25.0, 35.0, 50.0, 70.0, 110.0, 300.0, 4000.0])
+# felt8(版 8 の候補。2026-12-08): 中高音〜高音のフェルトの非線形指数 α を下げる。強く弾いたときの明るくなり方が録音より大きい
+#   (倍音 n の「ff − pp」から基音の「ff − pp」を引いた値が、A4〜F#5 の 3 kHz より上で録音より 10〜20 dB、C7・C8 の第 2・3 倍音で
+#   25〜35 dB 大きい。Iowa・Salamander のどちらでも。board_fix_lab の倍音ごとの値)。α が大きいほど、強く弾いてフェルトがつぶれるほど
+#   急に硬くなる。版 5 で α を下げてやめた(上の hammer_treble5)のは、1 mm のつぶれの力(_F1MM)を変えずに下げたので、つぶれが
+#   1 mm より小さい高音でフェルトが硬くなってキンキンしたから。版 8 は、mf のときの最大のつぶれ c_ref での力を変えずに α だけを
+#   下げる(K' = K · c_ref^(α − α'))。mf の色はほぼそのままで、pp は明るく、ff は暗くなる(C4〜F#5 の mf の倍音は ±2 dB、
+#   C6 より上は第 2 倍音が +2〜4 dB。基音の大きさは ±1.7 dB)
+#   c_ref は「弦を止めたままハンマーがつぶれきるところ」の見積もり((α+1) M v² / 2K)^(1/(α+1))(v = mf の 2.25 m/s、版 7 の値)。
+#   A0〜A2 は α を変えない(録音と physpiano の強さによる明るさの変わり方が合っている)
+#                        A0    A1    A2    C4    C5    C6    C7    C8
+_ALPHA8 = _curve([2.3, 2.4, 2.6, 2.7, 2.4, 2.4, 2.3, 2.5])
+_CREF8 = _curve([2.42, 1.21, 1.0, 1.0, 0.89, 0.68, 0.44, 0.23])    # [mm]
 # two_stage5: 二段減衰を音域ごとに(strings.two_stage_ratios)。初期の T60 / T60_low と、余韻の T60 / T60_low。
 #   版 4 は全音域で 0.6 と 1.5。録音の中高音は最初の 1 秒で 30 dB ほど落ち(C4 の初期の T60 ≈ 2 s)、そのあと
 #   長い余韻が残る(C4 ≈ 45 s、A4 ≈ 28 s、F#5 ≈ 16 s)。C6 より上は全体に速く消える(打鍵から 1 秒で C6 −37 dB、
@@ -365,6 +378,7 @@ class NoteParams:
     two_stage6: bool = None  # type: ignore[assignment]   # 版 6 の二段減衰(_PROMPT6・_AFTER6。two_stage5 と一緒に)
     inharm5: bool = None  # type: ignore[assignment]      # 中高音の弦の硬さ B を大きく(_INHARM5)
     remeasure7: bool = None  # type: ignore[assignment]   # 版 7: Iowa・Salamander で測り直した値(_INHARM7・_PROMPT7)
+    felt8: bool = None  # type: ignore[assignment]        # 版 8: 中高音〜高音のフェルトの指数を下げる(_ALPHA8・_CREF8)
     b_spread: float = None  # type: ignore[assignment]    # 複弦の弦ごとの B のばらつき(標準偏差、比。strings.render_note)
     t60_high5: float = None  # type: ignore[assignment]   # 高い倍音(f_high)の T60 にかける倍率(版 5 は 2)
     # board_modal : 駒から見た響板のモードの割合 α(strings.bridge_modes。2026-12-03 の候補)。None・0 = 版 5 の駒(なめらか)。
@@ -412,15 +426,22 @@ class NoteParams:
         t5 = bool(self.hammer_treble5) and not v2
         if self.M_H is None:
             self.M_H = (_MH_TOTAL2(f0) / max(int(self.n_strings), 1) if v2 else _MH5(f0) if t5 else _MH(f0))                 * self.hammer_mass
+        a_old = None    # felt8 で α を変えたときの、変える前の α
         if self.alpha_H is None:
             self.alpha_H = (_ALPHA2 if v2 else _ALPHA)(f0)
+            if self.felt8:
+                a_old, self.alpha_H = self.alpha_H, float(_ALPHA8(f0))
         if self.K_H is None:
             # 整音: voicing=+1 で中高音のフェルト ×10、-1 で ×1/10(低音は控えめ)
-            self.K_H = (_F1MM2 if v2 else _F1MM5 if t5 else _F1MM)(f0) * 10 ** v / (1e-3) ** self.alpha_H
+            a_k = self.alpha_H if a_old is None else a_old
+            self.K_H = (_F1MM2 if v2 else _F1MM5 if t5 else _F1MM)(f0) * 10 ** v / (1e-3) ** a_k
             if self.mid_felt is not None and self.mid_felt != 1.0:
                 # 中音域のフェルト(K_H を渡したときはかけない)
                 w = float(np.interp(math.log(f0), np.log([98.0, 220.0, 622.25, 1046.5]), [0.0, 1.0, 1.0, 0.0]))
                 self.K_H = self.K_H * float(self.mid_felt) ** w
+            if a_old is not None:
+                # 版 8: α を変えても、つぶれ c_ref での力は変えない
+                self.K_H = self.K_H * (float(_CREF8(f0)) * 1e-3) ** (a_old - self.alpha_H)
         if self.x_hammer is None:
             self.x_hammer = (_XH2 if (v2 or self.hammer_pos2) else _XH)(f0) * self.strike
 
