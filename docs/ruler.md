@@ -347,3 +347,5 @@ python song_lab.py --out out/board_v10/songs --variants v8=body.BOARD:v8 v10=bod
 - V6_FIX の 8 kHz より上(8.7 kHz +15・10 kHz +18・16 kHz +18 dB)は、Iowa では測れず v5 の上限(+18 dB)をそのまま使った点。
   これも作り直すか(board_fix_lab の高域は、2 台を合わせると 9 kHz で +10 dB)
 - Ravel を測った値を含む版(v5・v6m・v7・v8・v9)と、その説明を消すか
+- 響板の補正のほかに Ravel を測って決めた値(アクションのノイズ・高音のローパス・縦振動の音域の弱め方など 7 項目)は、
+  Iowa・Salamander だけで測り直した(docs/ravel_free_audit.md。既定はまだ変えていない)
