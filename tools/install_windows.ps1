@@ -108,13 +108,7 @@ $vst3 = Join-Path $Root "link\build\PhyspianoLink_artefacts\Release\VST3\physpia
 if (-not (Test-Path $vst3)) { Stop-Install "VST3 ができていない: $vst3" }
 
 Write-Step "5/6 Link がエンジンを起動する方法(install.json)"
-# Python は出力がパイプだと ANSI のコードページで書く。英語の Windows(GitHub の windows-latest も)は cp1252 なので、
-# 日本語を print すると UnicodeEncodeError で落ちる。エンコーディングは既定のまま、表せない字だけ \uXXXX にして続ける
-$oldIoEncoding = $env:PYTHONIOENCODING
-$env:PYTHONIOENCODING = ":backslashreplace"
-try {
-    Invoke-Checked $enginePy @("-m", "engine", "--write-install")
-} finally { $env:PYTHONIOENCODING = $oldIoEncoding }
+Invoke-Checked $enginePy @("-m", "engine", "--write-install")   # 英語の Windows でも日本語の print で落ちない(engine/__main__.py)
 
 Write-Step "6/6 VST3 を写す"
 $dest = Join-Path $env:CommonProgramFiles "VST3"
