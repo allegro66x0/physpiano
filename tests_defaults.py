@@ -69,7 +69,8 @@ def test_values():
 
 
 def test_explicit():
-    for f0 in (49.0, 97.99886, 261.63, 1046.5):
+    # 233.08(A#3 の二段減衰)・523.25(C5 の弦の硬さ)は版 6 と版 7 で違う音、2093(C7 のローパス)は v8 と v10 で違う音
+    for f0 in (49.0, 97.99886, 233.08, 261.63, 523.25, 1046.5, 2093.0):
         a = render_note(f0, 2.5, 0.6)
         b = render_note(f0, 2.5, 0.6, params=NoteParams(f0, tone=7), nonlinear="physical3")
         check(same(a, b), f"render_note @ {f0:.1f} Hz: 既定 = 版 7 + physical3")
@@ -128,12 +129,12 @@ def test_version5():
         check(abs(two_stage_ratios(NoteParams(f0, tone=5, prompt=0.3))[0] - 0.5 * min(pr, 0.95 * af)) < 1e-9
               or two_stage_ratios(NoteParams(f0, tone=5, prompt=0.3))[0] == 0.95 * af,
               f"{f0:.0f} Hz: 版 5 の prompt は倍率")
-    # 低音(A2 まで)は二段減衰・ユニゾンが版 4 と同じ、高音のフェルトの指数は下がる
-    check(two_stage_ratios(NoteParams(98.0)) == (0.6, 1.5) or abs(two_stage_ratios(NoteParams(98.0))[0] - 0.6) < 1e-9,
+    # 低音(A2 まで)は二段減衰・ユニゾンが版 4 と同じ、高音のハンマーは軽く・硬く(フェルトの指数は同じ)
+    check(two_stage_ratios(NoteParams(98.0, tone=5)) == (0.6, 1.5) or abs(two_stage_ratios(NoteParams(98.0, tone=5))[0] - 0.6) < 1e-9,
           "G2 の二段減衰は版 4 と同じ")
-    check(NoteParams(2093.0).M_H < NoteParams(2093.0, tone=4).M_H and NoteParams(2093.0).K_H > NoteParams(2093.0, tone=4).K_H
-          and NoteParams(2093.0).alpha_H == NoteParams(2093.0, tone=4).alpha_H, "C7 のハンマーは版 5 で軽く・硬い(指数は同じ)")
-    check(NoteParams(523.25).M_H == NoteParams(523.25, tone=4).M_H, "C5 のハンマーは版 4 と同じ")
+    check(NoteParams(2093.0, tone=5).M_H < NoteParams(2093.0, tone=4).M_H and NoteParams(2093.0, tone=5).K_H > NoteParams(2093.0, tone=4).K_H
+          and NoteParams(2093.0, tone=5).alpha_H == NoteParams(2093.0, tone=4).alpha_H, "C7 のハンマーは版 5 で軽く・硬い(指数は同じ)")
+    check(NoteParams(523.25, tone=5).M_H == NoteParams(523.25, tone=4).M_H, "C5 のハンマーは版 4 と同じ")
 
 
 def test_version6():
@@ -149,12 +150,12 @@ def test_version6():
     check(NoteParams(440.0, tone=5).b_spread == 0.06 and NoteParams(440.0, tone=6).b_spread == 0.015,
           "弦ごとの B のばらつき: 版 5 は 6 %、版 6 は 1.5 %")
     # 中音のフェルト 0.6: A3〜D#5 で K_H が 0.6 倍、G2 より下・C6 より上は版 5 と同じ、K_H を渡したときはかけない
-    k = lambda f, **kw: NoteParams(f, **kw).K_H  # noqa: E731
+    k = lambda f, **kw: NoteParams(f, **{"tone": 6, **kw}).K_H  # noqa: E731
     check(abs(k(440.0) / k(440.0, tone=5) - 0.6) < 1e-12 and k(98.0) == k(98.0, tone=5) and k(1046.5) == k(1046.5, tone=5)
           and k(440.0, K_H=1e10) == 1e10 and abs(k(440.0, mid_felt=1.0) / k(440.0, tone=5) - 1.0) < 1e-12,
           "中音のフェルト: A4 で 0.6 倍、G2・C6 は版 5 と同じ、K_H を渡せばそのまま、1 でかけない")
     # 弦の硬さを Iowa に: A1 と A3 から上は版 5 と同じ、F2〜A#2 で 1.65 倍、E2 → F2 で段
-    b = lambda f, **kw: NoteParams(f, **kw).B  # noqa: E731
+    b = lambda f, **kw: NoteParams(f, **{"tone": 6, **kw}).B  # noqa: E731
     check(b(55.0) == b(55.0, tone=5) and b(261.63) == b(261.63, tone=5) and abs(b(110.0) / b(110.0, tone=5) - 1.65) < 1e-9
           and b(87.31) / b(87.31, tone=5) > b(82.41) / b(82.41, tone=5) + 0.3 and b(110.0, inharm_iowa=0.0) == b(110.0, tone=5),
           "弦の硬さ: A1・C4 は版 5 と同じ、A2 で 1.65 倍、E2 → F2 で段、inharm_iowa 0 でかけない")
@@ -170,8 +171,13 @@ def test_version7():
           "版 7 の弦の硬さ: 点は C5 だけ 1.6 / 1.45 倍(A2 より下・C7 より上と、ほかの点は版 6 と同じ)")
     tr = lambda f, t: two_stage_ratios(NoteParams(f, tone=t))  # noqa: E731
     check(all(tr(f, 7) == tr(f, 6) for f in (98.0, 110.0, 220.0, 261.63, 300.0, 440.0, 523.25, 600.0, 1046.5, 4186.0))
-          and tr(233.08, 7)[0] == 0.54 and tr(233.08, 6)[0] == 0.45 and tr(233.08, 7)[1] == tr(233.08, 6)[1],
+          and abs(tr(233.08, 7)[0] - 0.54) < 1e-9 and abs(tr(233.08, 6)[0] - 0.45) < 1e-9 and tr(233.08, 7)[1] == tr(233.08, 6)[1],
           "版 7 の二段減衰: 初期の点は A#3 だけ 0.54(版 6 は 0.45)。A3 より下・C4 から上と余韻は同じ")
+    check(abs(tr(233.08, 5)[0] - 0.45) < 1e-9
+          and abs(two_stage_ratios(NoteParams(233.08, tone=5, remeasure7=True))[0] - 0.54) < 1e-9
+          and abs(two_stage_ratios(NoteParams(233.08, tone=7, two_stage6=False))[0] - 0.54) < 1e-9
+          and all(two_stage_ratios(NoteParams(f, tone=5, remeasure7=True)) == tr(f, 5) for f in (220.0, 261.63, 1046.5, 2093.0)),
+          "remeasure7 は版 5 の二段減衰(two_stage6 なし)にも同じように効く(A#3 だけ 0.54)")
     p6, p7 = NoteParams(440.0, tone=6), NoteParams(440.0, tone=7)
     check(p7.t60_high5 == p6.t60_high5 == 2.0 and p7.T60_high == p6.T60_high and p7.K_H == p6.K_H,
           "版 7: 高い倍音の T60(2.0)・ハンマーは版 6 と同じ")
@@ -183,7 +189,16 @@ def test_board_v10():
     sp = body._spec("v10")
     check(sp["fix"] is body.V10_FIX and sp["note_fix"][0] is body.V6_FIX and sp["note_fix"][1] is body.V10_FIX,
           "v10: 補正は V10_FIX と V6_FIX だけ(V7_FIX・V6M_FIX を使わない)")
-    check(body.treble_lp(2093.0, board="v10")[0] == 2093.0 * 1.44 and body.treble_lp(2093.0, board="v8")[0] == 2093.0 * 1.35
+    from scipy.signal import freqz
+    check(body.note_fix_fir(440.0, board="v10") is None and body.note_fix_fir(659.26, board="v10") is not None,
+          "v10: 1 音ずつの補正は A4 より上だけ")
+    f = np.array([300.0, 900.0, 3800.0])
+    _, H = freqz(body.note_fix_fir(1046.5, board="v10"), worN=f, fs=body.FS)
+    got = 20 * np.log10(np.abs(H))
+    want = body._fix_db(body.V6_FIX, f) - body._fix_db(body.V10_FIX, f)
+    check(np.all(np.abs((got - got[0]) - (want - want[0])) < 0.5),
+          "v10: C6 の 1 音ずつの補正の形は V6_FIX − V10_FIX(0.5 dB 以内)")
+    check(abs(body.treble_lp(2093.0, board="v10")[0] / 2093.0 - 1.44) < 1e-9 and abs(body.treble_lp(2093.0, board="v8")[0] / 2093.0 - 1.35) < 1e-9
           and body.treble_lp(4186.0, board="v10") == body.treble_lp(4186.0, board="v8")
           and body.treble_lp(1046.5, board="v10") == body.treble_lp(1046.5, board="v8"),
           "v10: 高音のローパスは C7 だけ 1.44(v4・v8 は 1.35)")
@@ -239,25 +254,25 @@ def test_board_v4():
     check(same(body.bridge_coupling(x, 523.25, board="v4"), body.bridge_coupling(x, 523.25, board="v3")),
           "v4: C5 の bridge_coupling は v3 と同じ(高音のローパスは C6 から。打鍵の音は鍵の底の音 key_force で別に足す)")
     # 鍵の底の音: 先触れの「カチッ」が主な音の約 50 ms 前、mf では主な音が弦の打鍵と同時。弱いと主な音が遅れる。同じ音は同じ
-    pre, k = body.key_force(523.25, 2.26)
-    pre_pp, _ = body.key_force(523.25, 1.0)
-    check(abs(pre / body.FS + body.V4_KEY["click"][0]) < 1e-3 and pre_pp < pre and np.array_equal(body.key_force(523.25, 2.26)[1], k)
+    pre, k = body.key_force(523.25, 2.26, board="v4")
+    pre_pp, _ = body.key_force(523.25, 1.0, board="v4")
+    check(abs(pre / body.FS + body.V4_KEY["click"][0]) < 1e-3 and pre_pp < pre and np.array_equal(body.key_force(523.25, 2.26, board="v4")[1], k)
           and abs(np.max(k[pre:pre + int(0.01 * body.FS)]) - body.V4_KEY["amp"]) < 0.4 * body.V4_KEY["amp"]
-          and body.key_force(523.25, 2.26, board="v3") is None and body.key_force(41.2, 2.26) is not None,
+          and body.key_force(523.25, 2.26, board="v3") is None and body.key_force(41.2, 2.26, board="v4") is not None,
           f"v4: 鍵の底の音(打鍵の {pre / body.FS * 1e3:.0f} ms 前から、pp では主な音が遅れる。全音域、v3 はなし)")
-    r = body.release_force(523.25)
+    r = body.release_force(523.25, board="v4")
     check(r is not None and len(r) / body.FS < 0.02 and body.release_force(523.25, board="v3") is None,
           f"v4: 離鍵の音({len(r) / body.FS * 1e3:.0f} ms)")
     # アクションのノイズ: ステレオ(左右で別々の雑音)、打鍵の少し前(先触れ)から始まり、同じ音・同じ速さならいつも同じ。
     # 低音(A3 より下)にはない
-    pre, y = body.action_noise(2093.0, 2.26)
+    pre, y = body.action_noise(2093.0, 2.26, board="v4")
     coh = abs(np.sum(y[:, 0] * y[:, 1])) / np.sqrt(np.sum(y[:, 0] ** 2) * np.sum(y[:, 1] ** 2))
     check(y.ndim == 2 and y.shape[1] == 2 and coh < 0.3 and 0.008 * body.FS <= pre <= 0.035 * body.FS
-          and np.max(np.abs(y[:pre])) > 0 and np.array_equal(body.action_noise(2093.0, 2.26)[1], y)
-          and body.action_noise(98.0, 2.26) is None and body.action_noise(2093.0, 2.26, board="v3") is None,
+          and np.max(np.abs(y[:pre])) > 0 and np.array_equal(body.action_noise(2093.0, 2.26, board="v4")[1], y)
+          and body.action_noise(98.0, 2.26, board="v4") is None and body.action_noise(2093.0, 2.26, board="v3") is None,
           f"v4: アクションのノイズはステレオ(左右の相関 {coh:.2f})、打鍵の {pre / body.FS * 1e3:.0f} ms 前から(同じ音は同じ。G2・v3 はなし)")
     N = np.zeros((body.FS, 2))
-    body.add_action_noise(N, 100, 2093.0, 2.26)
+    body.add_action_noise(N, 100, 2093.0, 2.26, board="v4")
     check(np.array_equal(N[:100 + len(y) - pre], y[pre - 100:]) and np.all(N[100 + len(y) - pre:] == 0),
           "v4: add_action_noise は打鍵のサンプルの前から足し、配列の外は切る")
     t3, t4 = body._target_db(np.array([1000.0, 5000.0]), board="v3"), body._target_db(np.array([1000.0, 5000.0]), board="v4")

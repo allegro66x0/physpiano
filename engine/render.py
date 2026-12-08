@@ -61,7 +61,7 @@ CAL_GAIN = 0.006343   # エンジン 0.4.0(音色の版 6・中音のフェル�
 # 0.5.0(版 7・響板 v10)では測り直さない(2026-12-08): v10 の C4 は打鍵の直後(30 ms ごろ)のピークが v8 より 2.05 dB 低い
 # (−14.05 dBFS)が、0〜0.6 s の RMS は 0.1 dB しか違わない(v8 の補正は 100〜170 Hz が多く、打鍵のノックが大きかった)。
 # ピークに合わせると、既定の曲も、版を書いて保存した曲(CAL_GAIN は全部の版にかかる)も 2 dB 大きくなるので、0.4.0 の値のまま
-CAL_REF_TONE = {"version": 6, "board": "v8"}   # CAL_GAIN を決めた楽器(0.4.0 の既定。tests_engine.py の test_calibration)
+CAL_REF_TONE = {"version": 6, "board": "v8", "nonlinear": "physical3"}   # CAL_GAIN を決めた楽器(0.4.0 の既定。test_calibration)
 CAL_PEAK_DBFS = -12.0
 
 MAX_FREE_S = 30.0    # ダンパーが降りないときの弦の長さの上限 [s]

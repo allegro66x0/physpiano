@@ -32,7 +32,7 @@
 部屋: 中規模の部屋(RT60 約 1.3 s)。オクターブ帯域ごとに残響時間を変えたノイズで作る。
 
 響板の版(BOARD / to_audio(board=)。"v1" はここまでの説明のとおり(以前の響板。音は変えていない)。今の既定は
-defaults.py の BOARD(v8)。画面で選べるのは v8・v4・v3・v2・v1(docs/schema の enum)で、ほかは候補)
+defaults.py の BOARD(v10)。画面で選べるのは v10・v8・v4・v3・v2・v1(docs/schema の enum)で、ほかは候補)
   "v2": 低音が「弦の音そのまま」に聞こえるのを直す実験。実物(Ege ら 2013 など)に寄せて
     - モードの損失係数 η ≈ 2.3 %(Q ≈ 43、ばらつきあり)。低いモードは T60 が 1 s 前後鳴る(ボディの鳴り)
     - 低中音域の山谷を、山は +12 dB まで・谷は −5 dB までの非対称に残す(倍音が1本だけ消えない)
@@ -89,7 +89,7 @@ WARMTH_DB = 3.0  # 100〜300 Hz のふくらみ [dB](0 で平ら)の既定値。
 #   "v8": v4 + 補正を音域で切り替え(A4 までは v7 = Ravel、E5 から v6m = Iowa の中高域。音の大きさは変えない)+ 鍵ごとの
 #         大きさの整音(EVEN_DB × EVEN_AMOUNT)。2026-12-04〜12-08 の既定
 #   "v10": v8 の補正から UAD Ravel を測った値をなくし、Iowa・Salamander だけで作り直したもの(V10_FIX)+ 整音の表を
-#         測り直したもの(EVEN_DB_V10)。既定。2026-12-08
+#         測り直したもの(EVEN_DB_V10)+ 高音のローパスの C7 を測り直したもの(V10_TREBLE_LP)。既定。2026-12-08
 BOARD =_defaults.BOARD   # 既定の値は defaults.py に書く。実行中に変えて試すときはこの名前に書く
 
 # --- v2 の定数 ---------------------------------------------------------------
@@ -323,7 +323,7 @@ V9_FIX = tuple((f, {80.0: 2.0, 115.0: 3.0, 150.0: 1.0}.get(f, g)) for f, g in V7
 BOARD_SPECS["v9"] = dict(BOARD_SPECS["v4"], fix=V9_FIX, note_fix=(V6M_FIX, V7_FIX), even=True)
 # --- v10(既定。2026-12-08): UAD Ravel を使わずに作り直した補正(Iowa・Salamander・物理だけ) ------------------------------
 # 公開の前に、v8 の補正から市販の音源(UAD Ravel)を測った値をなくした版。作り方は board_fix_lab.py(v5・v6 の作り方を
-# 書き起こしたもの): 「録音 − physpiano(v4 の響板、今の既定の弦)」を倍音ごとに集め(Iowa の全部 66 音と Salamander の
+# 書き起こしたもの): 「録音 − physpiano(v4 の響板、版 6 の弦。測ったときの既定)」を倍音ごとに集め(Iowa の全部 66 音と Salamander の
 # 12 音 × pp・mf・ff)、1/6 オクターブごとの中央値を 1/2 オクターブでならした。下の点は python board_fix_lab.py curve の
 # 出力をそのまま写したもの(手で直した点はない)。v6 のときと違うのは:
 #   - 左右を別々に測ってパワーで平均した(モノに混ぜない)。Iowa は左右でうなりの位相が違い、モノに混ぜると 110〜125 Hz が
@@ -375,7 +375,7 @@ _NOTE_FIX_MAX = 512
 
 
 def note_fix_fir(f0, fs=FS, board=None):
-    """1 音ぶんの補正(v8 の note_fix)の最小位相 FIR。かけないなら None"""
+    """1 音ぶんの補正(v8・v9・v10 の note_fix)の最小位相 FIR。かけないなら None"""
     b_ = _board(board)
     nf = None if (b_ == "v1" or f0 is None) else _spec(b_).get("note_fix")
     if not nf:
@@ -1076,7 +1076,8 @@ def even_table(board=None):
 
 
 def treble_lp(f0, fs=FS, board=None):
-    """高音の弦の力にかけるローパス (遮断 [Hz], 次数)(V4_TREBLE_LP)。かけないなら None。"""
+    """高音の弦の力にかけるローパス (遮断 [Hz], 次数)(BOARD_SPECS の treble_lp。v4〜v9 は V4_TREBLE_LP、v10 は V10_TREBLE_LP)。
+    かけないなら None。"""
     b_ = _board(board)
     tl = None if (b_ == "v1" or f0 is None) else _spec(b_).get("treble_lp")
     if not tl or f0 < tl[2]:
